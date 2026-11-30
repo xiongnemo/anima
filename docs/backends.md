@@ -12,6 +12,8 @@ A program is run only when it is verified: `anima run` and `anima build` run the
 
 **Native backend (`anima build`).** The verified program is translated to standalone C11 (`pthreads`, POSIX sockets, OpenSSL 3.0) and compiled by `gcc -O2` to an executable. `--emit-c out.c` keeps the C source.
 
+Memory, natively, is the Boehm-Demers-Weiser collector's (`libgc`, linked into the executable, so the machine that runs it does not need it): what no thread can reach any more is given back, as the VM gives it back. The collector is conservative: a word that looks like the address of a value keeps that value, so now and then something let go is kept; text and bytes are not read for such words. One thread marks, and the heap starts at 4 MB; `GC_MARKERS`, `GC_INITIAL_HEAP_SIZE` and the collector's other variables are read when the program starts.
+
 ## The same on both
 
 A verified program does the same on both backends. Tests run one source on both and compare the output (`runOnBothBackends` in `tests/e2e_test.go`). What that covers:
@@ -41,7 +43,7 @@ Known differences, none of which a kernel relies on:
 - A few certificates the VM takes and the native client refuses, none the other way round in what was tried: one whose name is a `*` right under a top-level name (`*.test`), one with a `*` before a label that has a `_` (`*.a_b.test`), one whose name is written with a dot at its end, one with an RSA key of 1024 bits in it or in an authority above it (`EE certificate key too weak`; what is too weak is the system's OpenSSL setting), one whose extended key usage, or an authority's, is `any` rather than server authentication, one whose key usage does not let it sign a handshake, and, with OpenSSL 3.0.2, one with no subject that is itself among the authorities after two or more others. In `SSL_CERT_DIR` the VM reads every file, the native client the ones named by their hash (as `c_rehash` names them).
 - Which address of a name is dialed first: each backend asks its own resolver (the VM Go's, the native client the system's `getaddrinfo`), and the two may order the addresses differently, or find different ones where the system's lookup is set up in a way Go's does not read. With one address, or with the same order, the two do the same.
 - A server that answers and closes before it has read the whole request: the VM gives an `Err` or the answer, depending on timing; the native client gives the answer.
-- Memory: the VM gives back what is no longer held; the native backend gives no value back before the program ends. A program that ends is the same on both; one that runs without end, a server, grows natively with every value it makes ([stun.md](stun.md#the-server)).
+- Memory: what a program holds at its height, and when what it let go is given back, is each collector's (Go's on the VM, `libgc` natively).
 - `+`, `-`, `*` and `<<` are proved not to overflow, so what each backend would do on overflow is never reached; the two have not been compared there. `abs` is proved not to be of the least int, and of it both give the least int back.
 
 ## The studio

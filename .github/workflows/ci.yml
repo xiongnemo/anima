@@ -21,7 +21,7 @@ jobs:
       - name: "Install C11 & OpenSSL toolchain, plus Z3 as a test-only oracle"
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libssl-dev z3
+          sudo apt-get install -y build-essential libssl-dev libgc-dev z3
 
       - name: Go vet
         run: go vet ./...

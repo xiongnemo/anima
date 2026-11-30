@@ -65,7 +65,6 @@ It has no `FINGERPRINT`, no `MESSAGE-INTEGRITY`, no `RESPONSE-PORT` and no `PADD
 It is a server to try the client against, not one to leave on the internet:
 
 - **It answers whoever asks, as often as asked.** An answer is some three times its request and goes to the address the request says it came from, from another address of the server when the request asks so. RFC 5780 recommends a limit on how often; this server has none.
-- **Run natively it grows until it is killed.** The native backend gives no value back before the program ends ([backends.md](backends.md)): measured, about 60 kB a second with nothing to hear (it looks at each socket every 5 ms) and about 20 kB a request. On the VM it does not grow. The scenes and the client end, and are not touched by this.
 - **It hears its four sockets in turn**, 5 ms each, so a request waits 15 ms at most and one socket answers some 70 requests a second.
 
 In the scenes the server stands on `127.0.0.1` and `127.0.0.2` and plays the NAT as well: a `Scene` says which mapped address it reports for each of its ends, which of its ends may answer given the ends the client has sent to, and which kind of server it is (RFC 5780, RFC 3489, one that names no other address, one that refuses `CHANGE-REQUEST`).

@@ -71,7 +71,7 @@ func BuildNative(info *sema.ProgramInfo, outBinary string, emitCPath string) err
 	if err != nil {
 		absOut = outBinary
 	}
-	cmd := exec.Command("gcc", "-std=c11", "-O2", "-Wall", "-Werror=implicit-function-declaration", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label", cFile, "-lpthread", "-lssl", "-lcrypto", "-o", absOut)
+	cmd := exec.Command("gcc", "-std=c11", "-O2", "-Wall", "-Werror=implicit-function-declaration", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label", cFile, "-Wl,-Bstatic", "-lgc", "-Wl,-Bdynamic", "-lpthread", "-lssl", "-lcrypto", "-o", absOut)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("gcc failed: %v\n%s", err, string(out))
@@ -210,6 +210,7 @@ func (g *cgen) generate() error {
 	g.line("int main(int argc, char **argv) {")
 	g.indent++
 	// A send to a peer that has gone is an Err, as on the VM, not a signal.
+	g.line("an_gc_start();")
 	g.line("signal(SIGPIPE, SIG_IGN);")
 	g.line("g_argc = argc; g_argv = argv;")
 	if _, hasMain := g.info.Funcs["main"]; hasMain {
