@@ -155,6 +155,11 @@ func (e *symEnv) copyEntityFacts(from, to string) {
 			e.listLens[nk] = t
 		}
 	}
+	for k := range e.mapLens {
+		if nk, ok := under(k); ok {
+			e.mapLens[nk] = true
+		}
+	}
 	for k, iv := range e.listElems {
 		if nk, ok := under(k); ok {
 			e.listElems[nk] = iv

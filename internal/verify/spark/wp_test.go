@@ -4420,6 +4420,21 @@ def f(mut b: NonEmpty) -> int:
 `,
 			want: "entity_b_invariant_1",
 		},
+		{
+			name: "alias entity map length invalidated on delete",
+			src: `
+entity MapBox:
+    tbl: map[str, int]
+
+def f(mut b: MapBox) -> int:
+    if len(b.tbl) > 0:
+        other = b
+        _ = b.tbl.delete("a")
+        return 10 / len(other.tbl)
+    return 0
+`,
+			want: "div_nonzero",
+		},
 	}
 	for _, tc := range neg {
 		t.Run(tc.name, func(t *testing.T) {
