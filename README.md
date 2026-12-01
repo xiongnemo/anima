@@ -76,24 +76,24 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | [docs/workflows.md](docs/workflows.md) | workflows: paths, `choice` / `merge`, `fork` / `join`, soundness |
 | [docs/stdlib.md](docs/stdlib.md) | the standard modules and how they are called |
 | [docs/backends.md](docs/backends.md) | the VM, the native backend, what "the same on both" covers, the studio, the CLI |
-| [docs/stun.md](docs/stun.md) | the STUN example: what it asks, what is proved of it and what is not |
+| [docs/example/](docs/example/) | formal program specifications for every example: what each does, what is proved, and what is not |
 | [docs/design.md](docs/design.md) | why the language exists and the decisions behind it |
 
 ## Examples
 
-| File | Shows |
-|---|---|
-| `examples/escrow_service.anm` | entities with invariants, a port protocol, a monitor with a safety property and progress, a sound workflow |
-| `examples/secure_gateway.anm` | a network service: sockets, JSON decoding into entities, byte views, pipelines |
-| `examples/concurrent_http.anm` | a concurrent HTTP server: each connection is moved into a worker of a thread pool |
-| `examples/agent_sandbox.anm` | a reference monitor for an LLM agent: budgets, an unreachable unapproved shell call, a sound tool workflow |
-| `examples/dining_philosophers_safe.anm` | the asymmetric, deadlock-free dining philosophers |
-| `examples/single_lane_bridge.anm` | the single-lane bridge: safety and progress |
-| `examples/stun.anm` | a STUN client and server over UDP: every read of a datagram proved inside it, sockets closed by hand, the order of the tests as a property of a workflow ([docs/stun.md](docs/stun.md)) |
-| `examples/mini_redis.anm` | a concurrent RESP2 key-value server: verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
-| `examples/mini_redis_raft.anm` | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
-| `examples/dns_server.anm` | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS records, zone gate monitor and sound query workflow |
-| `examples/tftp_server.anm` | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
+| File | Docs | Shows |
+|---|---|---|
+| `examples/escrow_service.anm` | [docs/example/escrow_service.md](docs/example/escrow_service.md) | entities with invariants, a port protocol, a monitor with a safety property and progress, a sound workflow |
+| `examples/secure_gateway.anm` | [docs/example/secure_gateway.md](docs/example/secure_gateway.md) | a network service: sockets, JSON decoding into entities, byte views, pipelines |
+| `examples/concurrent_http.anm` | [docs/example/concurrent_http.md](docs/example/concurrent_http.md) | a concurrent HTTP server: each connection is moved into a worker of a thread pool |
+| `examples/agent_sandbox.anm` | [docs/example/agent_sandbox.md](docs/example/agent_sandbox.md) | a reference monitor for an LLM agent: budgets, an unreachable unapproved shell call, a sound tool workflow |
+| `examples/dining_philosophers_safe.anm` | [docs/example/dining_philosophers_safe.md](docs/example/dining_philosophers_safe.md) | the asymmetric, deadlock-free dining philosophers |
+| `examples/single_lane_bridge.anm` | [docs/example/single_lane_bridge.md](docs/example/single_lane_bridge.md) | the single-lane bridge: safety and progress |
+| `examples/stun.anm` | [docs/example/stun.md](docs/example/stun.md) | a STUN client and server over UDP: every read of a datagram proved inside it, sockets closed by hand, the order of the tests as a property of a workflow |
+| `examples/mini_redis.anm` | [docs/example/mini_redis.md](docs/example/mini_redis.md) | a concurrent RESP2 key-value server (`redis-cli` & `redis-py` compatible): verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
+| `examples/mini_redis_raft.anm` | [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md) | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
+| `examples/dns_server.anm` | [docs/example/dns_server.md](docs/example/dns_server.md) | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS/SOA records, zone gate monitor and sound query workflow |
+| `examples/tftp_server.anm` | [docs/example/tftp_server.md](docs/example/tftp_server.md) | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
 
 ## Status
 
@@ -101,11 +101,11 @@ The six programs the language is being built towards:
 
 | Program | Status |
 |---|---|
-| Concurrent HTTP server | done (`examples/concurrent_http.anm`) |
-| STUN NAT detection | done (`examples/stun.anm`, [docs/stun.md](docs/stun.md)) |
-| Mini Redis, then Raft replication | done (`examples/mini_redis.anm`, `examples/mini_redis_raft.anm`) |
-| DNS server | done (`examples/dns_server.anm`) |
-| TFTP server | done (`examples/tftp_server.anm`) |
+| Concurrent HTTP server | done (`examples/concurrent_http.anm`, [docs/example/concurrent_http.md](docs/example/concurrent_http.md)) |
+| STUN NAT detection | done (`examples/stun.anm`, [docs/example/stun.md](docs/example/stun.md)) |
+| Mini Redis, then Raft replication | done (`examples/mini_redis.anm`, [docs/example/mini_redis.md](docs/example/mini_redis.md); `examples/mini_redis_raft.anm`, [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md)) |
+| DNS server | done (`examples/dns_server.anm`, [docs/example/dns_server.md](docs/example/dns_server.md)) |
+| TFTP server | done (`examples/tftp_server.anm`, [docs/example/tftp_server.md](docs/example/tftp_server.md)) |
 | Peer-to-peer chat node | not started |
 
 ## Repository

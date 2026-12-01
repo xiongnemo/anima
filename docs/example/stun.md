@@ -71,10 +71,10 @@ In the scenes the server stands on `127.0.0.1` and `127.0.0.2` and plays the NAT
 
 ## What is proved
 
-- **Every read is inside the datagram.** `answer` and `request_of` walk the attributes with a view that gets shorter; each `read_u16_be`, each `slice` and the `ERROR-CODE` and `CHANGE-REQUEST` values are proved inside what is left. The address a datagram came from is read as four bytes only where it is known to be four. See [contracts.md](contracts.md#byte-views).
+- **Every read is inside the datagram.** `answer` and `request_of` walk the attributes with a view that gets shorter; each `read_u16_be`, each `slice` and the `ERROR-CODE` and `CHANGE-REQUEST` values are proved inside what is left. The address a datagram came from is read as four bytes only where it is known to be four. See [contracts.md](../contracts.md#byte-views).
 - **Every number fits its field.** A port is `int[1..65535]`, an address `int[0..4294967295]`, a message length is proved to be at most 65535 where the header is written, an error code is in `0..799`.
 - **Both walks end.** Each has `decreases: rest.len()`; the retry loop and the wait for an answer count down.
-- **A socket is closed on every path.** The client's one and the server's four are closed by hand where a later `bind_udp` fails; `?` is not written while one is held. See [ownership.md](ownership.md).
+- **A socket is closed on every path.** The client's one and the server's four are closed by hand where a later `bind_udp` fails; `?` is not written while one is held. See [ownership.md](../ownership.md).
 - **`workflow Discover` is a sound, 1-safe net**, and `system Discovery` satisfies `FilterFirst`.
 
 `tests/stun_test.go` takes thirteen of these checks out of the example one at a time and expects each to be refused at that place.
