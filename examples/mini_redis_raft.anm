@@ -1271,9 +1271,47 @@ def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -
         Err(_) ->
             return resp_err("client socket failed")
 
+entity RawEchoResult:
+    matched: bool
+    payload: bytes.ByteView
+    next: int[0..1_000_000]
+
+def try_parse_raw_echo(bv: bytes.ByteView, start: int) -> RawEchoResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    empty = bytes.from_str("")
+    n = bv.len()
+    if start + 14 > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start) != 42 or bv.read_u8(start + 1) != 50 or bv.read_u8(start + 2) != 13 or bv.read_u8(start + 3) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start + 4) != 36 or bv.read_u8(start + 5) != 52 or bv.read_u8(start + 6) != 13 or bv.read_u8(start + 7) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    c0 = bv.read_u8(start + 8)
+    c1 = bv.read_u8(start + 9)
+    c2 = bv.read_u8(start + 10)
+    c3 = bv.read_u8(start + 11)
+    if not ((c0 == 69 or c0 == 101) and (c1 == 67 or c1 == 99) and (c2 == 72 or c2 == 104) and (c3 == 79 or c3 == 111)):
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start + 12) != 13 or bv.read_u8(start + 13) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    p = start + 14
+    if p >= n or bv.read_u8(p) != 36:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    bl = read_line(bv, p + 1)
+    if not bl.ok or bl.next <= p or bl.next > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    blen = parse_nonneg_int(bl.text)
+    if not blen.ok or blen.val < 0 or blen.val > 65536:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bl.next + blen.val + 2 > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(bl.next + blen.val) != 13 or bv.read_u8(bl.next + blen.val + 1) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    return RawEchoResult(matched=True, payload=bv.slice(bl.next, bl.next + blen.val), next=bl.next + blen.val + 2)
+
 entity DrainResult:
     ok: bool
-    rem: str
+    pos: int[0..1_000_000]
     count: int[0..1_000_000]
 
 def drain_buffer(conn: sock.TcpStream, raft_port: ValidPort, client_token: str, bv: bytes.ByteView) -> DrainResult:
@@ -1284,55 +1322,65 @@ def drain_buffer(conn: sock.TcpStream, raft_port: ValidPort, client_token: str, 
     while pos < n:
         invariant: pos >= 0 and pos <= n and done >= 0 and done <= 1_000_000
         decreases: n - pos
-        pr = parse_resp_array(bv, pos)
-        if pr.ok and pr.next > pos and pr.next <= n:
-            if len(pr.args) == 0:
-                pos = pr.next
-            else:
-                op = ascii_upper(pr.args[0])
-                if op == "POST" or op == "HOST:":
-                    _ = conn.send_text(resp_err("cross-protocol request detected"))
-                    return DrainResult(ok=False, rem="", count=done)
-                reply = dispatch_to_raft(raft_port, client_token, pr.args)
-                match conn.send_text(reply):
-                    Ok(_) ->
-                        pos = pr.next
-                        if done < 1_000_000:
-                            done += 1
-                        if op == "QUIT":
-                            return DrainResult(ok=False, rem="", count=done)
-                    Err(_) ->
-                        return DrainResult(ok=False, rem="", count=done)
-        elif pr.err == "incomplete":
-            match bv.slice(pos, n).to_str():
-                Ok(tail) -> return DrainResult(ok=True, rem=tail, count=done)
-                Err(_) -> return DrainResult(ok=False, rem="", count=done)
+        raw = try_parse_raw_echo(bv, pos)
+        if raw.matched and raw.next > pos and raw.next <= n:
+            resp_bv = bytes.from_str(f"${raw.payload.len()}\r\n").concat(raw.payload).concat(bytes.from_str("\r\n"))
+            match conn.send_bytes(resp_bv):
+                Ok(_) ->
+                    pos = raw.next
+                    if done < 1_000_000:
+                        done += 1
+                Err(_) ->
+                    return DrainResult(ok=False, pos=pos, count=done)
         else:
-            _ = conn.send_text(resp_err(pr.err))
-            return DrainResult(ok=False, rem="", count=done)
-    return DrainResult(ok=True, rem="", count=done)
+            pr = parse_resp_array(bv, pos)
+            if pr.ok and pr.next > pos and pr.next <= n:
+                if len(pr.args) == 0:
+                    pos = pr.next
+                else:
+                    op = ascii_upper(pr.args[0])
+                    if op == "POST" or op == "HOST:":
+                        _ = conn.send_bytes(bytes.from_str(resp_err("cross-protocol request detected")))
+                        return DrainResult(ok=False, pos=pr.next, count=done)
+                    reply = dispatch_to_raft(raft_port, client_token, pr.args)
+                    match conn.send_bytes(bytes.from_str(reply)):
+                        Ok(_) ->
+                            pos = pr.next
+                            if done < 1_000_000:
+                                done += 1
+                            if op == "QUIT":
+                                return DrainResult(ok=False, pos=pos, count=done)
+                        Err(_) ->
+                            return DrainResult(ok=False, pos=pos, count=done)
+            elif pr.err == "incomplete":
+                return DrainResult(ok=True, pos=pos, count=done)
+            else:
+                _ = conn.send_bytes(bytes.from_str(resp_err(pr.err)))
+                return DrainResult(ok=False, pos=pos, count=done)
+    return DrainResult(ok=True, pos=pos, count=done)
 
 def serve_conn_loop(conn: sock.TcpStream, raft_port: ValidPort, client_token: str) -> int:
-    buf = ""
+    buf = bytes.from_str("")
     handled = 0
     alive = True
     while alive:
-        match conn.recv_text(4096):
+        match conn.recv_bytes(4096, timeout_ms=5000):
             Ok(chunk) ->
-                if bytes.from_str(chunk).len() == 0:
+                if chunk.len() == 0:
                     alive = False
                 else:
-                    buf = buf + chunk
-                    bv = bytes.from_str(buf)
-                    if bv.len() > 262_144:
-                        _ = conn.send_text(resp_err("request too large"))
+                    buf = buf.concat(chunk)
+                    n = buf.len()
+                    if n > 262_144:
+                        _ = conn.send_bytes(bytes.from_str(resp_err("request too large")))
                         alive = False
                     else:
-                        dr = drain_buffer(conn, raft_port, client_token, bv)
+                        dr = drain_buffer(conn, raft_port, client_token, buf)
                         if handled < 1_000_000_000:
                             handled += dr.count
-                        buf = dr.rem
-                        if not dr.ok:
+                        if dr.ok and dr.pos <= n:
+                            buf = buf.slice(dr.pos, n)
+                        else:
                             alive = False
             Err(_) ->
                 alive = False
