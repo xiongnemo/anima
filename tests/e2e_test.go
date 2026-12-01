@@ -3189,8 +3189,9 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"*4\r\n$3\r\nDEL\r\n$1\r\na\r\n$7\r\nmissing\r\n$1\r\nc\r\n" +
 			"*1\r\n$6\r\nDBSIZE\r\n" +
 			"*3\r\n$3\r\nSET\r\n$1\r\nz\r\n$1\r\n1\r\n" +
-			"*1\r\n$7\r\nFLUSHDB\r\n" +
+			"*2\r\n$7\r\nFLUSHDB\r\n$4\r\nsync\r\n" +
 			"*1\r\n$6\r\nDBSIZE\r\n" +
+			"*2\r\n$7\r\nFLUSHDB\r\n$5\r\nASYNC\r\n" +
 			"*1\r\n$8\r\n__STOP__\r\n" +
 			"*1\r\n$4\r\nPING\r\n" +
 			"*1\r\n$4\r\nNOPE\r\n"
@@ -3212,6 +3213,7 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"+OK\r\n" +
 			"+OK\r\n" +
 			":0\r\n" +
+			"-ERR wrong number of arguments for 'flushdb'\r\n" +
 			"-ERR unknown command '__STOP__'\r\n" +
 			"+PONG\r\n" +
 			"-ERR unknown command 'NOPE'\r\n"

@@ -353,12 +353,12 @@ def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:
             return resp_err("wrong number of arguments for 'dbsize'")
         return resp_int(len(kv))
     if op == "FLUSHDB":
-        if n != 1:
-            return resp_err("wrong number of arguments for 'flushdb'")
-        ks = kv.keys()
-        for k in ks:
-            _ = kv.delete(k)
-        return resp_simple("OK")
+        if n == 1 or (n == 2 and ascii_upper(args[1]) == "SYNC"):
+            ks = kv.keys()
+            for k in ks:
+                _ = kv.delete(k)
+            return resp_simple("OK")
+        return resp_err("wrong number of arguments for 'flushdb'")
     return resp_err(f"unknown command '{op}'")
 
 def store_actor(ch: conc.Channel[Command]) -> int:
