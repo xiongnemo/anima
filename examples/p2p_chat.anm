@@ -661,6 +661,11 @@ def causal_receive(st: CausalState, msg: ChatMsg) -> CausalState:
     if sseq <= 0:
         return st
 
+    ready = vc_is_ready(st.local_vc, msg.sender, msg.vc)
+    can_buffer = (not ready) and sseq > vc_get(st.local_vc, msg.sender) and len(st.holdback) < 256
+    if not ready and not can_buffer:
+        return st
+
     new_seen: map[str, bool] = {}
     sks = st.seen.keys()
     sn = len(sks)
@@ -677,12 +682,11 @@ def causal_receive(st: CausalState, msg: ChatMsg) -> CausalState:
     new_del = st.delivered
     new_hb = st.holdback
 
-    if vc_is_ready(new_vc, msg.sender, msg.vc):
+    if ready:
         new_vc = vc_advance(new_vc, msg.sender, msg.vc)
         new_del = new_del.append(msg)
-    elif sseq > vc_get(new_vc, msg.sender):
-        if len(new_hb) < 256:
-            new_hb = new_hb.append(msg)
+    elif can_buffer:
+        new_hb = new_hb.append(msg)
 
     # Repeatedly drain holdback buffer until fixed point (bounded by initial holdback size).
     hb_limit = len(new_hb)
