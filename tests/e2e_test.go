@@ -4502,3 +4502,28 @@ func TestE2EP2PChatCluster(t *testing.T) {
 		})
 	})
 }
+
+func TestE2ERelationMultiplicityParity(t *testing.T) {
+	src := `
+import std.json as json
+
+entity Item:
+    price: int[1..100]
+
+entity Order:
+    rel items -> 1..2 Item
+
+def check_decode(raw: str) -> str:
+    match json.decode[Order](raw):
+        Ok(o) -> return f"ok:{len(o.items)}:{o.items[0].price}"
+        Err(e) -> return "err"
+
+def main() -> int:
+    print(check_decode("{\"items\":[]}"))
+    print(check_decode("{\"items\":[{\"price\":42}]}"))
+    print(check_decode("{\"items\":[{\"price\":10},{\"price\":20}]}"))
+    print(check_decode("{\"items\":[{\"price\":1},{\"price\":2},{\"price\":3}]}"))
+    return 0
+`
+	runOnBothBackends(t, "rel_multiplicity", src, "err\nok:1:42\nok:2:10\nerr\n")
+}

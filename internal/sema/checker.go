@@ -602,7 +602,10 @@ func (c *checker) checkProgram() error {
 				et.FieldMap[f.Name] = ft
 			}
 			// A relation is a field that holds the entities it names: one,
-			// one or none, or a list of them.
+			// one or none, or a list of them. For list-backed relations with
+			// multiplicity bounds (e.g. 1..*, 2, 0..5, 2..5), synthesize entity
+			// invariants so SPARK and runtime json.decode enforce them.
+			var relInvs []ast.Expr
 			for _, rel := range node.Relations {
 				target, ok := c.info.Entities[rel.Target]
 				if !ok {
@@ -618,9 +621,32 @@ func (c *checker) checkProgram() error {
 					ft = target
 				case lo == 0 && hi == 1:
 					ft = c.instantiateADT("Option", []Type{target})
+				default:
+					makeLenCmp := func(op string, bound int64) ast.Expr {
+						return &ast.BinaryExpr{
+							Span: rel.Span,
+							Op:   op,
+							Left: &ast.CallExpr{
+								Span:   rel.Span,
+								Callee: &ast.Ident{Span: rel.Span, Name: "len"},
+								Args:   []ast.CallArg{{Span: rel.Span, Value: &ast.Ident{Span: rel.Span, Name: rel.Name}}},
+							},
+							Right: &ast.IntLit{Span: rel.Span, Value: bound},
+						}
+					}
+					if lo > 0 {
+						relInvs = append(relInvs, makeLenCmp(">=", lo))
+					}
+					if hi >= 0 {
+						relInvs = append(relInvs, makeLenCmp("<=", hi))
+					}
 				}
 				et.Fields = append(et.Fields, EntityFieldInfo{Name: rel.Name, Type: ft})
 				et.FieldMap[rel.Name] = ft
+			}
+			if len(relInvs) > 0 {
+				node.Invariants = append(relInvs, node.Invariants...)
+				et.Invariants = node.Invariants
 			}
 		case *ast.FuncDecl:
 			var params []FuncParamInfo

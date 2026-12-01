@@ -11,6 +11,7 @@ Contents: [Contracts](#contracts) · [Integers and overflow](#integers-and-overf
 - Refinement range types: `int[0..1_000_000]`.
 - `requires`, `ensures` and `old(...)` on functions (vacuous `requires` that no input can satisfy fail `requires_satisfiable`).
 - Entity `invariant`s (vacuous invariants that no instance can satisfy fail `invariant_satisfiable`).
+- Relation (`rel`) multiplicities: `1` and `0..1` are enforced by the field type (`T` / `Option[T]`), and list-backed bounds (`1..*`, `n`, `n..m`, `0..m`) become entity invariants proved at construction, updates, and `json.decode`.
 - `mut` parameters, with exclusive access (see [Aliases](#aliases)).
 - Termination of loops and recursion by `decreases`.
 - Exhaustive `match`, and `choice` guards that are complete and exclusive, checked by the solver.
