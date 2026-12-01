@@ -225,13 +225,134 @@ def ascii_upper(s: str) -> str:
         Ok(u) -> return u
         Err(_) -> return s
 
+def find_lf(bv: bytes.ByteView, start: int) -> int:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    i = start
+    n = bv.len()
+    while i < n:
+        invariant: i >= start and i <= n
+        decreases: n - i
+        if bv.read_u8(i) == 10:
+            return i
+        i += 1
+    return -1
+
+def hex_nibble(b: int[0..255]) -> int[-1..15]:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 65 and b <= 70:
+        return b - 55
+    if b >= 97 and b <= 102:
+        return b - 87
+    return -1
+
+def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    n = bv.len()
+    lf = find_lf(bv, start)
+    if lf < start or lf >= n:
+        return ParseResult(ok=False, args=[], next=0, err="incomplete")
+    end = lf
+    if end > start and bv.read_u8(end - 1) == 13:
+        end = end - 1
+    items: list[str] = []
+    pos = start
+    while pos < end:
+        invariant: pos >= start and pos <= end
+        decreases: end - pos
+        b = bv.read_u8(pos)
+        if b == 32 or b == 9:
+            pos += 1
+        elif b == 34 or b == 39:
+            q = b
+            pos += 1
+            tok_start = pos
+            seg_start = pos
+            tok_bv = bytes.from_str("")
+            has_esc = False
+            closed = False
+            while pos < end and not closed:
+                invariant: pos >= tok_start and pos <= end and seg_start >= tok_start and seg_start <= pos
+                decreases: end - pos
+                ch = bv.read_u8(pos)
+                if ch == q:
+                    if has_esc and pos > seg_start:
+                        tok_bv = tok_bv.concat(bv.slice(seg_start, pos))
+                    closed = True
+                    pos += 1
+                elif ch == 92 and pos + 1 < end and (q == 34 or bv.read_u8(pos + 1) == 39):
+                    if pos > seg_start:
+                        tok_bv = tok_bv.concat(bv.slice(seg_start, pos))
+                    has_esc = True
+                    nxt = bv.read_u8(pos + 1)
+                    if q == 34 and nxt == 120 and pos + 3 < end:
+                        h1 = hex_nibble(bv.read_u8(pos + 2))
+                        h2 = hex_nibble(bv.read_u8(pos + 3))
+                        if h1 >= 0 and h2 >= 0:
+                            tok_bv = tok_bv.concat(bytes.u8(h1 * 16 + h2))
+                            pos += 4
+                            seg_start = pos
+                        else:
+                            tok_bv = tok_bv.concat(bytes.u8(nxt))
+                            pos += 2
+                            seg_start = pos
+                    elif q == 34 and nxt == 110:
+                        tok_bv = tok_bv.concat(bytes.u8(10))
+                        pos += 2
+                        seg_start = pos
+                    elif q == 34 and nxt == 114:
+                        tok_bv = tok_bv.concat(bytes.u8(13))
+                        pos += 2
+                        seg_start = pos
+                    elif q == 34 and nxt == 116:
+                        tok_bv = tok_bv.concat(bytes.u8(9))
+                        pos += 2
+                        seg_start = pos
+                    elif q == 34 and nxt == 97:
+                        tok_bv = tok_bv.concat(bytes.u8(7))
+                        pos += 2
+                        seg_start = pos
+                    elif q == 34 and nxt == 98:
+                        tok_bv = tok_bv.concat(bytes.u8(8))
+                        pos += 2
+                        seg_start = pos
+                    else:
+                        tok_bv = tok_bv.concat(bytes.u8(nxt))
+                        pos += 2
+                        seg_start = pos
+                else:
+                    pos += 1
+            if not closed:
+                return ParseResult(ok=False, args=[], next=0, err="unbalanced quotes in request")
+            if len(items) >= 64:
+                return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
+            final_bv = tok_bv
+            if not has_esc and pos > tok_start:
+                final_bv = bv.slice(tok_start, pos - 1)
+            match final_bv.to_str():
+                Ok(tok) -> items = items.append(tok)
+                Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
+        else:
+            tok_start = pos
+            pos += 1
+            while pos < end and bv.read_u8(pos) != 32 and bv.read_u8(pos) != 9:
+                invariant: pos > tok_start and pos <= end
+                decreases: end - pos
+                pos += 1
+            if len(items) >= 64:
+                return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
+            match bv.slice(tok_start, pos).to_str():
+                Ok(tok) -> items = items.append(tok)
+                Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
+    return ParseResult(ok=True, args=items, next=lf + 1, err="")
+
 def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
     if start >= n:
         return ParseResult(ok=False, args=[], next=0, err="incomplete")
     if bv.read_u8(start) != 42:
-        return ParseResult(ok=False, args=[], next=0, err="expected array '*'")
+        return parse_inline_command(bv, start)
     hdr = read_line(bv, start + 1)
     if not hdr.ok or hdr.next <= start or hdr.next > n:
         return ParseResult(ok=False, args=[], next=0, err="incomplete")
@@ -346,6 +467,92 @@ def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:
         nxt = cur - 1
         kv[k] = str(nxt)
         return resp_int(nxt)
+    if op == "INCRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'incrby'")
+        k = args[1]
+        delta = 0
+        match parse_signed_int(args[2]):
+            Ok(d) -> delta = d
+            Err(e) -> return resp_err(e)
+        cur = 0
+        if k in kv:
+            match parse_signed_int(kv[k]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur < -1_000_000_000_000 or cur > 1_000_000_000_000 or delta < -1_000_000_000_000 or delta > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        nxt = cur + delta
+        if nxt < -1_000_000_000_000 or nxt > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        kv[k] = str(nxt)
+        return resp_int(nxt)
+    if op == "DECRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'decrby'")
+        k = args[1]
+        delta = 0
+        match parse_signed_int(args[2]):
+            Ok(d) -> delta = d
+            Err(e) -> return resp_err(e)
+        cur = 0
+        if k in kv:
+            match parse_signed_int(kv[k]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur < -1_000_000_000_000 or cur > 1_000_000_000_000 or delta < -1_000_000_000_000 or delta > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        nxt = cur - delta
+        if nxt < -1_000_000_000_000 or nxt > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        kv[k] = str(nxt)
+        return resp_int(nxt)
+    if op == "MGET":
+        if n < 2:
+            return resp_err("wrong number of arguments for 'mget'")
+        res = f"*{n - 1}\r\n"
+        i = 1
+        while i < n:
+            invariant: i >= 1 and i <= n
+            decreases: n - i
+            k = args[i]
+            if k in kv:
+                res = res + resp_bulk(kv[k])
+            else:
+                res = res + resp_nil()
+            i += 1
+        return res
+    if op == "MSET":
+        if n < 3 or (n - 1) % 2 != 0:
+            return resp_err("wrong number of arguments for 'mset'")
+        i = 1
+        while i + 1 < n:
+            invariant: i >= 1 and i <= n
+            decreases: n - i
+            kv[args[i]] = args[i + 1]
+            i += 2
+        return resp_simple("OK")
+    if op == "CLIENT":
+        if n < 2:
+            return resp_err("wrong number of arguments for 'client'")
+        sub = ascii_upper(args[1])
+        if sub == "SETINFO" or sub == "SETNAME":
+            return resp_simple("OK")
+        if sub == "GETNAME":
+            return resp_nil()
+        if sub == "ID":
+            return resp_int(1)
+        return resp_err(f"unknown subcommand '{sub}'")
+    if op == "HELLO":
+        if n == 1 or (n >= 2 and args[1] == "2"):
+            return "*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n"
+        return "-NOPROTO unsupported protocol version\r\n"
+    if op == "COMMAND":
+        if n >= 2 and ascii_upper(args[1]) == "COUNT":
+            return resp_int(17)
+        return "*0\r\n"
+    if op == "QUIT":
+        return resp_simple("OK")
     if op == "KEYS":
         if n == 1 or (n == 2 and args[1] == "*"):
             return resp_array(kv.keys())
@@ -401,6 +608,44 @@ def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
 
 # --- Connection handler ---
 
+entity RawEchoResult:
+    matched: bool
+    payload: bytes.ByteView
+    next: int[0..1_000_000]
+
+def try_parse_raw_echo(bv: bytes.ByteView, start: int) -> RawEchoResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    empty = bytes.from_str("")
+    n = bv.len()
+    if start + 14 > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start) != 42 or bv.read_u8(start + 1) != 50 or bv.read_u8(start + 2) != 13 or bv.read_u8(start + 3) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start + 4) != 36 or bv.read_u8(start + 5) != 52 or bv.read_u8(start + 6) != 13 or bv.read_u8(start + 7) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    c0 = bv.read_u8(start + 8)
+    c1 = bv.read_u8(start + 9)
+    c2 = bv.read_u8(start + 10)
+    c3 = bv.read_u8(start + 11)
+    if not ((c0 == 69 or c0 == 101) and (c1 == 67 or c1 == 99) and (c2 == 72 or c2 == 104) and (c3 == 79 or c3 == 111)):
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(start + 12) != 13 or bv.read_u8(start + 13) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    p = start + 14
+    if p >= n or bv.read_u8(p) != 36:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    bl = read_line(bv, p + 1)
+    if not bl.ok or bl.next <= p or bl.next > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    blen = parse_nonneg_int(bl.text)
+    if not blen.ok or blen.val < 0 or blen.val > 65536:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bl.next + blen.val + 2 > n:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    if bv.read_u8(bl.next + blen.val) != 13 or bv.read_u8(bl.next + blen.val + 1) != 10:
+        return RawEchoResult(matched=False, payload=empty, next=0)
+    return RawEchoResult(matched=True, payload=bv.slice(bl.next, bl.next + blen.val), next=bl.next + blen.val + 2)
+
 entity DrainResult:
     alive: bool
     handled: int[0..1_000_000]
@@ -411,58 +656,72 @@ def drain_buffer(conn: sock.TcpStream, store_ch: conc.Channel[Command], bv: byte
     n = bv.len()
     pos = 0
     handled = 0
-    out = ""
+    out_bv = bytes.from_str("")
     while pos < n:
         invariant: pos >= 0 and pos <= n and handled >= 0 and handled <= 1_000_000
         decreases: n - pos
-        pr = parse_resp_array(bv, pos)
-        if pr.ok and pr.next > pos and pr.next <= n:
-            reply = dispatch(store_ch, pr.args)
-            out = out + reply
+        raw = try_parse_raw_echo(bv, pos)
+        if raw.matched and raw.next > pos and raw.next <= n:
+            hdr = bytes.from_str(f"${raw.payload.len()}\r\n")
+            out_bv = out_bv.concat(hdr).concat(raw.payload).concat(bytes.from_str("\r\n"))
             if handled < 1_000_000:
                 handled += 1
-            pos = pr.next
+            pos = raw.next
         else:
-            if pr.err == "incomplete":
-                if len(out) > 0:
-                    match conn.send_text(out):
-                        Ok(_) -> return DrainResult(alive=True, handled=handled, pos=pos)
-                        Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
-                return DrainResult(alive=True, handled=handled, pos=pos)
-            out = out + resp_err(pr.err)
-            _ = conn.send_text(out)
-            return DrainResult(alive=False, handled=handled, pos=pos)
-    if len(out) > 0:
-        match conn.send_text(out):
+            pr = parse_resp_array(bv, pos)
+            if pr.ok and pr.next > pos and pr.next <= n:
+                if len(pr.args) > 0:
+                    op = ascii_upper(pr.args[0])
+                    if op == "POST" or op == "HOST:":
+                        out_bv = out_bv.concat(bytes.from_str(resp_err("cross-protocol request detected")))
+                        _ = conn.send_bytes(out_bv)
+                        return DrainResult(alive=False, handled=handled, pos=pr.next)
+                    reply = dispatch(store_ch, pr.args)
+                    out_bv = out_bv.concat(bytes.from_str(reply))
+                    if handled < 1_000_000:
+                        handled += 1
+                    if op == "QUIT":
+                        _ = conn.send_bytes(out_bv)
+                        return DrainResult(alive=False, handled=handled, pos=pr.next)
+                pos = pr.next
+            else:
+                if pr.err == "incomplete":
+                    if out_bv.len() > 0:
+                        match conn.send_bytes(out_bv):
+                            Ok(_) -> return DrainResult(alive=True, handled=handled, pos=pos)
+                            Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
+                    return DrainResult(alive=True, handled=handled, pos=pos)
+                out_bv = out_bv.concat(bytes.from_str(resp_err(pr.err)))
+                _ = conn.send_bytes(out_bv)
+                return DrainResult(alive=False, handled=handled, pos=pos)
+    if out_bv.len() > 0:
+        match conn.send_bytes(out_bv):
             Ok(_) -> return DrainResult(alive=True, handled=handled, pos=pos)
             Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
     return DrainResult(alive=True, handled=handled, pos=pos)
 
 def serve_conn_loop(conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> int:
-    buf = ""
+    buf = bytes.from_str("")
     handled = 0
     alive = True
     while alive:
-        match conn.recv_text(4096):
+        match conn.recv_bytes(4096, timeout_ms=5000):
             Ok(chunk) ->
-                if len(chunk) == 0:
+                if chunk.len() == 0:
                     alive = False
                 else:
-                    buf = buf + chunk
-                    bv = bytes.from_str(buf)
-                    n = bv.len()
+                    buf = buf.concat(chunk)
+                    n = buf.len()
                     if n > 1_000_000:
-                        _ = conn.send_text(resp_err("buffer limit exceeded"))
+                        _ = conn.send_bytes(bytes.from_str(resp_err("buffer limit exceeded")))
                         alive = False
                     else:
-                        dr = drain_buffer(conn, store_ch, bv)
+                        dr = drain_buffer(conn, store_ch, buf)
                         if handled <= 1_000_000_000 - dr.handled:
                             handled += dr.handled
                         alive = dr.alive
                         if alive and dr.pos <= n:
-                            match bv.slice(dr.pos, n).to_str():
-                                Ok(rem) -> buf = rem
-                                Err(_) -> alive = False
+                            buf = buf.slice(dr.pos, n)
             Err(_) ->
                 alive = False
     return handled
