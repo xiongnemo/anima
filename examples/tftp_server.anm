@@ -197,6 +197,7 @@ entity ErrPacket:
 entity StoreReply:
     found: bool
     ok: bool
+    err_code: int[0..7]
     data: bytes.ByteView
 
 entity StoreCmd:
@@ -413,31 +414,46 @@ def init_store() -> map[str, bytes.ByteView]:
 def store_actor(ch: conc.Channel[StoreCmd]) -> int:
     files = init_store()
     empty = bytes.from_str("")
+    # Total capacity bounds to prevent unbounded memory growth from WRQ uploads
+    max_files = 32
+    max_total_bytes = 2_097_152
+    file_count: int = 4
+    total_bytes: int = 1846
     running = True
     while running:
         match ch.recv():
             Some(cmd) ->
                 if cmd.is_stop:
                     running = False
-                    _ = cmd.reply.send(StoreReply(found=False, ok=True, data=empty))
+                    _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
                 elif cmd.op == "GET":
                     k = cmd.name
                     if k in files:
-                        _ = cmd.reply.send(StoreReply(found=True, ok=True, data=files[k]))
+                        _ = cmd.reply.send(StoreReply(found=True, ok=True, err_code=0, data=files[k]))
                     else:
-                        _ = cmd.reply.send(StoreReply(found=False, ok=False, data=empty))
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=1, data=empty))
                 elif cmd.op == "EXISTS":
                     k = cmd.name
-                    _ = cmd.reply.send(StoreReply(found=(k in files), ok=True, data=empty))
+                    if k in files:
+                        _ = cmd.reply.send(StoreReply(found=True, ok=False, err_code=6, data=empty))
+                    elif file_count >= max_files or total_bytes >= max_total_bytes:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=3, data=empty))
+                    else:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
                 elif cmd.op == "PUT":
                     k = cmd.name
+                    dlen = cmd.data.len()
                     if k in files:
-                        _ = cmd.reply.send(StoreReply(found=True, ok=False, data=empty))
+                        _ = cmd.reply.send(StoreReply(found=True, ok=False, err_code=6, data=empty))
+                    elif file_count >= max_files or dlen > max_total_bytes or total_bytes > max_total_bytes - dlen:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=3, data=empty))
                     else:
                         files[k] = cmd.data
-                        _ = cmd.reply.send(StoreReply(found=False, ok=True, data=empty))
+                        file_count += 1
+                        total_bytes += dlen
+                        _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
                 else:
-                    _ = cmd.reply.send(StoreReply(found=False, ok=False, data=empty))
+                    _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=4, data=empty))
             None ->
                 running = False
     return 0
@@ -445,11 +461,11 @@ def store_actor(ch: conc.Channel[StoreCmd]) -> int:
 def store_call(ch: conc.Channel[StoreCmd], op: str, name: str, data: bytes.ByteView) -> StoreReply:
     rc = conc.Channel[StoreReply](1)
     empty = bytes.from_str("")
-    res = StoreReply(found=False, ok=False, data=empty)
+    res = StoreReply(found=False, ok=False, err_code=0, data=empty)
     if ch.send(StoreCmd(is_stop=False, op=op, name=name, data=data, reply=rc)):
         match rc.recv():
             Some(r) -> res = r
-            None -> res = StoreReply(found=False, ok=False, data=empty)
+            None -> res = StoreReply(found=False, ok=False, err_code=0, data=empty)
     rc.close()
     return res
 
@@ -591,8 +607,11 @@ def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filenam
     match sock.bind_udp(bind_host, 0):
         Ok(u) ->
             ex = store_call(store_ch, "EXISTS", filename, empty)
-            if ex.found:
-                _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
+            if not ex.ok:
+                if ex.err_code == 3:
+                    _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                else:
+                    _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
                 u.close()
                 return False
             match u.send_to(encode_ack(0), client_host, client_port):
@@ -653,7 +672,10 @@ def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filenam
                                                 else:
                                                     put_rep = store_call(store_ch, "PUT", filename, final_data)
                                                     if not put_rep.ok:
-                                                        _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
+                                                        if put_rep.err_code == 3:
+                                                            _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                                                        else:
+                                                            _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
                                                         done = True
                                                     else:
                                                         _ = u.send_to(encode_ack(last_ack), client_host, client_port)

@@ -4006,6 +4006,16 @@ func TestE2ETftpServer(t *testing.T) {
 		for e := range errCh {
 			t.Fatalf("%s %v", backend, e)
 		}
+
+		// 8. Total store capacity quota: initial 4 + 2 uploaded = 6 files; fill remaining 26 slots, then 33rd must fail with ERROR 3
+		for i := 0; i < 26; i++ {
+			if ec, err := tftpWRQ(port, fmt.Sprintf("quota_%02d.bin", i), "octet", []byte("ok"), false); err != nil || ec != 0 {
+				t.Fatalf("%s WRQ quota_%02d.bin = (errCode=%d, err=%v)", backend, i, ec, err)
+			}
+		}
+		if ec, err := tftpWRQ(port, "quota_overflow.bin", "octet", []byte("x"), false); err != nil || ec != 3 {
+			t.Fatalf("%s WRQ beyond store quota want ERROR 3, got (errCode=%d, err=%v)", backend, ec, err)
+		}
 	}
 
 	t.Run("vm", func(t *testing.T) {
