@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/native"
@@ -389,12 +390,15 @@ func cmdBuild(args []string) int {
 	if target == "" {
 		base := filepath.Base(file)
 		target = strings.TrimSuffix(base, filepath.Ext(base))
+		if runtime.GOOS == "windows" {
+			target += ".exe"
+		}
 	}
 	if err := native.BuildNative(res.info, target, *emitC); err != nil {
 		fmt.Fprintf(os.Stderr, "native build error: %v\n", err)
 		return 1
 	}
-	fmt.Printf("Verified & compiled native ELF executable: %s\n", target)
+	fmt.Printf("Verified & compiled native executable: %s\n", target)
 	return 0
 }
 

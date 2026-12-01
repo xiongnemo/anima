@@ -1,8 +1,49 @@
 package native
 
-// runtimeHeader contains the zero-external-dependency C11 runtime (POSIX + pthreads + OpenSSL 3.0)
+// runtimeHeader contains the cross-platform C11 runtime (POSIX/Win32 + Boehm GC + OpenSSL 3.0)
 // emitted by `anima build` into generated native executables.
-const runtimeHeader = `#define _POSIX_C_SOURCE 200809L
+const runtimeHeader = `#ifdef _WIN32
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+#include <bcrypt.h>
+#include <io.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <process.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <ctype.h>
+#include <time.h>
+#include <errno.h>
+#ifdef _MSC_VER
+typedef intptr_t ssize_t;
+#define strcasecmp _stricmp
+#define strncasecmp _strnicmp
+#define AN_TLS __declspec(thread)
+#else
+#include <strings.h>
+#define AN_TLS __thread
+#endif
+#else
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -26,7 +67,11 @@ const runtimeHeader = `#define _POSIX_C_SOURCE 200809L
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <poll.h>
+#if defined(__linux__)
 #include <sys/random.h>
+#endif
+#define AN_TLS __thread
+#endif
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <openssl/evp.h>
@@ -34,9 +79,9 @@ const runtimeHeader = `#define _POSIX_C_SOURCE 200809L
 #include <openssl/crypto.h>
 // Every value is the collector's (Boehm-Demers-Weiser): what no thread
 // can reach any more is given back, as on the VM. A thread is made with
-// GC_pthread_create (gc.h with GC_THREADS names pthread_create so), so its
-// stack is read for what it holds. What holds no pointer, text and bytes,
-// is made by an_bytes and not read.
+// GC_pthread_create / GC_CreateThread (with GC_THREADS), so its stack is
+// read for what it holds. What holds no pointer, text and bytes, is made
+// by an_bytes and not read.
 #define GC_THREADS
 #include <gc.h>
 #include <gc/gc_mark.h>
@@ -50,8 +95,22 @@ static void *an_calloc(size_t m, size_t n) {
     return GC_MALLOC(m * n);
 }
 static void *an_bytes(size_t n) {
-    void *p = GC_MALLOC_ATOMIC(n);
-    if (p) memset(p, 0, n);
+    void *p = GC_MALLOC_ATOMIC(n ? n : 1);
+    if (p && n > 0) memset(p, 0, n);
+    return p;
+}
+static char *an_strdup(const char *s) {
+    size_t n = strlen(s);
+    char *p = (char *)an_bytes(n + 1);
+    memcpy(p, s, n + 1);
+    return p;
+}
+static char *an_strndup(const char *s, size_t maxn) {
+    size_t n = 0;
+    while (n < maxn && s[n] != '\0') n++;
+    char *p = (char *)an_bytes(n + 1);
+    if (n > 0) memcpy(p, s, n);
+    p[n] = '\0';
     return p;
 }
 // GC_REALLOC and GC_FREE take the collector's lock, which every thread
@@ -73,17 +132,228 @@ static void *an_realloc(void *p, size_t n) {
 // is not left for the program to read.
 static void an_gc_start(void) {
     bool ours = getenv("GC_MARKERS") == NULL;
+#ifdef _WIN32
+    if (ours) _putenv_s("GC_MARKERS", "1");
+    GC_INIT();
+    if (ours) _putenv_s("GC_MARKERS", "");
+#else
     if (ours) setenv("GC_MARKERS", "1", 1);
     GC_INIT();
     if (ours) unsetenv("GC_MARKERS");
+#endif
     GC_expand_hp(4 << 20);
+}
+static void an_runtime_init(void) {
+    an_gc_start();
+#ifdef _WIN32
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#else
+    signal(SIGPIPE, SIG_IGN);
+#endif
 }
 #define malloc(n) GC_MALLOC(n)
 #define calloc(m, n) an_calloc(m, n)
 #define realloc(p, n) an_realloc(p, n)
 #define free(p) ((void)(p))
-#define strdup(s) GC_STRDUP(s)
-#define strndup(s, n) GC_STRNDUP(s, n)
+#define strdup(s) an_strdup(s)
+#define strndup(s, n) an_strndup(s, n)
+
+// ─── Cross-platform clock, threads, and sockets ───
+static int64_t mono_ms(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+#ifdef _WIN32
+typedef SRWLOCK an_mutex_t;
+#define AN_MUTEX_INIT SRWLOCK_INIT
+static void an_mutex_init(an_mutex_t *m) { InitializeSRWLock(m); }
+static void an_mutex_destroy(an_mutex_t *m) { (void)m; }
+static void an_mutex_lock(an_mutex_t *m) { AcquireSRWLockExclusive(m); }
+static void an_mutex_unlock(an_mutex_t *m) { ReleaseSRWLockExclusive(m); }
+
+typedef CONDITION_VARIABLE an_cond_t;
+static void an_cond_init(an_cond_t *c) { InitializeConditionVariable(c); }
+static void an_cond_init_mono(an_cond_t *c) { InitializeConditionVariable(c); }
+static void an_cond_destroy(an_cond_t *c) { (void)c; }
+static void an_cond_wait(an_cond_t *c, an_mutex_t *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+static bool an_cond_timedwait_ms(an_cond_t *c, an_mutex_t *m, int64_t deadline_ms) {
+    int64_t left = deadline_ms - mono_ms();
+    if (left <= 0) return true;
+    DWORD ms = left > 60000 ? 60000 : (DWORD)left;
+    BOOL ok = SleepConditionVariableSRW(c, m, ms, 0);
+    if (!ok && GetLastError() == ERROR_TIMEOUT) return mono_ms() >= deadline_ms;
+    return false;
+}
+static void an_cond_signal(an_cond_t *c) { WakeConditionVariable(c); }
+static void an_cond_broadcast(an_cond_t *c) { WakeAllConditionVariable(c); }
+
+typedef HANDLE an_thread_t;
+typedef struct { void *(*fn)(void *); void *arg; } AnThreadStart;
+static DWORD WINAPI an_thread_trampoline(LPVOID p) {
+    AnThreadStart *s = (AnThreadStart *)p;
+    void *(*fn)(void *) = s->fn;
+    void *arg = s->arg;
+    GC_FREE(s);
+    fn(arg);
+    return 0;
+}
+static int an_thread_create(an_thread_t *t, void *(*fn)(void *), void *arg) {
+    AnThreadStart *s = (AnThreadStart *)GC_MALLOC_UNCOLLECTABLE(sizeof(AnThreadStart));
+    if (!s) return ENOMEM;
+    s->fn = fn; s->arg = arg;
+    HANDLE h = GC_CreateThread(NULL, 0, an_thread_trampoline, s, 0, NULL);
+    if (!h) { GC_FREE(s); return EAGAIN; }
+    *t = h;
+    return 0;
+}
+static int an_thread_create_detached(void *(*fn)(void *), void *arg) {
+    an_thread_t t;
+    int rc = an_thread_create(&t, fn, arg);
+    if (rc == 0) CloseHandle(t);
+    return rc;
+}
+static void an_thread_join(an_thread_t t) {
+    if (t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+}
+
+typedef INIT_ONCE an_once_t;
+#define AN_ONCE_INIT INIT_ONCE_STATIC_INIT
+typedef struct { void (*fn)(void); } AnOnceBox;
+static BOOL CALLBACK an_once_cb(PINIT_ONCE o, PVOID param, PVOID *ctx) {
+    (void)o; (void)ctx;
+    ((AnOnceBox *)param)->fn();
+    return TRUE;
+}
+static void an_once(an_once_t *o, void (*fn)(void)) {
+    AnOnceBox box = {fn};
+    InitOnceExecuteOnce(o, an_once_cb, &box, NULL);
+}
+
+typedef SOCKET an_sock_t;
+#define AN_INVALID_SOCK INVALID_SOCKET
+#define AN_MSG_NOSIGNAL 0
+static int an_sock_errno(void) { return WSAGetLastError(); }
+static bool an_sock_is_eintr(int e) { return e == WSAEINTR; }
+static bool an_sock_is_wouldblock(int e) { return e == WSAEWOULDBLOCK; }
+static bool an_sock_is_inprogress(int e) { return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS; }
+static bool an_sock_is_connaborted(int e) { return e == WSAECONNABORTED; }
+static void an_sock_close(an_sock_t s) { if (s != AN_INVALID_SOCK) closesocket(s); }
+static void an_sock_set_nonblock(an_sock_t s, bool nb) {
+    u_long mode = nb ? 1 : 0;
+    ioctlsocket(s, FIONBIO, &mode);
+}
+static const char *an_sock_strerror(int e) {
+    switch (e) {
+    case WSAECONNREFUSED: return "connection refused";
+    case WSAECONNRESET: return "connection reset by peer";
+    case WSAEADDRINUSE: return "address already in use";
+    case WSAEADDRNOTAVAIL: return "cannot assign requested address";
+    case WSAETIMEDOUT: return "i/o timeout";
+    case WSAENETUNREACH: return "network is unreachable";
+    case WSAEHOSTUNREACH: return "no route to host";
+    case WSAECONNABORTED: return "software caused connection abort";
+    default: {
+        static AN_TLS char buf[128];
+        DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            NULL, (DWORD)e, 0, buf, (DWORD)sizeof(buf) - 1, NULL);
+        while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == '.')) buf[--n] = '\0';
+        if (n == 0) snprintf(buf, sizeof(buf), "winsock error %d", e);
+        return buf;
+    }
+    }
+}
+static int an_poll(WSAPOLLFD *fds, ULONG nfds, int timeout_ms) {
+    return WSAPoll(fds, nfds, timeout_ms);
+}
+#else
+typedef pthread_mutex_t an_mutex_t;
+#define AN_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+static void an_mutex_init(an_mutex_t *m) { pthread_mutex_init(m, NULL); }
+static void an_mutex_destroy(an_mutex_t *m) { pthread_mutex_destroy(m); }
+static void an_mutex_lock(an_mutex_t *m) { pthread_mutex_lock(m); }
+static void an_mutex_unlock(an_mutex_t *m) { pthread_mutex_unlock(m); }
+
+typedef pthread_cond_t an_cond_t;
+static void an_cond_init(an_cond_t *c) { pthread_cond_init(c, NULL); }
+static void an_cond_init_mono(an_cond_t *c) {
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(c, &ca);
+    pthread_condattr_destroy(&ca);
+#else
+    pthread_cond_init(c, NULL);
+#endif
+}
+static void an_cond_destroy(an_cond_t *c) { pthread_cond_destroy(c); }
+static void an_cond_wait(an_cond_t *c, an_mutex_t *m) { pthread_cond_wait(c, m); }
+static bool an_cond_timedwait_ms(an_cond_t *c, an_mutex_t *m, int64_t deadline_ms) {
+#if defined(CLOCK_MONOTONIC) && !defined(__APPLE__)
+    struct timespec until = {(time_t)(deadline_ms / 1000), (long)(deadline_ms % 1000) * 1000000L};
+#else
+    int64_t left = deadline_ms - mono_ms();
+    if (left <= 0) return true;
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int64_t target_ns = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec + left * 1000000LL;
+    struct timespec until = {(time_t)(target_ns / 1000000000LL), (long)(target_ns % 1000000000LL)};
+#endif
+    return pthread_cond_timedwait(c, m, &until) == ETIMEDOUT;
+}
+static void an_cond_signal(an_cond_t *c) { pthread_cond_signal(c); }
+static void an_cond_broadcast(an_cond_t *c) { pthread_cond_broadcast(c); }
+
+typedef pthread_t an_thread_t;
+static int an_thread_create(an_thread_t *t, void *(*fn)(void *), void *arg) {
+    return pthread_create(t, NULL, fn, arg);
+}
+static int an_thread_create_detached(void *(*fn)(void *), void *arg) {
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int rc = pthread_create(&th, &at, fn, arg);
+    pthread_attr_destroy(&at);
+    return rc;
+}
+static void an_thread_join(an_thread_t t) { pthread_join(t, NULL); }
+
+typedef pthread_once_t an_once_t;
+#define AN_ONCE_INIT PTHREAD_ONCE_INIT
+static void an_once(an_once_t *o, void (*fn)(void)) { pthread_once(o, fn); }
+
+typedef int an_sock_t;
+#define AN_INVALID_SOCK (-1)
+#ifdef MSG_NOSIGNAL
+#define AN_MSG_NOSIGNAL MSG_NOSIGNAL
+#else
+#define AN_MSG_NOSIGNAL 0
+#endif
+static int an_sock_errno(void) { return errno; }
+static bool an_sock_is_eintr(int e) { return e == EINTR; }
+static bool an_sock_is_wouldblock(int e) { return e == EAGAIN || e == EWOULDBLOCK; }
+static bool an_sock_is_inprogress(int e) { return e == EINPROGRESS || e == EINTR; }
+static bool an_sock_is_connaborted(int e) { return e == ECONNABORTED; }
+static void an_sock_close(an_sock_t s) { if (s >= 0) close(s); }
+static void an_sock_set_nonblock(an_sock_t s, bool nb) {
+    int flags = fcntl(s, F_GETFL, 0);
+    if (flags >= 0) fcntl(s, F_SETFL, nb ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
+}
+static const char *an_sock_strerror(int e) { return strerror(e); }
+static int an_poll(struct pollfd *fds, nfds_t nfds, int timeout_ms) {
+    return poll(fds, nfds, timeout_ms);
+}
+#endif
 
 typedef enum {
     VAL_VOID = 0,
@@ -183,14 +453,15 @@ struct AnimaHandle {
     HandleKind kind;
     bool closed;
     int fd;
+    an_sock_t sock;
     char *path; // of a file, for its error messages
     char *where; // of a socket, for its error messages: "tcp4 127.0.0.1:80"
     uint8_t *bytes;
     size_t bytes_len;
     // Mutex / Semaphore / Channel / Pool / Future
-    pthread_mutex_t mu;
-    pthread_cond_t cond_not_empty;
-    pthread_cond_t cond_not_full;
+    an_mutex_t mu;
+    an_cond_t cond_not_empty;
+    an_cond_t cond_not_full;
     AnimaVal cell_val;
     int64_t sem_count;
     // Channel ring buffer
@@ -206,11 +477,11 @@ struct AnimaHandle {
     size_t pool_tail;
     size_t pool_count;
     int pool_nworkers;
-    pthread_t *pool_threads;
+    an_thread_t *pool_threads;
     // Future
     bool fut_done;
     AnimaVal fut_val;
-    pthread_t fut_thread;
+    an_thread_t fut_thread;
     bool fut_has_thread;
 };
 
@@ -736,10 +1007,15 @@ static int64_t anima_len(AnimaVal v) {
 static void print_line(const char *s) {
     // A line longer than the buffer of stdout is written by printf itself:
     // its failure counts as much as that of the flush.
+#ifdef _WIN32
+    printf("%s\n", s);
+    fflush(stdout);
+#else
     if ((printf("%s\n", s) < 0 || fflush(stdout) != 0) && errno == EPIPE) {
         signal(SIGPIPE, SIG_DFL);
         raise(SIGPIPE);
     }
+#endif
 }
 
 static AnimaVal anima_print(AnimaVal v) {
@@ -971,12 +1247,23 @@ static AnimaVal bytes_random(int64_t n) {
     if (n < 0) n = 0;
     if (n > BYTES_MAX_RANDOM) n = BYTES_MAX_RANDOM;
     AnimaVal v = bytes_view(NULL, (size_t)n);
+#ifdef _WIN32
+    if (n > 0) {
+        if (BCryptGenRandom(NULL, v.u.hdl->bytes, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+            fprintf(stderr, "anima panic: no random bytes\n");
+            exit(1);
+        }
+    }
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    if (n > 0) arc4random_buf(v.u.hdl->bytes, (size_t)n);
+#else
     size_t got = 0;
     while (got < (size_t)n) {
         ssize_t r = getrandom(v.u.hdl->bytes + got, (size_t)n - got, 0);
         if (r > 0) got += (size_t)r;
         else if (r < 0 && errno != EINTR) { fprintf(stderr, "anima panic: no random bytes\n"); exit(1); }
     }
+#endif
     return v;
 }
 
@@ -1034,13 +1321,19 @@ static AnimaVal crypto_ct_eq(const char *a, const char *b) {
     return v_bool(CRYPTO_memcmp(a, b, la) == 0);
 }
 
-// ─── std.socket (POSIX TCP sockets) ───
-static void set_fd_timeout(int fd, int64_t ms) {
+// ─── std.socket (TCP/UDP sockets) ───
+static void set_fd_timeout(an_sock_t fd, int64_t ms) {
+#ifdef _WIN32
+    DWORD tv = (DWORD)(ms <= 0 ? 1 : ms > 600000 ? 600000 : ms);
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&tv, sizeof(tv));
+#else
     struct timeval tv;
     tv.tv_sec = ms / 1000;
     tv.tv_usec = (ms % 1000) * 1000;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+#endif
 }
 
 static void hdl_close(AnimaVal hv);
@@ -1059,12 +1352,7 @@ static AnimaVal text_read(const char *p, size_t n) {
     return r;
 }
 
-// ─── std.requests (HTTP/HTTPS over POSIX + OpenSSL) ───
-static int64_t mono_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
+// ─── std.requests (HTTP/HTTPS over sockets + OpenSSL) ───
 
 // ─── The answer of an HTTP server ───
 // It is read as Go's net/http reads it, which is what the VM runs: what Go
@@ -2029,8 +2317,8 @@ static void http_peer6(HttpPeer *p, const struct in6_addr *a, uint32_t scope, in
 // A name is looked up on a thread of its own: getaddrinfo has no time
 // limit, and the request has one.
 typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    an_mutex_t mu;
+    an_cond_t cv;
     char *name;
     struct addrinfo *res;
     bool done, left;
@@ -2042,92 +2330,78 @@ typedef struct {
 // request that finds as many waits for one to end, within its own time.
 #define HTTP_LOOKUPS 500
 static struct {
-    pthread_once_t once;
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    an_once_t once;
+    an_mutex_t mu;
+    an_cond_t cv;
     int n;
-} http_lookups = {.once = PTHREAD_ONCE_INIT, .mu = PTHREAD_MUTEX_INITIALIZER};
+} http_lookups = {.once = AN_ONCE_INIT, .mu = AN_MUTEX_INIT};
 
-static void http_cond_init(pthread_cond_t *cv) {
-    pthread_condattr_t ca;
-    pthread_condattr_init(&ca);
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-    pthread_cond_init(cv, &ca);
-    pthread_condattr_destroy(&ca);
-}
-
-static void http_lookups_init(void) { http_cond_init(&http_lookups.cv); }
+static void http_lookups_init(void) { an_cond_init_mono(&http_lookups.cv); }
 
 static void http_lookup_free(HttpLookup *l) {
     if (l->res) freeaddrinfo(l->res);
-    pthread_mutex_destroy(&l->mu);
-    pthread_cond_destroy(&l->cv);
+    an_mutex_destroy(&l->mu);
+    an_cond_destroy(&l->cv);
     free(l->name);
     free(l);
 }
 
 static void *http_lookup_run(void *arg) {
-    HttpLookup *l = arg;
+    HttpLookup *l = (HttpLookup *)arg;
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(l->name, NULL, &hints, &res) != 0) res = NULL;
-    pthread_mutex_lock(&l->mu);
+    an_mutex_lock(&l->mu);
     l->res = res;
     l->done = true;
     bool left = l->left;
-    pthread_cond_signal(&l->cv);
-    pthread_mutex_unlock(&l->mu);
+    an_cond_signal(&l->cv);
+    an_mutex_unlock(&l->mu);
     // Nobody waits any more: what was found is this thread's to free.
     if (left) http_lookup_free(l);
-    pthread_mutex_lock(&http_lookups.mu);
+    an_mutex_lock(&http_lookups.mu);
     http_lookups.n--;
-    pthread_cond_signal(&http_lookups.cv);
-    pthread_mutex_unlock(&http_lookups.mu);
+    an_cond_signal(&http_lookups.cv);
+    an_mutex_unlock(&http_lookups.mu);
     return NULL;
 }
 
 // The addresses of a name, or NULL: there are none, or (*late) the time of
 // the request ran out first, be it before a thread was had to look it up.
 static struct addrinfo *http_lookup(const char *name, int64_t deadline, bool *late) {
-    struct timespec until = {(time_t)(deadline / 1000), (long)(deadline % 1000) * 1000000L};
     HttpLookup *l = calloc(1, sizeof(*l));
-    pthread_mutex_init(&l->mu, NULL);
-    http_cond_init(&l->cv);
+    an_mutex_init(&l->mu);
+    an_cond_init_mono(&l->cv);
     l->name = strdup(name);
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_once(&http_lookups.once, http_lookups_init);
+    an_once(&http_lookups.once, http_lookups_init);
     bool begun = false;
-    pthread_mutex_lock(&http_lookups.mu);
+    an_mutex_lock(&http_lookups.mu);
     for (;;) {
-        pthread_t th;
-        if (http_lookups.n < HTTP_LOOKUPS && pthread_create(&th, &at, http_lookup_run, l) == 0) {
+        if (http_lookups.n < HTTP_LOOKUPS && an_thread_create_detached(http_lookup_run, l) == 0) {
             http_lookups.n++;
             begun = true;
             break;
         }
-        if (pthread_cond_timedwait(&http_lookups.cv, &http_lookups.mu, &until) != 0) break;
+        if (an_cond_timedwait_ms(&http_lookups.cv, &http_lookups.mu, deadline)) break;
     }
-    pthread_mutex_unlock(&http_lookups.mu);
-    pthread_attr_destroy(&at);
+    an_mutex_unlock(&http_lookups.mu);
     if (!begun) {
         http_lookup_free(l);
         *late = true;
         return NULL;
     }
-    pthread_mutex_lock(&l->mu);
-    while (!l->done && pthread_cond_timedwait(&l->cv, &l->mu, &until) != ETIMEDOUT) {}
+    an_mutex_lock(&l->mu);
+    while (!l->done && !an_cond_timedwait_ms(&l->cv, &l->mu, deadline)) {}
     if (!l->done) {
         l->left = true;
         *late = true;
-        pthread_mutex_unlock(&l->mu);
+        an_mutex_unlock(&l->mu);
         return NULL;
     }
     struct addrinfo *res = l->res;
     l->res = NULL;
-    pthread_mutex_unlock(&l->mu);
+    an_mutex_unlock(&l->mu);
     http_lookup_free(l);
     return res;
 }
@@ -2191,7 +2465,7 @@ static void http_undialed(AnimaBuf *why, const HttpPeer *p, const char *what, in
     buf_put(why, p->text);
     buf_put(why, what);
     size_t at = why->len;
-    if (err > 0) buf_put(why, strerror(err));
+    if (err > 0) buf_put(why, an_sock_strerror(err));
     if (why->len > at) why->p[at] = (char)tolower((unsigned char)why->p[at]);
 }
 
@@ -2199,79 +2473,77 @@ static void http_undialed(AnimaBuf *why, const HttpPeer *p, const char *what, in
 typedef struct {
     bool on, done;
     size_t left, next;     // how many are not yet tried, and where they are
-    int fd;                // the one being connected to, or -1
+    an_sock_t fd;          // the one being connected to, or AN_INVALID_SOCK
     const HttpPeer *peer;
     AnimaBuf why;          // why the first that failed did
 } HttpRacer;
 
 // Connects to one of the addresses as Go's dialer does: a connected
-// socket, or -1 and in *why the reason, if the time did not just run out.
-// The addresses of the first one's kind are tried in turn, each until the
-// system gives it up: the time of the request is not shared out among
-// them, so one that does not answer keeps the ones after it from being
-// tried. Those of the other kind are tried beside them once the first
-// kind has failed or 300 ms have gone by, so that a machine whose IPv6
-// goes nowhere is reached by IPv4. The first to connect is taken; if none
-// does, the error is that of the first kind's first address that failed.
-static int http_dial(const HttpPeer *peers, size_t npeers, int64_t deadline, AnimaBuf *why) {
-    HttpRacer r[2] = {{.fd = -1}, {.fd = -1}};
+// socket, or AN_INVALID_SOCK and in *why the reason, if the time did not just run out.
+static an_sock_t http_dial(const HttpPeer *peers, size_t npeers, int64_t deadline, AnimaBuf *why) {
+    HttpRacer r[2] = {{.fd = AN_INVALID_SOCK}, {.fd = AN_INVALID_SOCK}};
     for (size_t i = 0; i < npeers; i++) r[peers[i].family == peers[0].family ? 0 : 1].left++;
     r[0].on = true;
     r[1].done = r[1].left == 0;
     int64_t second = mono_ms() + 300;
-    int won = -1;
-    while (won < 0 && !(r[0].done && r[1].done)) {
+    an_sock_t won = AN_INVALID_SOCK;
+    while (won == AN_INVALID_SOCK && !(r[0].done && r[1].done)) {
         if (mono_ms() >= deadline) break;
         if (!r[1].done && (r[0].done || mono_ms() >= second)) r[1].on = true;
         // Each kind that has no address in hand takes its next.
-        for (int k = 0; k < 2 && won < 0; k++) {
+        for (int k = 0; k < 2 && won == AN_INVALID_SOCK; k++) {
             HttpRacer *x = &r[k];
-            while (x->on && !x->done && x->fd < 0) {
+            while (x->on && !x->done && x->fd == AN_INVALID_SOCK) {
                 if (x->left == 0) { x->done = true; break; }
                 if (mono_ms() >= deadline) break;
                 while ((peers[x->next].family == peers[0].family) != (k == 0)) x->next++;
                 x->peer = &peers[x->next++];
                 x->left--;
-                int s = socket(x->peer->family, SOCK_STREAM, 0);
-                if (s < 0) { http_undialed(&x->why, x->peer, ": socket: ", errno); continue; }
-                fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+                an_sock_t s = socket(x->peer->family, SOCK_STREAM, 0);
+                if (s == AN_INVALID_SOCK) { http_undialed(&x->why, x->peer, ": socket: ", an_sock_errno()); continue; }
+                an_sock_set_nonblock(s, true);
                 if (connect(s, (const struct sockaddr *)&x->peer->sa, x->peer->len) == 0) { won = s; break; }
-                if (errno == EINPROGRESS || errno == EINTR) { x->fd = s; break; }
-                int err = errno;
-                close(s);
+                int err = an_sock_errno();
+                if (an_sock_is_inprogress(err)) { x->fd = s; break; }
+                an_sock_close(s);
                 http_undialed(&x->why, x->peer, ": connect: ", err);
             }
         }
-        if (won >= 0) break;
+        if (won != AN_INVALID_SOCK) break;
         // Then it waits: for a socket, or for the other kind's turn to come.
+#ifdef _WIN32
+        WSAPOLLFD p[2];
+#else
         struct pollfd p[2];
+#endif
         int np = 0, at[2] = {-1, -1};
         int64_t wake = deadline;
         for (int k = 0; k < 2; k++) {
-            if (r[k].fd < 0) continue;
+            if (r[k].fd == AN_INVALID_SOCK) continue;
             at[k] = np;
-            p[np++] = (struct pollfd){r[k].fd, POLLOUT, 0};
+            p[np].fd = r[k].fd; p[np].events = POLLOUT; p[np].revents = 0;
+            np++;
         }
         if (!r[1].on && !r[1].done && second < wake) wake = second;
         if (np == 0) continue;
         int64_t wait = wake - mono_ms();
-        if (poll(p, (nfds_t)np, wait <= 0 ? 0 : wait > 60000 ? 60000 : (int)wait) < 0) continue;
-        for (int k = 0; k < 2 && won < 0; k++) {
+        if (an_poll(p, (unsigned)np, wait <= 0 ? 0 : wait > 60000 ? 60000 : (int)wait) < 0) continue;
+        for (int k = 0; k < 2 && won == AN_INVALID_SOCK; k++) {
             HttpRacer *x = &r[k];
-            if (x->fd < 0) continue;
+            if (x->fd == AN_INVALID_SOCK) continue;
             if (p[at[k]].revents == 0) continue;
             int err = 0;
             socklen_t el = sizeof(err);
-            if (getsockopt(x->fd, SOL_SOCKET, SO_ERROR, &err, &el) < 0) err = errno;
-            if (err == 0) { won = x->fd; x->fd = -1; break; }
+            if (getsockopt(x->fd, SOL_SOCKET, SO_ERROR, (char *)&err, &el) < 0) err = an_sock_errno();
+            if (err == 0) { won = x->fd; x->fd = AN_INVALID_SOCK; break; }
             http_undialed(&x->why, x->peer, ": connect: ", err);
-            close(x->fd);
-            x->fd = -1;
+            an_sock_close(x->fd);
+            x->fd = AN_INVALID_SOCK;
         }
     }
-    for (int k = 0; k < 2; k++) if (r[k].fd >= 0) close(r[k].fd);
-    if (won >= 0) {
-        fcntl(won, F_SETFL, fcntl(won, F_GETFL, 0) & ~O_NONBLOCK);
+    for (int k = 0; k < 2; k++) if (r[k].fd != AN_INVALID_SOCK) an_sock_close(r[k].fd);
+    if (won != AN_INVALID_SOCK) {
+        an_sock_set_nonblock(won, false);
         free(r[0].why.p);
     } else {
         *why = r[0].why;
@@ -2296,6 +2568,9 @@ static void sock_text(const struct sockaddr_storage *ss, char *out, size_t cap) 
         return;
     }
     const struct sockaddr_in6 *sa = (const struct sockaddr_in6 *)ss;
+#ifndef IF_NAMESIZE
+#define IF_NAMESIZE 256
+#endif
     char ip[INET6_ADDRSTRLEN], zone[IF_NAMESIZE + 16] = {0};
     ip6_text(sa->sin6_addr.s6_addr, ip, sizeof(ip));
     if (sa->sin6_scope_id != 0) {
@@ -2320,7 +2595,7 @@ static AnimaVal sock_err(const char *op, const char *where, const char *call, in
     } else {
         if (call) { buf_put(&b, call); buf_put(&b, ": "); }
         size_t at = b.len;
-        buf_put(&b, strerror(err));
+        buf_put(&b, an_sock_strerror(err));
         if (b.len > at) b.p[at] = (char)tolower((unsigned char)b.p[at]);
     }
     AnimaVal r = v_err(b.p);
@@ -2379,22 +2654,28 @@ static char *sock_joined(const char *host, int64_t port) {
 
 // Waits until fd can be read (POLLIN) or written (POLLOUT): false when the
 // time ran out first.
-static bool sock_wait(int fd, short what, int64_t deadline) {
+static bool sock_wait(an_sock_t fd, short what, int64_t deadline) {
     for (;;) {
         int64_t left = deadline - mono_ms();
         if (left <= 0) return false;
+#ifdef _WIN32
+        WSAPOLLFD p = {fd, what, 0};
+#else
         struct pollfd p = {fd, what, 0};
-        if (poll(&p, 1, left > 60000 ? 60000 : (int)left) > 0) return true;
+#endif
+        if (an_poll(&p, 1, left > 60000 ? 60000 : (int)left) > 0) return true;
     }
 }
 
-static void sock_unblocked(int fd) {
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+static void sock_unblocked(an_sock_t fd) {
+    an_sock_set_nonblock(fd, true);
+#ifndef _WIN32
     fcntl(fd, F_SETFD, fcntl(fd, F_GETFD, 0) | FD_CLOEXEC);
+#endif
 }
 
 // The handle of a socket: where says "net local" or "net local->remote".
-static AnimaVal sock_handle(HandleKind kind, int fd, const char *net, bool peer) {
+static AnimaVal sock_handle(HandleKind kind, an_sock_t fd, const char *net, bool peer) {
     struct sockaddr_storage ss = {0};
     socklen_t len = sizeof(ss);
     char local[128] = "", remote[128] = "";
@@ -2403,7 +2684,7 @@ static AnimaVal sock_handle(HandleKind kind, int fd, const char *net, bool peer)
     len = sizeof(ss);
     if (peer && getpeername(fd, (struct sockaddr *)&ss, &len) == 0) sock_text(&ss, remote, sizeof(remote));
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
-    h->kind = kind; h->fd = fd;
+    h->kind = kind; h->fd = -1; h->sock = fd;
     size_t cap = strlen(net) + strlen(local) + strlen(remote) + 8;
     h->where = an_bytes(cap);
     if (peer) snprintf(h->where, cap, "%s %s->%s", net, local, remote);
@@ -2461,22 +2742,22 @@ static AnimaVal sock_listen_tcp(const char *host, int64_t port) {
     const char *net = at.family == AF_INET ? "tcp4" : "tcp6";
     char where[128];
     snprintf(where, sizeof(where), "%s %s", net, at.text);
-    int fd = socket(at.family, SOCK_STREAM, 0);
-    if (fd < 0) return sock_err("listen", where, "socket", errno);
+    an_sock_t fd = socket(at.family, SOCK_STREAM, 0);
+    if (fd == AN_INVALID_SOCK) return sock_err("listen", where, "socket", an_sock_errno());
     sock_unblocked(fd);
     int yes = 1;
-    if (at.family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes));
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-    if (bind(fd, (struct sockaddr *)&at.sa, at.len) < 0) { int e = errno; close(fd); return sock_err("listen", where, "bind", e); }
-    if (listen(fd, sock_backlog()) < 0) { int e = errno; close(fd); return sock_err("listen", where, "listen", e); }
+    if (at.family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&yes, sizeof(yes));
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+    if (bind(fd, (struct sockaddr *)&at.sa, at.len) < 0) { int e = an_sock_errno(); an_sock_close(fd); return sock_err("listen", where, "bind", e); }
+    if (listen(fd, sock_backlog()) < 0) { int e = an_sock_errno(); an_sock_close(fd); return sock_err("listen", where, "listen", e); }
     return v_ok(sock_handle(HDL_LISTENER, fd, net, false));
 }
 
 // A stream is written to at once, small as what is written may be.
-static void sock_stream_opts(int fd) {
+static void sock_stream_opts(an_sock_t fd) {
     int yes = 1;
     sock_unblocked(fd);
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof(yes));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof(yes));
 }
 
 static AnimaVal sock_connect_tcp(const char *host, int64_t port) {
@@ -2489,9 +2770,9 @@ static AnimaVal sock_connect_tcp(const char *host, int64_t port) {
     bool late = false;
     size_t n = host_dialed(host, (int)port, deadline, &peers, &late);
     AnimaBuf why = {0};
-    int fd = n > 0 ? http_dial(peers, n, deadline, &why) : -1;
+    an_sock_t fd = n > 0 ? http_dial(peers, n, deadline, &why) : AN_INVALID_SOCK;
     free(peers);
-    if (fd < 0) {
+    if (fd == AN_INVALID_SOCK) {
         AnimaVal r;
         if (mono_ms() >= deadline || (n > 0 && !why.p)) {
             // The time ran out, on whichever address: the host is named
@@ -2519,7 +2800,7 @@ static AnimaVal sock_connect_tcp(const char *host, int64_t port) {
 static AnimaVal hdl_sock_port(AnimaVal hv) {
     struct sockaddr_storage ss = {0};
     socklen_t len = sizeof(ss);
-    getsockname(hv.u.hdl->fd, (struct sockaddr *)&ss, &len);
+    getsockname(hv.u.hdl->sock, (struct sockaddr *)&ss, &len);
     if (ss.ss_family == AF_INET6) return v_int(ntohs(((struct sockaddr_in6 *)&ss)->sin6_port));
     return v_int(ntohs(((struct sockaddr_in *)&ss)->sin_port));
 }
@@ -2529,18 +2810,19 @@ static AnimaVal hdl_listener_accept(AnimaVal hv, int64_t timeout_ms) {
     if (!l || l->closed) return v_err("socket closed");
     int64_t deadline = mono_ms() + timeout_ms;
     for (;;) {
-        int cfd = accept(l->fd, NULL, NULL);
-        if (cfd >= 0) {
+        an_sock_t cfd = accept(l->sock, NULL, NULL);
+        if (cfd != AN_INVALID_SOCK) {
             sock_stream_opts(cfd);
             // The stream is of the listener's network.
             char net[8] = "tcp";
             sscanf(l->where, "%7s", net);
             return v_ok(sock_handle(HDL_STREAM, cfd, net, true));
         }
+        int e = an_sock_errno();
         // A connection that was given up before it was accepted is passed over.
-        if (errno == EINTR || errno == ECONNABORTED) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) return sock_err("accept", l->where, "accept4", errno);
-        if (!sock_wait(l->fd, POLLIN, deadline)) return sock_err("accept", l->where, NULL, 0);
+        if (an_sock_is_eintr(e) || an_sock_is_connaborted(e)) continue;
+        if (!an_sock_is_wouldblock(e)) return sock_err("accept", l->where, "accept4", e);
+        if (!sock_wait(l->sock, POLLIN, deadline)) return sock_err("accept", l->where, NULL, 0);
     }
 }
 
@@ -2551,15 +2833,22 @@ static AnimaVal hdl_stream_send(AnimaVal hv, const char *txt) {
     size_t len = strlen(txt), sent = 0;
     int64_t deadline = mono_ms() + SOCK_IO_MS;
     for (;;) {
-        ssize_t n = send(h->fd, txt + sent, len - sent, MSG_NOSIGNAL);
+        size_t chunk = len - sent;
+#ifdef _WIN32
+        if (chunk > (1 << 20)) chunk = (1 << 20);
+        ssize_t n = send(h->sock, txt + sent, (int)chunk, AN_MSG_NOSIGNAL);
+#else
+        ssize_t n = send(h->sock, txt + sent, chunk, AN_MSG_NOSIGNAL);
+#endif
         if (n >= 0) {
             sent += (size_t)n;
             if (sent >= len) return v_ok(v_int((int64_t)sent));
             continue;
         }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) return sock_err("write", h->where, "write", errno);
-        if (!sock_wait(h->fd, POLLOUT, deadline)) return sock_err("write", h->where, NULL, 0);
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) return sock_err("write", h->where, "write", e);
+        if (!sock_wait(h->sock, POLLOUT, deadline)) return sock_err("write", h->where, NULL, 0);
     }
 }
 
@@ -2571,16 +2860,21 @@ static AnimaVal hdl_stream_recv(AnimaVal hv, int64_t max_b) {
     int64_t deadline = mono_ms() + SOCK_IO_MS;
     char *buf = an_bytes((size_t)max_b);
     for (;;) {
-        ssize_t n = recv(h->fd, buf, (size_t)max_b, 0);
+#ifdef _WIN32
+        ssize_t n = recv(h->sock, buf, (int)max_b, 0);
+#else
+        ssize_t n = recv(h->sock, buf, (size_t)max_b, 0);
+#endif
         if (n > 0) {
             AnimaVal r = text_read(buf, (size_t)n);
             free(buf);
             return r;
         }
         if (n == 0) { free(buf); return v_err("EOF"); }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) { int e = errno; free(buf); return sock_err("read", h->where, "read", e); }
-        if (!sock_wait(h->fd, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) { free(buf); return sock_err("read", h->where, "read", e); }
+        if (!sock_wait(h->sock, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
     }
 }
 
@@ -2591,15 +2885,22 @@ static AnimaVal hdl_stream_send_bytes(AnimaVal hv, AnimaVal bv) {
     size_t len = bv.u.hdl ? bv.u.hdl->bytes_len : 0, sent = 0;
     int64_t deadline = mono_ms() + SOCK_IO_MS;
     for (;;) {
-        ssize_t n = send(h->fd, (p ? p : (const uint8_t *)"") + sent, len - sent, MSG_NOSIGNAL);
+        size_t chunk = len - sent;
+#ifdef _WIN32
+        if (chunk > (1 << 20)) chunk = (1 << 20);
+        ssize_t n = send(h->sock, (const char *)((p ? p : (const uint8_t *)"") + sent), (int)chunk, AN_MSG_NOSIGNAL);
+#else
+        ssize_t n = send(h->sock, (p ? p : (const uint8_t *)"") + sent, chunk, AN_MSG_NOSIGNAL);
+#endif
         if (n >= 0) {
             sent += (size_t)n;
             if (sent >= len) return v_ok(v_int((int64_t)sent));
             continue;
         }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) return sock_err("write", h->where, "write", errno);
-        if (!sock_wait(h->fd, POLLOUT, deadline)) return sock_err("write", h->where, NULL, 0);
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) return sock_err("write", h->where, "write", e);
+        if (!sock_wait(h->sock, POLLOUT, deadline)) return sock_err("write", h->where, NULL, 0);
     }
 }
 
@@ -2612,16 +2913,21 @@ static AnimaVal hdl_stream_recv_bytes(AnimaVal hv, int64_t max_b, int64_t timeou
     uint8_t *buf = an_bytes((size_t)max_b);
     int64_t deadline = mono_ms() + timeout_ms;
     for (;;) {
-        ssize_t n = recv(h->fd, buf, (size_t)max_b, 0);
+#ifdef _WIN32
+        ssize_t n = recv(h->sock, (char *)buf, (int)max_b, 0);
+#else
+        ssize_t n = recv(h->sock, buf, (size_t)max_b, 0);
+#endif
         if (n > 0) {
             AnimaVal r = v_ok(bytes_view(buf, (size_t)n));
             free(buf);
             return r;
         }
         if (n == 0) { free(buf); return v_err("EOF"); }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) { int e = errno; free(buf); return sock_err("read", h->where, "read", e); }
-        if (!sock_wait(h->fd, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) { free(buf); return sock_err("read", h->where, "read", e); }
+        if (!sock_wait(h->sock, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
     }
 }
 
@@ -2652,14 +2958,14 @@ static AnimaVal sock_bind_udp(const char *host, int64_t port) {
         free(b.p);
         return r;
     }
-    int fd = socket(at.family, SOCK_DGRAM, 0);
-    if (fd < 0) return sock_err("listen", where, "socket", errno);
+    an_sock_t fd = socket(at.family, SOCK_DGRAM, 0);
+    if (fd == AN_INVALID_SOCK) return sock_err("listen", where, "socket", an_sock_errno());
     sock_unblocked(fd);
     int yes = 1;
-    if (at.family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes));
+    if (at.family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&yes, sizeof(yes));
     // As the VM's sockets are: one may send to all the hosts of a network.
-    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof(yes));
-    if (bind(fd, (struct sockaddr *)&at.sa, at.len) < 0) { int e = errno; close(fd); return sock_err("listen", where, "bind", e); }
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, (const char *)&yes, sizeof(yes));
+    if (bind(fd, (struct sockaddr *)&at.sa, at.len) < 0) { int e = an_sock_errno(); an_sock_close(fd); return sock_err("listen", where, "bind", e); }
     return v_ok(sock_handle(HDL_UDP, fd, net, false));
 }
 
@@ -2696,11 +3002,16 @@ static AnimaVal hdl_udp_send_to(AnimaVal hv, AnimaVal data, const char *host, in
     snprintf(where, sizeof(where), "%s->%s", h->where, to.text);
     int64_t deadline = mono_ms() + SOCK_IO_MS;
     for (;;) {
-        ssize_t n = sendto(h->fd, p ? p : (const uint8_t *)"", len, MSG_NOSIGNAL, (struct sockaddr *)&to.sa, to.len);
+#ifdef _WIN32
+        ssize_t n = sendto(h->sock, (const char *)(p ? p : (const uint8_t *)""), (int)len, AN_MSG_NOSIGNAL, (struct sockaddr *)&to.sa, (int)to.len);
+#else
+        ssize_t n = sendto(h->sock, p ? p : (const uint8_t *)"", len, AN_MSG_NOSIGNAL, (struct sockaddr *)&to.sa, to.len);
+#endif
         if (n >= 0) return v_ok(v_int((int64_t)n));
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) return sock_err("write", where, "sendto", errno);
-        if (!sock_wait(h->fd, POLLOUT, deadline)) return sock_err("write", where, NULL, 0);
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) return sock_err("write", where, "sendto", e);
+        if (!sock_wait(h->sock, POLLOUT, deadline)) return sock_err("write", where, NULL, 0);
     }
 }
 
@@ -2717,7 +3028,11 @@ static AnimaVal hdl_udp_recv_from(AnimaVal hv, int64_t max_b, int64_t timeout_ms
         if (mono_ms() >= deadline) { free(buf); return sock_err("read", h->where, NULL, 0); }
         struct sockaddr_storage ss = {0};
         socklen_t sl = sizeof(ss);
-        ssize_t n = recvfrom(h->fd, buf, (size_t)max_b, 0, (struct sockaddr *)&ss, &sl);
+#ifdef _WIN32
+        ssize_t n = recvfrom(h->sock, (char *)buf, (int)max_b, 0, (struct sockaddr *)&ss, &sl);
+#else
+        ssize_t n = recvfrom(h->sock, buf, (size_t)max_b, 0, (struct sockaddr *)&ss, &sl);
+#endif
         if (n >= 0) {
             AnimaVal ent = v_entity_new("Datagram");
             v_entity_set(ent, "data", bytes_view(buf, (size_t)n));
@@ -2739,17 +3054,17 @@ static AnimaVal hdl_udp_recv_from(AnimaVal hv, int64_t max_b, int64_t timeout_ms
             v_entity_set(ent, "host", v_str(host));
             return v_ok(ent);
         }
-        if (errno == EINTR) continue;
-        if (errno != EAGAIN && errno != EWOULDBLOCK) { int e = errno; free(buf); return sock_err("read", h->where, "recvfrom", e); }
-        if (!sock_wait(h->fd, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
+        int e = an_sock_errno();
+        if (an_sock_is_eintr(e)) continue;
+        if (!an_sock_is_wouldblock(e)) { free(buf); return sock_err("read", h->where, "recvfrom", e); }
+        if (!sock_wait(h->sock, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
     }
 }
 
 // The TLS handshake, for no longer than the request has: whether it was
 // made, and (*late) whether it was the time that ended it.
-static bool http_shake(SSL *ssl, int fd, int64_t deadline, bool *late) {
-    int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+static bool http_shake(SSL *ssl, an_sock_t fd, int64_t deadline, bool *late) {
+    an_sock_set_nonblock(fd, true);
     bool made = false;
     for (;;) {
         int n = SSL_connect(ssl);
@@ -2758,10 +3073,14 @@ static bool http_shake(SSL *ssl, int fd, int64_t deadline, bool *late) {
         if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) break;
         int64_t left = deadline - mono_ms();
         if (left <= 0) { *late = true; break; }
+#ifdef _WIN32
+        WSAPOLLFD p = {fd, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, 0};
+#else
         struct pollfd p = {fd, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, 0};
-        if (poll(&p, 1, left > 60000 ? 60000 : (int)left) < 0 && errno != EINTR) break;
+#endif
+        if (an_poll(&p, 1, left > 60000 ? 60000 : (int)left) < 0 && !an_sock_is_eintr(an_sock_errno())) break;
     }
-    fcntl(fd, F_SETFL, flags);
+    an_sock_set_nonblock(fd, false);
     return made;
 }
 
@@ -2792,13 +3111,18 @@ static AnimaVal http_late_or(const char *who, int64_t deadline, const char *why,
 // Whether a TLS read or write gave up because the socket's time ran out.
 static bool http_tls_timed_out(SSL *ssl, int n) {
     int e = SSL_get_error(ssl, n);
+    int se = an_sock_errno();
     return e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE ||
-        (e == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK));
+        (e == SSL_ERROR_SYSCALL && (an_sock_is_wouldblock(se)
+#ifdef _WIN32
+            || se == WSAETIMEDOUT
+#endif
+        ));
 }
 
 // What was wrong with the certificates of the handshake this thread is in:
 // the reason Go would give first, in Go's words.
-static __thread struct {
+static AN_TLS struct {
     bool bad;
     int rank;
     char *why;
@@ -2930,7 +3254,11 @@ static int tls_refused(int ok, X509_STORE_CTX *sc) {
         struct tm edge = {0}, now = {0};
         char at[40] = "", is[40] = "";
         time_t t = time(NULL);
+#ifdef _WIN32
+        localtime_s(&now, &t);
+#else
         localtime_r(&t, &now);
+#endif
         tls_time(&now, false, is, sizeof(is));
         if (ASN1_TIME_to_tm(late ? X509_get0_notAfter(cert) : X509_get0_notBefore(cert), &edge) == 1)
             tls_time(&edge, true, at, sizeof(at));
@@ -3031,10 +3359,10 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         }
     }
 
-    int fd = -1;
+    an_sock_t fd = AN_INVALID_SOCK;
     if (npeers > 0) fd = http_dial(peers, npeers, deadline, &unmet);
     free(peers);
-    if (fd < 0) {
+    if (fd == AN_INVALID_SOCK) {
         AnimaVal r = http_late_or(who, deadline, unmet.p ? unmet.p : HTTP_LATE, NULL);
         free(unmet.p); free(hostport);
         return r;
@@ -3079,7 +3407,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
                           : X509_VERIFY_PARAM_set1_ip_asc(vp, host) == 1;
         // The name is told to the server as well; an address is not.
         if (named) SSL_set_tlsext_host_name(ssl, name);
-        SSL_set_fd(ssl, fd);
+        SSL_set_fd(ssl, (int)fd);
         tls_seen.bad = false; tls_seen.rank = 0;
         tls_seen.host = host;
         bool late = false;
@@ -3092,7 +3420,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         char *heard = tls_seen.why;
         tls_seen.why = NULL; tls_seen.host = NULL;
         if (refuse) {
-            SSL_free(ssl); SSL_CTX_free(ctx); close(fd); free(hostport);
+            SSL_free(ssl); SSL_CTX_free(ctx); an_sock_close(fd); free(hostport);
             if (!heard) return http_late_or(who, deadline, "tls handshake failed", NULL);
             AnimaBuf why = {0};
             buf_put(&why, "tls: failed to verify certificate: x509: ");
@@ -3141,12 +3469,21 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         if (left <= 0) { timed_out = true; break; }
         set_fd_timeout(fd, left);
         size_t part = req.len - sent > 65536 ? 65536 : req.len - sent;
-        ssize_t n = ssl ? SSL_write(ssl, req.p + sent, (int)part) : send(fd, req.p + sent, part, MSG_NOSIGNAL);
-        if (n < 0 && !ssl && errno == EINTR) continue;
+#ifdef _WIN32
+        ssize_t n = ssl ? SSL_write(ssl, req.p + sent, (int)part) : send(fd, req.p + sent, (int)part, AN_MSG_NOSIGNAL);
+#else
+        ssize_t n = ssl ? SSL_write(ssl, req.p + sent, (int)part) : send(fd, req.p + sent, part, AN_MSG_NOSIGNAL);
+#endif
+        int se = an_sock_errno();
+        if (n < 0 && !ssl && an_sock_is_eintr(se)) continue;
         if (n <= 0) {
             // A server may answer and close before it has read everything:
             // what it said is read below.
-            timed_out = ssl ? http_tls_timed_out(ssl, (int)n) : (errno == EAGAIN || errno == EWOULDBLOCK);
+#ifdef _WIN32
+            timed_out = ssl ? http_tls_timed_out(ssl, (int)n) : (an_sock_is_wouldblock(se) || se == WSAETIMEDOUT);
+#else
+            timed_out = ssl ? http_tls_timed_out(ssl, (int)n) : an_sock_is_wouldblock(se);
+#endif
             break;
         }
         sent += (size_t)n;
@@ -3163,10 +3500,15 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         if (left <= 0) { timed_out = true; break; }
         set_fd_timeout(fd, left);
         ssize_t n = ssl ? SSL_read(ssl, raw + total, 2048) : recv(fd, raw + total, 2048, 0);
-        if (n < 0 && !ssl && errno == EINTR) continue;
+        int se = an_sock_errno();
+        if (n < 0 && !ssl && an_sock_is_eintr(se)) continue;
         if (n <= 0) {
             if (ssl) timed_out = n < 0 && http_tls_timed_out(ssl, (int)n);
-            else timed_out = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+#ifdef _WIN32
+            else timed_out = n < 0 && (an_sock_is_wouldblock(se) || se == WSAETIMEDOUT);
+#else
+            else timed_out = n < 0 && an_sock_is_wouldblock(se);
+#endif
             // The server has said all it will.
             if (!timed_out) got = http_answer(&ans, raw, total, true);
             break;
@@ -3178,7 +3520,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         if (got != HTTP_MORE) break;
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
-    close(fd);
+    an_sock_close(fd);
 
     // No answer is an error, as on the VM: not a response with status 200.
     // What goes wrong once the head is read is the error of reading the
@@ -3259,11 +3601,11 @@ typedef struct {
 static void *async_http_worker(void *arg) {
     AsyncHttpArg *a = (AsyncHttpArg *)arg;
     AnimaVal res = http_do("GET", a->url, "", a->timeout_ms);
-    pthread_mutex_lock(&a->fut->mu);
+    an_mutex_lock(&a->fut->mu);
     a->fut->fut_val = res;
     a->fut->fut_done = true;
-    pthread_cond_broadcast(&a->fut->cond_not_empty);
-    pthread_mutex_unlock(&a->fut->mu);
+    an_cond_broadcast(&a->fut->cond_not_empty);
+    an_mutex_unlock(&a->fut->mu);
     free(a->url);
     free(a);
     return NULL;
@@ -3280,15 +3622,15 @@ static AnimaVal req_session_get_async(AnimaVal sess, const char *url, int64_t ms
     (void)sess;
     AnimaHandle *fut = calloc(1, sizeof(AnimaHandle));
     fut->kind = HDL_FUTURE;
-    pthread_mutex_init(&fut->mu, NULL);
-    pthread_cond_init(&fut->cond_not_empty, NULL);
+    an_mutex_init(&fut->mu);
+    an_cond_init(&fut->cond_not_empty);
     AsyncHttpArg *arg = calloc(1, sizeof(AsyncHttpArg));
     arg->url = strdup(url);
     arg->timeout_ms = ms;
     arg->fut = fut;
     // With no thread to spare the request is made here: its answer is the
     // same one, there before the future is asked for it.
-    fut->fut_has_thread = pthread_create(&fut->fut_thread, NULL, async_http_worker, arg) == 0;
+    fut->fut_has_thread = an_thread_create(&fut->fut_thread, async_http_worker, arg) == 0;
     if (!fut->fut_has_thread) async_http_worker(arg);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = fut; return v;
 }
@@ -3296,13 +3638,13 @@ static AnimaVal req_session_get_async(AnimaVal sess, const char *url, int64_t ms
 static AnimaVal fut_await(AnimaVal fv) {
     AnimaHandle *f = fv.u.hdl;
     if (f->fut_has_thread) {
-        pthread_join(f->fut_thread, NULL);
+        an_thread_join(f->fut_thread);
         f->fut_has_thread = false;
     }
-    pthread_mutex_lock(&f->mu);
-    while (!f->fut_done) pthread_cond_wait(&f->cond_not_empty, &f->mu);
+    an_mutex_lock(&f->mu);
+    while (!f->fut_done) an_cond_wait(&f->cond_not_empty, &f->mu);
     AnimaVal res = f->fut_val;
-    pthread_mutex_unlock(&f->mu);
+    an_mutex_unlock(&f->mu);
     return res;
 }
 
@@ -3320,26 +3662,26 @@ static AnimaVal req_gather(AnimaVal listv) {
 static void *pool_worker(void *arg) {
     AnimaHandle *p = (AnimaHandle *)arg;
     for (;;) {
-        pthread_mutex_lock(&p->mu);
+        an_mutex_lock(&p->mu);
         while (p->pool_count == 0 && !p->closed) {
-            pthread_cond_wait(&p->cond_not_empty, &p->mu);
+            an_cond_wait(&p->cond_not_empty, &p->mu);
         }
         if (p->pool_count == 0 && p->closed) {
-            pthread_mutex_unlock(&p->mu);
+            an_mutex_unlock(&p->mu);
             break;
         }
         PoolTask task = p->pool_q[p->pool_head];
         p->pool_head = (p->pool_head + 1) % p->pool_cap;
         p->pool_count--;
-        pthread_cond_signal(&p->cond_not_full);
-        pthread_mutex_unlock(&p->mu);
+        an_cond_signal(&p->cond_not_full);
+        an_mutex_unlock(&p->mu);
 
         AnimaVal res = task.clos->fn(task.clos->upvals, 0, NULL);
-        pthread_mutex_lock(&task.fut->mu);
+        an_mutex_lock(&task.fut->mu);
         task.fut->fut_val = res;
         task.fut->fut_done = true;
-        pthread_cond_broadcast(&task.fut->cond_not_empty);
-        pthread_mutex_unlock(&task.fut->mu);
+        an_cond_broadcast(&task.fut->cond_not_empty);
+        an_mutex_unlock(&task.fut->mu);
     }
     return NULL;
 }
@@ -3361,15 +3703,15 @@ static AnimaVal conc_threadpool_new(int64_t workers, int64_t qcap) {
     qcap = rt_within(qcap, 1, RT_MAX_QUEUE_CAP);
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_THREADPOOL;
-    pthread_mutex_init(&h->mu, NULL);
-    pthread_cond_init(&h->cond_not_empty, NULL);
-    pthread_cond_init(&h->cond_not_full, NULL);
+    an_mutex_init(&h->mu);
+    an_cond_init(&h->cond_not_empty);
+    an_cond_init(&h->cond_not_full);
     h->pool_cap = (size_t)qcap;
     h->pool_q = calloc(h->pool_cap, sizeof(PoolTask));
     h->pool_nworkers = (int)workers;
-    h->pool_threads = calloc((size_t)workers, sizeof(pthread_t));
+    h->pool_threads = calloc((size_t)workers, sizeof(an_thread_t));
     for (int i = 0; i < workers; i++) {
-        int rc = pthread_create(&h->pool_threads[i], NULL, pool_worker, h);
+        int rc = an_thread_create(&h->pool_threads[i], pool_worker, h);
         if (rc != 0) {
             // A pool of fewer threads is another pool: tasks that wait for
             // each other may never end in it.
@@ -3385,15 +3727,15 @@ static AnimaVal conc_pool_submit(AnimaVal pv, AnimaVal clos) {
     AnimaHandle *p = pv.u.hdl;
     AnimaHandle *fut = calloc(1, sizeof(AnimaHandle));
     fut->kind = HDL_FUTURE;
-    pthread_mutex_init(&fut->mu, NULL);
-    pthread_cond_init(&fut->cond_not_empty, NULL);
-    pthread_mutex_lock(&p->mu);
-    while (p->pool_count >= p->pool_cap && !p->closed) pthread_cond_wait(&p->cond_not_full, &p->mu);
+    an_mutex_init(&fut->mu);
+    an_cond_init(&fut->cond_not_empty);
+    an_mutex_lock(&p->mu);
+    while (p->pool_count >= p->pool_cap && !p->closed) an_cond_wait(&p->cond_not_full, &p->mu);
     p->pool_q[p->pool_tail] = (PoolTask){ .clos = clos.u.clos, .fut = fut };
     p->pool_tail = (p->pool_tail + 1) % p->pool_cap;
     p->pool_count++;
-    pthread_cond_signal(&p->cond_not_empty);
-    pthread_mutex_unlock(&p->mu);
+    an_cond_signal(&p->cond_not_empty);
+    an_mutex_unlock(&p->mu);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = fut; return v;
 }
 
@@ -3401,9 +3743,9 @@ static AnimaVal conc_channel_new(int64_t cap) {
     cap = rt_within(cap, 1, RT_MAX_QUEUE_CAP);
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_CHANNEL;
-    pthread_mutex_init(&h->mu, NULL);
-    pthread_cond_init(&h->cond_not_empty, NULL);
-    pthread_cond_init(&h->cond_not_full, NULL);
+    an_mutex_init(&h->mu);
+    an_cond_init(&h->cond_not_empty);
+    an_cond_init(&h->cond_not_full);
     h->chan_cap = (size_t)cap;
     h->chan_buf = calloc(h->chan_cap, sizeof(AnimaVal));
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h; return v;
@@ -3411,34 +3753,34 @@ static AnimaVal conc_channel_new(int64_t cap) {
 
 static AnimaVal conc_chan_send(AnimaVal cv, AnimaVal val) {
     AnimaHandle *c = cv.u.hdl;
-    pthread_mutex_lock(&c->mu);
-    while (c->chan_count >= c->chan_cap && !c->closed) pthread_cond_wait(&c->cond_not_full, &c->mu);
-    if (c->closed) { pthread_mutex_unlock(&c->mu); return v_bool(false); }
+    an_mutex_lock(&c->mu);
+    while (c->chan_count >= c->chan_cap && !c->closed) an_cond_wait(&c->cond_not_full, &c->mu);
+    if (c->closed) { an_mutex_unlock(&c->mu); return v_bool(false); }
     c->chan_buf[c->chan_tail] = val;
     c->chan_tail = (c->chan_tail + 1) % c->chan_cap;
     c->chan_count++;
-    pthread_cond_signal(&c->cond_not_empty);
-    pthread_mutex_unlock(&c->mu);
+    an_cond_signal(&c->cond_not_empty);
+    an_mutex_unlock(&c->mu);
     return v_bool(true);
 }
 
 static AnimaVal conc_chan_recv(AnimaVal cv) {
     AnimaHandle *c = cv.u.hdl;
-    pthread_mutex_lock(&c->mu);
-    while (c->chan_count == 0 && !c->closed) pthread_cond_wait(&c->cond_not_empty, &c->mu);
-    if (c->chan_count == 0 && c->closed) { pthread_mutex_unlock(&c->mu); return v_none(); }
+    an_mutex_lock(&c->mu);
+    while (c->chan_count == 0 && !c->closed) an_cond_wait(&c->cond_not_empty, &c->mu);
+    if (c->chan_count == 0 && c->closed) { an_mutex_unlock(&c->mu); return v_none(); }
     AnimaVal item = c->chan_buf[c->chan_head];
     c->chan_head = (c->chan_head + 1) % c->chan_cap;
     c->chan_count--;
-    pthread_cond_signal(&c->cond_not_full);
-    pthread_mutex_unlock(&c->mu);
+    an_cond_signal(&c->cond_not_full);
+    an_mutex_unlock(&c->mu);
     return v_some(item);
 }
 
 static AnimaVal conc_mutex_new(AnimaVal initv) {
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_MUTEX;
-    pthread_mutex_init(&h->mu, NULL);
+    an_mutex_init(&h->mu);
     h->cell_val = initv;
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h; return v;
 }
@@ -3447,10 +3789,10 @@ static AnimaVal conc_mutex_new(AnimaVal initv) {
 static void conc_mutex_with_lock(AnimaVal hv, AnimaVal fn) {
     if (hv.kind != VAL_HANDLE || !hv.u.hdl || hv.u.hdl->kind != HDL_MUTEX) return;
     AnimaHandle *h = hv.u.hdl;
-    pthread_mutex_lock(&h->mu);
+    an_mutex_lock(&h->mu);
     AnimaVal held = h->cell_val;
     h->cell_val = v_call_clos(fn, 1, &held);
-    pthread_mutex_unlock(&h->mu);
+    an_mutex_unlock(&h->mu);
 }
 
 // parallel_map(xs, f): f of every element, in the order of xs, at most
@@ -3459,16 +3801,16 @@ typedef struct {
     AnimaVal fn;
     AnimaVal *args, *outs;
     size_t n, next;
-    pthread_mutex_t mu;
+    an_mutex_t mu;
 } ParMap;
 
 static void *conc_parmap_run(void *p) {
-    ParMap *m = p;
+    ParMap *m = (ParMap *)p;
     for (;;) {
-        pthread_mutex_lock(&m->mu);
+        an_mutex_lock(&m->mu);
         size_t i = m->next;
         if (i < m->n) m->next++;
-        pthread_mutex_unlock(&m->mu);
+        an_mutex_unlock(&m->mu);
         if (i >= m->n) return NULL;
         m->outs[i] = v_call_clos(m->fn, 1, &m->args[i]);
     }
@@ -3485,11 +3827,11 @@ static AnimaVal conc_parallel_map(AnimaVal listv, AnimaVal fn) {
     m.args = malloc(n * sizeof(AnimaVal));
     memcpy(m.args, listv.u.list->items, n * sizeof(AnimaVal));
     m.outs = calloc(n, sizeof(AnimaVal));
-    pthread_mutex_init(&m.mu, NULL);
+    an_mutex_init(&m.mu);
     size_t nth = n < RT_MAX_WORKERS ? n : RT_MAX_WORKERS;
-    pthread_t *ths = calloc(nth, sizeof(pthread_t));
+    an_thread_t *ths = calloc(nth, sizeof(an_thread_t));
     for (size_t i = 0; i < nth; i++) {
-        int rc = pthread_create(&ths[i], NULL, conc_parmap_run, &m);
+        int rc = an_thread_create(&ths[i], conc_parmap_run, &m);
         if (rc != 0) {
             // With fewer threads fewer calls run beside each other, and one
             // of them may wait for what another gives.
@@ -3498,9 +3840,9 @@ static AnimaVal conc_parallel_map(AnimaVal listv, AnimaVal fn) {
             exit(1);
         }
     }
-    for (size_t i = 0; i < nth; i++) pthread_join(ths[i], NULL);
+    for (size_t i = 0; i < nth; i++) an_thread_join(ths[i]);
     for (size_t i = 0; i < n; i++) v_list_push(out, m.outs[i]);
-    pthread_mutex_destroy(&m.mu);
+    an_mutex_destroy(&m.mu);
     free(m.args); free(m.outs); free(ths);
     return out;
 }
@@ -3508,24 +3850,24 @@ static AnimaVal conc_parallel_map(AnimaVal listv, AnimaVal fn) {
 static AnimaVal conc_sem_new(int64_t n) {
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_SEMAPHORE;
-    pthread_mutex_init(&h->mu, NULL);
-    pthread_cond_init(&h->cond_not_empty, NULL);
+    an_mutex_init(&h->mu);
+    an_cond_init(&h->cond_not_empty);
     h->sem_count = rt_within(n, 1, RT_MAX_PERMITS);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h; return v;
 }
 
 static void hdl_sem_acquire(AnimaHandle *s) {
-    pthread_mutex_lock(&s->mu);
-    while (s->sem_count <= 0) pthread_cond_wait(&s->cond_not_empty, &s->mu);
+    an_mutex_lock(&s->mu);
+    while (s->sem_count <= 0) an_cond_wait(&s->cond_not_empty, &s->mu);
     s->sem_count--;
-    pthread_mutex_unlock(&s->mu);
+    an_mutex_unlock(&s->mu);
 }
 
 static void hdl_sem_release(AnimaHandle *s) {
-    pthread_mutex_lock(&s->mu);
+    an_mutex_lock(&s->mu);
     s->sem_count++;
-    pthread_cond_signal(&s->cond_not_empty);
-    pthread_mutex_unlock(&s->mu);
+    an_cond_signal(&s->cond_not_empty);
+    an_mutex_unlock(&s->mu);
 }
 
 static void hdl_close(AnimaVal hv) {
@@ -3537,26 +3879,30 @@ static void hdl_close(AnimaVal hv) {
         case HDL_STREAM:
         case HDL_UDP:
             h->closed = true;
-            if (h->fd >= 0) close(h->fd);
+            if (h->sock != AN_INVALID_SOCK) { an_sock_close(h->sock); h->sock = AN_INVALID_SOCK; }
             break;
         case HDL_FILE:
             h->closed = true;
+#ifdef _WIN32
+            if (h->fd >= 0) _close(h->fd);
+#else
             if (h->fd >= 0) close(h->fd);
+#endif
             break;
         case HDL_THREADPOOL:
-            pthread_mutex_lock(&h->mu);
+            an_mutex_lock(&h->mu);
             h->closed = true;
-            pthread_cond_broadcast(&h->cond_not_empty);
-            pthread_cond_broadcast(&h->cond_not_full);
-            pthread_mutex_unlock(&h->mu);
-            for (int i = 0; i < h->pool_nworkers; i++) pthread_join(h->pool_threads[i], NULL);
+            an_cond_broadcast(&h->cond_not_empty);
+            an_cond_broadcast(&h->cond_not_full);
+            an_mutex_unlock(&h->mu);
+            for (int i = 0; i < h->pool_nworkers; i++) an_thread_join(h->pool_threads[i]);
             break;
         case HDL_CHANNEL:
-            pthread_mutex_lock(&h->mu);
+            an_mutex_lock(&h->mu);
             h->closed = true;
-            pthread_cond_broadcast(&h->cond_not_empty);
-            pthread_cond_broadcast(&h->cond_not_full);
-            pthread_mutex_unlock(&h->mu);
+            an_cond_broadcast(&h->cond_not_empty);
+            an_cond_broadcast(&h->cond_not_full);
+            an_mutex_unlock(&h->mu);
             break;
         default:
             h->closed = true;
@@ -3581,11 +3927,16 @@ static AnimaVal fs_err(const char *op, const char *path, int e) {
 // "w" creates or empties the file and may read what it wrote; anything
 // else opens it to read.
 static AnimaVal fs_open(const char *path, const char *mode) {
+#ifdef _WIN32
+    int fd = (mode && strchr(mode, 'w')) ? _open(path, _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE)
+                                         : _open(path, _O_RDONLY | _O_BINARY);
+#else
     int fd = (mode && strchr(mode, 'w')) ? open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
                                          : open(path, O_RDONLY | O_CLOEXEC);
+#endif
     if (fd < 0) return fs_err("open", path, errno);
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
-    h->kind = HDL_FILE; h->fd = fd; h->path = strdup(path);
+    h->kind = HDL_FILE; h->fd = fd; h->sock = AN_INVALID_SOCK; h->path = strdup(path);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h;
     return v_ok(v);
 }
@@ -3595,7 +3946,11 @@ static AnimaVal fs_read_rest(int fd, const char *path) {
     AnimaBuf b = {0};
     char chunk[4096];
     for (;;) {
+#ifdef _WIN32
+        ssize_t n = _read(fd, chunk, (unsigned int)sizeof(chunk));
+#else
         ssize_t n = read(fd, chunk, sizeof(chunk));
+#endif
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { int e = errno; free(b.p); return fs_err("read", path, e); }
         if (n == 0) break;
@@ -3609,7 +3964,13 @@ static AnimaVal fs_read_rest(int fd, const char *path) {
 static bool fs_write_all(int fd, const char *text, size_t len) {
     size_t done = 0;
     while (done < len) {
+#ifdef _WIN32
+        size_t chunk = len - done;
+        if (chunk > (1 << 20)) chunk = (1 << 20);
+        ssize_t n = _write(fd, text + done, (unsigned int)chunk);
+#else
         ssize_t n = write(fd, text + done, len - done);
+#endif
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return false;
         done += (size_t)n;
@@ -3618,10 +3979,18 @@ static bool fs_write_all(int fd, const char *text, size_t len) {
 }
 
 static AnimaVal fs_read_text(const char *path) {
+#ifdef _WIN32
+    int fd = _open(path, _O_RDONLY | _O_BINARY);
+#else
     int fd = open(path, O_RDONLY | O_CLOEXEC);
+#endif
     if (fd < 0) return fs_err("open", path, errno);
     AnimaVal r = fs_read_rest(fd, path);
+#ifdef _WIN32
+    _close(fd);
+#else
     close(fd);
+#endif
     return r;
 }
 
@@ -3645,10 +4014,45 @@ static AnimaVal fs_file_write_text(AnimaVal hv, const char *text) {
 // reader sees the old text or the new, never a part of it.
 static AnimaVal fs_write_atomic(const char *path, const char *text) {
     const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+    const char *bslash = strrchr(path, '\\');
+    if (bslash && (!slash || bslash > slash)) slash = bslash;
+#endif
     AnimaBuf t = {0};
     if (!slash) buf_put(&t, ".");
     else if (slash == path) buf_put(&t, "");
     else buf_putn(&t, path, (size_t)(slash - path));
+#ifdef _WIN32
+    int fd = -1;
+    char suffix[64];
+    for (int attempt = 0; attempt < 64; attempt++) {
+        unsigned int rnd = 0;
+        BCryptGenRandom(NULL, (PUCHAR)&rnd, sizeof(rnd), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        snprintf(suffix, sizeof(suffix), "/.anima-tmp-%lu-%08x", (unsigned long)GetCurrentProcessId(), rnd);
+        AnimaBuf cand = {0};
+        buf_put(&cand, t.p);
+        buf_put(&cand, suffix);
+        fd = _open(cand.p, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd >= 0) { free(t.p); t = cand; break; }
+        free(cand.p);
+        if (errno != EEXIST) break;
+    }
+    if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
+    size_t len = strlen(text);
+    bool ok = fs_write_all(fd, text, len);
+    if (_close(fd) != 0) ok = false;
+    if (!ok) { _unlink(t.p); free(t.p); return v_err("write failed"); }
+    if (!MoveFileExA(t.p, path, MOVEFILE_REPLACE_EXISTING)) {
+        _unlink(t.p);
+        AnimaBuf m = {0};
+        buf_put(&m, "rename "); buf_put(&m, t.p); buf_put(&m, " "); buf_put(&m, path); buf_put(&m, ": access denied");
+        AnimaVal r = v_err(m.p);
+        free(m.p); free(t.p);
+        return r;
+    }
+    free(t.p);
+    return v_ok(v_int((int64_t)len));
+#else
     buf_put(&t, "/.anima-tmp-XXXXXX");
     int fd = mkstemp(t.p);
     if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
@@ -3670,19 +4074,33 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
     }
     free(t.p);
     return v_ok(v_int((int64_t)len));
+#endif
 }
 
 static AnimaVal time_now_ms(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER ui;
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    return v_int((int64_t)((ui.QuadPart - 116444736000000000ULL) / 10000ULL));
+#else
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return v_int((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+#endif
 }
 
 static void time_sleep_ms(int64_t ms) {
     ms = rt_within(ms, 0, RT_MAX_SLEEP_MS);
     if (ms == 0) return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
     struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+#endif
 }
 
 // ─── std.json ───

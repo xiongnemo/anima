@@ -10,7 +10,13 @@ A program is run only when it is verified: `anima run` and `anima build` run the
 - `--animate` steps through the run in the terminal.
 - `--replay trace.json` replays a counterexample saved by `anima check --save-cex`.
 
-**Native backend (`anima build`).** The verified program is translated to standalone C11 (`pthreads`, POSIX sockets, OpenSSL 3.0) and compiled by `gcc -O2` to an executable. `--emit-c out.c` keeps the C source.
+**Native backend (`anima build`).** The verified program is translated to standalone C11 (POSIX `pthreads`/sockets on Unix, Win32 threads/Winsock2/BCrypt on Windows, plus OpenSSL 3.0 and `libgc`) and compiled to a native executable. `--emit-c out.c` keeps the C source.
+
+Compiler detection looks for an available C11 toolchain automatically (`gcc`, `clang`, or `cc` on Unix; `gcc`, `clang`, or MSVC `cl.exe` on Windows, including standard MSYS2, LLVM, and Visual Studio paths). Set `ANIMA_CC` (`gcc`, `clang`, `cl`, `msvc`, or a compiler path) to pick one explicitly; `ANIMA_INCLUDE_DIR` and `ANIMA_LIB_DIR` add extra header/library search paths.
+
+- **Linux:** `build-essential`, `libssl-dev`, `libgc-dev`.
+- **Windows (MinGW-w64 `gcc` or `clang`):** MSYS2 UCRT64 (`mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-gc`, `mingw-w64-ucrt-x86_64-openssl`) or CLANG64 (`mingw-w64-clang-x86_64-clang`, `mingw-w64-clang-x86_64-gc`, `mingw-w64-clang-x86_64-openssl`), with the MSYS2 `bin` directory on `PATH`.
+- **Windows (MSVC `cl.exe`):** Visual Studio Build Tools (`x64 Native Tools Command Prompt` / `vcvars64.bat`) plus `bdwgc` and `openssl` via vcpkg (`vcpkg install bdwgc:x64-windows openssl:x64-windows`) or `OPENSSL_ROOT_DIR`.
 
 Memory, natively, is the Boehm-Demers-Weiser collector's (`libgc`, linked into the executable, so the machine that runs it does not need it): what no thread can reach any more is given back, as the VM gives it back. The collector is conservative: a word that looks like the address of a value keeps that value, so now and then something let go is kept; text and bytes are not read for such words. One thread marks, and the heap starts at 4 MB; `GC_MARKERS`, `GC_INITIAL_HEAP_SIZE` and the collector's other variables are read when the program starts.
 

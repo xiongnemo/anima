@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -677,16 +676,9 @@ def main() -> int:
 			// A child's peak counts what it held before it ran the program
 			// (the test's own pages, when the child is forked with them), so
 			// the peak of a child that runs nothing is taken off.
-			if rss := maxrss(cmd) - maxrss(exec.Command("true")); rss > 64<<10 {
+			if rss, ok := childPeakRSSKB(cmd); ok && rss > 64<<10 {
 				t.Fatalf("the program reached %d MB", rss>>10)
 			}
 		})
 	}
-}
-
-func maxrss(cmd *exec.Cmd) int64 {
-	if cmd.ProcessState == nil {
-		cmd.Run()
-	}
-	return cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
 }

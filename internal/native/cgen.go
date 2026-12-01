@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -41,7 +40,8 @@ func EmitC(info *sema.ProgramInfo) (string, error) {
 	return final.String(), nil
 }
 
-// BuildNative emits C11 code and compiles it via gcc -O2 into a standalone ELF executable.
+// BuildNative emits C11 code and compiles it with an available C11 toolchain
+// (gcc, clang, or MSVC cl.exe) into a standalone native executable.
 func BuildNative(info *sema.ProgramInfo, outBinary string, emitCPath string) error {
 	cSrc, err := EmitC(info)
 	if err != nil {
@@ -71,10 +71,17 @@ func BuildNative(info *sema.ProgramInfo, outBinary string, emitCPath string) err
 	if err != nil {
 		absOut = outBinary
 	}
-	cmd := exec.Command("gcc", "-std=c11", "-O2", "-Wall", "-Werror=implicit-function-declaration", "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-unused-label", cFile, "-Wl,-Bstatic", "-lgc", "-Wl,-Bdynamic", "-lpthread", "-lssl", "-lcrypto", "-o", absOut)
+	tc, err := DetectToolchain()
+	if err != nil {
+		return err
+	}
+	cmd, cleanup := buildCommand(tc, cFile, absOut)
+	for _, f := range cleanup {
+		defer os.Remove(f)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("gcc failed: %v\n%s", err, string(out))
+		return fmt.Errorf("%s (%s) failed: %v\n%s", tc.Kind, tc.Path, err, string(out))
 	}
 	return nil
 }
@@ -144,7 +151,7 @@ func cVarName(name string) string {
 func (g *cgen) generate() error {
 	// 1. Monitor mutex globals
 	for name := range g.info.Machines {
-		fmt.Fprintf(g.fwdDecls, "static pthread_mutex_t __mon_mu_%s = PTHREAD_MUTEX_INITIALIZER;\n", name)
+		fmt.Fprintf(g.fwdDecls, "static an_mutex_t __mon_mu_%s = AN_MUTEX_INIT;\n", name)
 	}
 
 	// 2. Entity invariants & JSON schema validators
@@ -210,8 +217,7 @@ func (g *cgen) generate() error {
 	g.line("int main(int argc, char **argv) {")
 	g.indent++
 	// A send to a peer that has gone is an Err, as on the VM, not a signal.
-	g.line("an_gc_start();")
-	g.line("signal(SIGPIPE, SIG_IGN);")
+	g.line("an_runtime_init();")
 	g.line("g_argc = argc; g_argv = argv;")
 	if _, hasMain := g.info.Funcs["main"]; hasMain {
 		g.line("AnimaVal r = __fn_main();")
@@ -424,8 +430,8 @@ func (g *cgen) emitWorkflow(wf *ast.WorkflowDecl) error {
 				case ast.BranchSync:
 					mon := strings.SplitN(op.Target, ".", 2)[0]
 					if _, exists := g.info.Machines[mon]; exists {
-						g.line("pthread_mutex_lock(&__mon_mu_%s);", mon)
-						g.line("pthread_mutex_unlock(&__mon_mu_%s);", mon)
+						g.line("an_mutex_lock(&__mon_mu_%s);", mon)
+						g.line("an_mutex_unlock(&__mon_mu_%s);", mon)
 					}
 				case ast.BranchStmt:
 					if err := g.emitStmt(op.Stmt); err != nil {
@@ -536,12 +542,12 @@ func (g *cgen) emitWorkflow(wf *ast.WorkflowDecl) error {
 			if workers := forkWorkerMap[x.Name]; len(workers) > 0 {
 				g.line("{")
 				g.indent++
-				g.line("pthread_t __tids[%d];", len(workers))
+				g.line("an_thread_t __tids[%d];", len(workers))
 				for i, wfn := range workers {
-					g.line("pthread_create(&__tids[%d], NULL, %s, ctx);", i, wfn)
+					g.line("an_thread_create(&__tids[%d], %s, ctx);", i, wfn)
 				}
 				for i := range workers {
-					g.line("pthread_join(__tids[%d], NULL);", i)
+					g.line("an_thread_join(__tids[%d]);", i)
 				}
 				g.indent--
 				g.line("}")
@@ -1714,7 +1720,7 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 	case "get":
 		if ht, ok := g.info.ExprTypes[e.Callee.(*ast.FieldExpr).Object].(*sema.HandleType); ok && ht.Name == "conc.Mutex" {
 			tmp := g.freshTmp("mg")
-			g.line("pthread_mutex_lock(&(%s).u.hdl->mu); AnimaVal %s = (%s).u.hdl->cell_val; pthread_mutex_unlock(&(%s).u.hdl->mu);", recv, tmp, recv, recv)
+			g.line("an_mutex_lock(&(%s).u.hdl->mu); AnimaVal %s = (%s).u.hdl->cell_val; an_mutex_unlock(&(%s).u.hdl->mu);", recv, tmp, recv, recv)
 			return tmp
 		}
 		return fmt.Sprintf("http_do(\"GET\", (%s).u.s, \"\", (%s).u.i)", args[0], timeoutArg)
@@ -1731,7 +1737,7 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 	case "recv":
 		return fmt.Sprintf("conc_chan_recv(%s)", recv)
 	case "set":
-		g.line("pthread_mutex_lock(&(%s).u.hdl->mu); (%s).u.hdl->cell_val = %s; pthread_mutex_unlock(&(%s).u.hdl->mu);", recv, recv, args[0], recv)
+		g.line("an_mutex_lock(&(%s).u.hdl->mu); (%s).u.hdl->cell_val = %s; an_mutex_unlock(&(%s).u.hdl->mu);", recv, recv, args[0], recv)
 		return "v_void()"
 	case "with_lock":
 		g.line("conc_mutex_with_lock(%s, %s);", recv, args[0])
