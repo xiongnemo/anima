@@ -757,6 +757,7 @@ entity HttpReq:
     ws_key: str
     host: str
     origin: str
+    content_length: int
     body: str
 
 def is_same_origin(origin: str, host: str) -> bool:
@@ -771,12 +772,12 @@ def parse_http_request(raw: bytes.ByteView) -> HttpReq:
     hdr_sep = bytes.from_str("\r\n\r\n")
     hdr_end = find_subseq(raw, 0, hdr_sep)
     if hdr_end < 0 or hdr_end > raw.len():
-        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", body="")
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
 
     crlf = bytes.from_str("\r\n")
     line_end = find_subseq(raw, 0, crlf)
     if line_end <= 0 or line_end > hdr_end:
-        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", body="")
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
 
     # Parse request line: METHOD SP PATH SP HTTP/1.1
     sp1 = -1
@@ -792,22 +793,23 @@ def parse_http_request(raw: bytes.ByteView) -> HttpReq:
                 sp2 = i
         i += 1
     if sp1 <= 0 or sp2 <= sp1 + 1:
-        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", body="")
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
 
     method = ""
     match raw.slice(0, sp1).to_str():
         Ok(m) -> method = m
-        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", body="")
+        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
     path = ""
     match raw.slice(sp1 + 1, sp2).to_str():
         Ok(p) -> path = p
-        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", body="")
+        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
 
-    # Scan headers for Upgrade, Sec-WebSocket-Key, Host, and Origin.
+    # Scan headers for Upgrade, Sec-WebSocket-Key, Host, Origin, and Content-Length.
     is_ws = False
     ws_key = ""
     host = ""
     origin = ""
+    content_length = 0
     pos = line_end
     if line_end + 2 <= hdr_end:
         pos = line_end + 2
@@ -843,6 +845,10 @@ def parse_http_request(raw: bytes.ByteView) -> HttpReq:
                                 host = tval
                             elif lname == "origin":
                                 origin = tval
+                            elif lname == "content-length":
+                                cl = parse_nonneg_int(tval)
+                                if cl.ok and cl.val >= 0 and cl.val <= 65_536:
+                                    content_length = cl.val
                         Err(_) -> _ = 0
                 Err(_) -> _ = 0
         if end_line + 2 <= hdr_end:
@@ -853,11 +859,19 @@ def parse_http_request(raw: bytes.ByteView) -> HttpReq:
     body = ""
     body_start = hdr_end + 4
     if body_start <= raw.len():
-        match raw.slice(body_start, raw.len()).to_str():
-            Ok(b) -> body = b
-            Err(_) -> body = ""
+        if content_length > 0 and content_length <= 65_536:
+            if body_start + content_length <= raw.len():
+                match raw.slice(body_start, body_start + content_length).to_str():
+                    Ok(b) -> body = b
+                    Err(_) -> body = ""
+            else:
+                return HttpReq(ok=False, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, content_length=content_length, body="")
+        else:
+            match raw.slice(body_start, raw.len()).to_str():
+                Ok(b) -> body = b
+                Err(_) -> body = ""
 
-    return HttpReq(ok=True, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, body=body)
+    return HttpReq(ok=True, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, content_length=content_length, body=body)
 
 def http_response(status: str, content_type: str, body: str) -> bytes.ByteView:
     bbv = bytes.from_str(body)
@@ -1275,6 +1289,39 @@ def handle_ws_session(conn: sock.TcpStream, req_ch: conc.Channel[NodeReq], stop_
                     Err(_) -> alive = False
     return 0
 
+def read_http_request(conn: sock.TcpStream) -> bytes.ByteView:
+    buf = bytes.from_str("")
+    hdr_sep = bytes.from_str("\r\n\r\n")
+    reads = 0
+    done = False
+    while reads < 32 and not done:
+        invariant: reads >= 0 and reads <= 32
+        decreases: 32 - reads
+        if buf.len() >= 65_536:
+            done = True
+        else:
+            rem = 65_536 - buf.len()
+            match conn.recv_bytes(rem, timeout_ms=2000):
+                Ok(chunk) ->
+                    if chunk.len() == 0:
+                        done = True
+                    else:
+                        buf = buf.concat(chunk)
+                        if buf.len() <= 65_536:
+                            hdr_end = find_subseq(buf, 0, hdr_sep)
+                            if hdr_end >= 0 and hdr_end <= 65_536:
+                                req = parse_http_request(buf)
+                                if req.ok:
+                                    done = True
+                                elif req.content_length > 0 and req.content_length <= 65_536 and hdr_end + 4 + req.content_length > 65_536:
+                                    done = True
+                        else:
+                            done = True
+                Err(_) ->
+                    done = True
+        reads += 1
+    return buf
+
 def handle_http_or_ws(
     own conn: sock.TcpStream,
     name: str,
@@ -1282,53 +1329,51 @@ def handle_http_or_ws(
     req_ch: conc.Channel[NodeReq],
     stop_flag: conc.Mutex[bool]
 ) -> int:
-    match conn.recv_bytes(65_536, timeout_ms=2000):
-        Ok(raw) ->
-            if raw.len() <= 65_536:
-                req = parse_http_request(raw)
-                if not req.ok:
-                    _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", "bad request"))
-                elif req.is_ws and req.ws_key != "":
-                    if not is_same_origin(req.origin, req.host):
-                        _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin websocket rejected"))
-                    else:
-                        accept = ws_accept_key(req.ws_key)
-                        hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
-                        match conn.send_bytes(bytes.from_str(hs)):
-                            Ok(_) -> _w = handle_ws_session(conn, req_ch, stop_flag)
-                            Err(_) -> _w = 0
-                elif req.method == "GET" and req.path == "/":
-                    _s = conn.send_bytes(http_response("200 OK", "text/html; charset=utf-8", ui_html(name, self_addr)))
-                elif req.method == "GET" and req.path == "/api/state":
-                    r = ask_node(req_ch, "state", "", "", 0)
-                    _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
-                elif req.method == "POST" and req.path == "/api/send":
-                    if not is_same_origin(req.origin, req.host):
-                        _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
-                    else:
-                        match json.decode[ApiSendBody](req.body):
-                            Ok(sb) ->
-                                r = ask_node(req_ch, "send", sb.text, "", 0)
-                                if r.ok:
-                                    _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
-                                else:
-                                    _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
-                            Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
-                elif req.method == "POST" and req.path == "/api/join":
-                    if not is_same_origin(req.origin, req.host):
-                        _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
-                    else:
-                        match json.decode[ApiJoinBody](req.body):
-                            Ok(jb) ->
-                                r = ask_node(req_ch, "join", "", jb.peer, 0)
-                                if r.ok:
-                                    _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
-                                else:
-                                    _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
-                            Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
-                else:
-                    _s = conn.send_bytes(http_response("404 Not Found", "text/plain", "not found"))
-        Err(_) -> _w = 0
+    raw = read_http_request(conn)
+    if raw.len() > 0 and raw.len() <= 65_536:
+        req = parse_http_request(raw)
+        if not req.ok:
+            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", "bad request"))
+        elif req.is_ws and req.ws_key != "":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin websocket rejected"))
+            else:
+                accept = ws_accept_key(req.ws_key)
+                hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+                match conn.send_bytes(bytes.from_str(hs)):
+                    Ok(_) -> _w = handle_ws_session(conn, req_ch, stop_flag)
+                    Err(_) -> _w = 0
+        elif req.method == "GET" and req.path == "/":
+            _s = conn.send_bytes(http_response("200 OK", "text/html; charset=utf-8", ui_html(name, self_addr)))
+        elif req.method == "GET" and req.path == "/api/state":
+            r = ask_node(req_ch, "state", "", "", 0)
+            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+        elif req.method == "POST" and req.path == "/api/send":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
+            else:
+                match json.decode[ApiSendBody](req.body):
+                    Ok(sb) ->
+                        r = ask_node(req_ch, "send", sb.text, "", 0)
+                        if r.ok:
+                            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+                        else:
+                            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
+                    Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
+        elif req.method == "POST" and req.path == "/api/join":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
+            else:
+                match json.decode[ApiJoinBody](req.body):
+                    Ok(jb) ->
+                        r = ask_node(req_ch, "join", "", jb.peer, 0)
+                        if r.ok:
+                            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+                        else:
+                            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
+                    Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
+        else:
+            _s = conn.send_bytes(http_response("404 Not Found", "text/plain", "not found"))
     conn.close()
     return 0
 
