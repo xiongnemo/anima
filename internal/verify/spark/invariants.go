@@ -155,6 +155,11 @@ func (e *symEnv) copyEntityFacts(from, to string) {
 			e.listLens[nk] = t
 		}
 	}
+	for k := range e.mapLens {
+		if nk, ok := under(k); ok {
+			e.mapLens[nk] = true
+		}
+	}
 	for k, iv := range e.listElems {
 		if nk, ok := under(k); ok {
 			e.listElems[nk] = iv
@@ -651,6 +656,44 @@ func (v *verifier) proveElementWrite(obj ast.Expr, field string, value ast.Expr,
 		probe.intTerms[path] = term
 	}
 	v.proveInvariants(et, entityProbe, "element", span, probe, scope, map[*sema.EntityType]bool{})
+}
+
+// proveContainedMapMutation re-proves the invariants of any enclosing entity
+// when a map field inside an unnamed element (such as rows[0].tbl.delete("a"))
+// is mutated in place by deleting a key. Any map field reachable under the
+// entity may alias the deleted map, so every such map's length is shrunk
+// (newLen <= oldLen) and its key-membership facts are forgotten.
+func (v *verifier) proveContainedMapMutation(obj ast.Expr, env *symEnv, scope string, span ast.Span) {
+	for cur := obj; ; {
+		fe, ok := cur.(*ast.FieldExpr)
+		if !ok {
+			return
+		}
+		if et, ok := v.info.ExprTypes[fe.Object].(*sema.EntityType); ok && hasInvariants(et, nil) {
+			probe := env.clone()
+			saved := v.noInvariants
+			v.noInvariants = false
+			v.bindFresh(probe, entityProbe, et)
+			v.noInvariants = saved
+			prefix := entityProbe + "."
+			for _, k := range sortedKeys(probe.mapLens) {
+				if !strings.HasPrefix(k, prefix) {
+					continue
+				}
+				oldLen := probe.lenOf(k)
+				newLen := probe.freshLen(k)
+				probe.assume(smt.Le(newLen, oldLen))
+				probe.listLens[k] = newLen
+			}
+			for _, k := range sortedKeys(probe.boolTerms) {
+				if strings.HasPrefix(k, prefix) && strings.Contains(k, inMark) {
+					probe.boolTerms[k] = smt.BoolVar{Name: probe.freshVar("in")}
+				}
+			}
+			v.proveInvariants(et, entityProbe, "element", span, probe, scope, map[*sema.EntityType]bool{})
+		}
+		cur = fe.Object
+	}
 }
 
 // proveMutInvariants proves, where the function gives its mut entities back

@@ -333,6 +333,37 @@ static AnimaVal v_map_get(AnimaVal mv, const char *k) {
     return v_none();
 }
 
+static int v_entry_cmp(const void *a, const void *b);
+
+static AnimaVal v_map_delete(AnimaVal mv, AnimaVal kv) {
+    if (mv.kind != VAL_MAP || !mv.u.map) return v_bool(false);
+    char *k = v_to_cstr(kv);
+    AnimaMap *m = mv.u.map;
+    for (size_t i = 0; i < m->len; i++) {
+        if (strcmp(m->entries[i].key, k) == 0) {
+            m->entries[i] = m->entries[m->len - 1];
+            m->len--;
+            memset(&m->entries[m->len], 0, sizeof(AnimaMapEntry));
+            free(k);
+            return v_bool(true);
+        }
+    }
+    free(k);
+    return v_bool(false);
+}
+
+static AnimaVal v_map_keys(AnimaVal mv) {
+    AnimaVal out = v_list_new(0, NULL);
+    if (mv.kind != VAL_MAP || !mv.u.map || mv.u.map->len == 0) return out;
+    AnimaMap *m = mv.u.map;
+    AnimaMapEntry **order = malloc(m->len * sizeof(*order));
+    for (size_t i = 0; i < m->len; i++) order[i] = &m->entries[i];
+    qsort(order, m->len, sizeof(*order), v_entry_cmp);
+    for (size_t i = 0; i < m->len; i++) v_list_push(out, v_str(order[i]->key));
+    free(order);
+    return out;
+}
+
 // Element access for xs[i] and m[k]; a map key is the printed form of k.
 static AnimaVal v_index_get(AnimaVal c, AnimaVal i) {
     if (c.kind == VAL_LIST && c.u.list && i.u.i >= 0 && (size_t)i.u.i < c.u.list->len) return c.u.list->items[i.u.i];

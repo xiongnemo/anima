@@ -493,6 +493,34 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 	if recv.Kind == ValStr && cm.CalleeName == "len" {
 		return VInt(int64(len(recv.Str))), nil
 	}
+	if recv.Kind == ValMap {
+		switch cm.CalleeName {
+		case "delete":
+			k := args[0].String()
+			if recv.Map == nil {
+				return VBool(false), nil
+			}
+			_, ok := recv.Map[k]
+			if ok {
+				delete(recv.Map, k)
+			}
+			return VBool(ok), nil
+		case "keys":
+			if recv.Map == nil {
+				return VList([]Value{}), nil
+			}
+			ks := make([]string, 0, len(recv.Map))
+			for k := range recv.Map {
+				ks = append(ks, k)
+			}
+			sort.Strings(ks)
+			out := make([]Value, len(ks))
+			for i, k := range ks {
+				out[i] = VStr(k)
+			}
+			return VList(out), nil
+		}
+	}
 	if recv.Kind != ValHandle || recv.Handle == nil {
 		return VVoid(), fmt.Errorf("method %s called on non-handle value %s", cm.CalleeName, recv)
 	}

@@ -147,7 +147,7 @@ func (v *verifier) neverFails(e ast.Expr) bool {
 func (v *verifier) checkTryExit(env *symEnv, scope string, span ast.Span) {
 	v.proveMutInvariants(env, scope, span)
 	for idx, ens := range v.curEnsures {
-		if mentionsOutside(reflect.ValueOf(ens), "result", nil) {
+		if v.mentionsOutside(reflect.ValueOf(ens), "result", nil) {
 			continue
 		}
 		v.prove(fmt.Sprintf("%s.ensures_%d", v.curFuncName, idx+1), scope, span, env, v.evalBool(ens, env, scope))
@@ -187,6 +187,11 @@ func (v *verifier) checkMutCaptures(exprs []ast.Expr, scope string, span ast.Spa
 					args, _ := callArgs(sub)
 					for _, a := range args {
 						if root := mutRoot(a.Value); a.Mut && root != nil && !own[root.Name] && captured == "" {
+							captured = root.Name
+						}
+					}
+					if target := v.mutatedTarget(sub); target != nil {
+						if root := mutRoot(target); root != nil && !own[root.Name] && captured == "" {
 							captured = root.Name
 						}
 					}
@@ -314,27 +319,14 @@ func mutRoot(e ast.Expr) *ast.Ident {
 // of its mut entities on the way out. Elsewhere the call may not have run,
 // and the entity may be in the middle of an update by the caller.
 func (v *verifier) havocMutArg(a ast.CallArg, env *symEnv, returned bool) {
-	// The callee may have inserted into a map it reaches. What it
-	// guarantees about the argument is bound after that.
-	env.forgetMapLens(a.Value)
+	// The callee may have inserted into or deleted from a map it reaches.
+	// What it guarantees about the argument is bound after that.
+	env.forgetMapKeys(a.Value)
 	env.forgetElemHulls()
 	saved := v.noInvariants
 	v.noInvariants = !returned
 	if path, ok := mutArgPath(a.Value); ok {
-		// A callee given a map cannot make the name hold another one: the
-		// keys that were in it still are (forgetMapLens).
-		kept := map[string]smt.BoolExpr{}
-		if _, isMap := v.info.ExprTypes[a.Value].(*sema.MapType); isMap {
-			for k, b := range env.boolTerms {
-				if strings.HasPrefix(k, path+inMark) {
-					kept[k] = b
-				}
-			}
-		}
 		v.bindFresh(env, path, v.info.ExprTypes[a.Value])
-		for k, b := range kept {
-			env.boolTerms[k] = b
-		}
 	} else if root := mutRoot(a.Value); root != nil {
 		v.bindFresh(env, root.Name, v.info.ExprTypes[root])
 	}
@@ -343,8 +335,8 @@ func (v *verifier) havocMutArg(a ast.CallArg, env *symEnv, returned bool) {
 	v.forgetAliases(a.Value, env)
 }
 
-// havocMutArgs forgets every variable passed as mut anywhere under node,
-// which is an expression, a statement or a list of either.
+// havocMutArgs forgets every variable passed as mut or mutated in place
+// anywhere under node, which is an expression, a statement or a list of either.
 func (v *verifier) havocMutArgs(node any, env *symEnv) {
 	visitExprs(reflect.ValueOf(node), func(e ast.Expr) bool {
 		args, _ := callArgs(e)
@@ -352,6 +344,9 @@ func (v *verifier) havocMutArgs(node any, env *symEnv) {
 			if a.Mut {
 				v.havocMutArg(a, env, false)
 			}
+		}
+		if target := v.mutatedTarget(e); target != nil {
+			env.forgetMapKeys(target)
 		}
 		return true
 	})
@@ -449,6 +444,16 @@ func (v *verifier) checkMutCalls(exprs []ast.Expr, env *symEnv, scope string, sp
 					clash = root.Name
 				}
 			}
+			if target := v.mutatedTarget(e); target != nil {
+				if root := mutRoot(target); root != nil {
+					if c, seen := owner[root.Name]; !seen {
+						owner[root.Name] = e
+						roots = append(roots, root.Name)
+					} else if c != e && clash == "" {
+						clash = root.Name
+					}
+				}
+			}
 			return true
 		})
 	}
@@ -457,7 +462,7 @@ func (v *verifier) checkMutCalls(exprs []ast.Expr, env *symEnv, scope string, sp
 			break
 		}
 		for _, x := range exprs {
-			if mentionsOutside(reflect.ValueOf(x), root, owner[root]) {
+			if v.mentionsOutside(reflect.ValueOf(x), root, owner[root]) {
 				clash = root
 				break
 			}
@@ -496,8 +501,9 @@ func (v *verifier) checkMutCalls(exprs []ast.Expr, env *symEnv, scope string, sp
 }
 
 // mentionsOutside reports whether the variable root appears under n anywhere
-// but among the arguments of the call owner.
-func mentionsOutside(n reflect.Value, root string, owner ast.Expr) bool {
+// but among the arguments (or receiver, for an in-place mutating method) of
+// the call owner.
+func (v *verifier) mentionsOutside(n reflect.Value, root string, owner ast.Expr) bool {
 	found := false
 	visitExprs(n, func(e ast.Expr) bool {
 		if found {
@@ -505,7 +511,9 @@ func mentionsOutside(n reflect.Value, root string, owner ast.Expr) bool {
 		}
 		if e == owner {
 			if c, ok := e.(*ast.CallExpr); ok {
-				found = mentionsOutside(reflect.ValueOf(c.Callee), root, nil)
+				if target := v.mutatedTarget(c); target == nil || mutRoot(target) == nil || mutRoot(target).Name != root {
+					found = v.mentionsOutside(reflect.ValueOf(c.Callee), root, nil)
+				}
 			}
 			return false
 		}

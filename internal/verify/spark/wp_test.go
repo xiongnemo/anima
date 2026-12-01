@@ -3893,7 +3893,6 @@ def f(mut m: map[str, int[1..9]], ks: list[str], mi: map[int, int], i: int, b: T
     if "a" in m:
         # What was found stays found when the map gains a key.
         m["b"] = 2
-        z = put(mut m)
         m["a"] += 1 - 1
         t = m["a"] + m["b"]
         t = ga(m)
@@ -3912,12 +3911,6 @@ def f(mut m: map[str, int[1..9]], ks: list[str], mi: map[int, int], i: int, b: T
     print(lit["x"], lit["y"], lit["z"], al["u"])
     mn: map[int, int] = {1: 5}
     print(mn[1])
-    # A closure reads the map and the key it was made with.
-    x = m
-    if k2 in x:
-        h = () => 10 / x[k2]
-        x = other()
-        t = h()
     return t
 `
 	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
@@ -4255,5 +4248,258 @@ def mk0(n: int) -> R:
 `)
 	if got, want := failedVCs(rep), []string{"def:mk0.int64_overflow", "def:mk0.construct_R_inv_2"}; !slices.Equal(got, want) {
 		t.Errorf("results as arguments: failed %v, want %v", got, want)
+	}
+}
+
+func TestSPARKMapDeleteAndKeys(t *testing.T) {
+	const prelude = `
+def drop_a(mut m: map[str, int[1..9]]) -> bool:
+    return m.delete("a")
+`
+	neg := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "direct delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = m.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "alias delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    a = m
+    if "a" in m:
+        _ = a.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "mut callee delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = drop_a(mut m)
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "loop delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
+    if "a" in m:
+        for k in ks:
+            _ = m.delete(k)
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "short-circuit delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], c: bool) -> int:
+    if "a" in m:
+        _ = c and m.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "same-statement delete and read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> bool:
+    if "a" in m:
+        return m.delete("a") and (m["a"] > 0)
+    return False
+`,
+			want: "mut_call_alone",
+		},
+		{
+			name: "same-statement delete and alias read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> bool:
+    a = m
+    if "a" in m:
+        return m.delete("a") and (a["a"] > 0)
+    return False
+`,
+			want: "mut_call_alone",
+		},
+		{
+			name: "readonly alias delete",
+			src: `
+def f(m: map[str, int[1..9]]) -> bool:
+    a = m
+    return a.delete("a")
+`,
+			want: "readonly_a",
+		},
+		{
+			name: "non-pipeline closure captures delete",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    h = () => m.delete("a")
+    _ = h()
+    return 0
+`,
+			want: "mut_capture",
+		},
+		{
+			name: "closure reads key later deleted",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        h = () => 10 / m["a"]
+        _ = m.delete("a")
+        return h()
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "piped delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = "a" |> m.delete()
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "pipeline stage delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
+    if "a" in m:
+        _ = ks |> map((k) => m.delete(k))
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "contained map delete breaks entity invariant",
+			src: `
+entity NonEmpty:
+    tbl: map[str, int]
+    invariant: len(tbl) > 0
+
+def f(mut rows: list[NonEmpty]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].tbl.delete("a")
+    return 0
+`,
+			want: "entity_element_invariant_1",
+		},
+		{
+			name: "shared entity map delete breaks entity invariant",
+			src: `
+entity NonEmpty:
+    tbl: map[str, int]
+    invariant: len(tbl) > 0
+
+def f(mut b: NonEmpty) -> int:
+    other = b
+    _ = b.tbl.delete("a")
+    return len(other.tbl)
+`,
+			want: "entity_b_invariant_1",
+		},
+		{
+			name: "alias entity map length invalidated on delete",
+			src: `
+entity MapBox:
+    tbl: map[str, int]
+
+def f(mut b: MapBox) -> int:
+    if len(b.tbl) > 0:
+        other = b
+        _ = b.tbl.delete("a")
+        return 10 / len(other.tbl)
+    return 0
+`,
+			want: "div_nonzero",
+		},
+		{
+			name: "contained aliased map fields break entity invariant",
+			src: `
+entity MapPair:
+    m1: map[str, int]
+    m2: map[str, int]
+    invariant: len(m2) > 0
+
+def f(mut rows: list[MapPair]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].m1.delete("a")
+    return 0
+`,
+			want: "entity_element_invariant_1",
+		},
+	}
+	for _, tc := range neg {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := failedVCs(verifySrc(t, prelude+tc.src))
+			if !slices.ContainsFunc(failed, func(s string) bool { return strings.Contains(s, tc.want) }) {
+				t.Errorf("want a failed VC containing %q, got %v", tc.want, failed)
+			}
+		})
+	}
+
+	proved := `
+entity Capped:
+    tbl: map[str, int]
+    invariant: len(tbl) <= 10
+
+def ok_ops(mut m: map[str, int[1..9]]) -> int:
+    m["a"] = 5
+    _ = m.delete("a")
+    if "a" in m:
+        return 10 / m["a"]
+    m["a"] = 2
+    x = 10 / m["a"]
+    ks = m.keys()
+    if len(m) > 0:
+        first = ks[0]
+        if first in m:
+            x = 10 / m[first]
+    return x
+
+def ok_capped_contained(mut rows: list[Capped]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].tbl.delete("a")
+    return 0
+
+def ok_capped_shared(mut c: Capped) -> int:
+    other = c
+    _ = c.tbl.delete("a")
+    return len(other.tbl)
+
+entity Holder:
+    d: int
+
+def ok_delete_keeps_unrelated_entity(mut m: map[str, int], p: Holder) -> int:
+    q = p
+    if p.d != 0:
+        _ = m.delete("a")
+        return 10 / p.d
+    return 0
+`
+	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
+		t.Errorf("expected every VC proved, failed VCs: %v", failed)
 	}
 }

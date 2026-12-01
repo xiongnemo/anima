@@ -1873,6 +1873,9 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		if objTy.Kind() == KindStr && e.Field == "len" {
 			return &FuncType{Return: NewIntRange(0, DefaultMaxInt, "")}, nil
 		}
+		if objTy.Kind() == KindMap && (e.Field == "delete" || e.Field == "keys") && !called {
+			return nil, fmt.Errorf("%s: %s() of a map is not a value: call it, or write a lambda that does", e.Span, e.Field)
+		}
 		// A value of a type that is known has no other member: the VM
 		// stops on one and the native backend gives `()`.
 		switch objTy.Kind() {
@@ -2410,6 +2413,45 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 		objTy, err := c.checkExpr(fe.Object, sc)
 		if err != nil {
 			return nil, err
+		}
+		if mt, ok := objTy.(*MapType); ok {
+			args := c.stdArgs(e)
+			switch fe.Field {
+			case "delete":
+				if len(args) != 1 {
+					return nil, fmt.Errorf("%s: map.delete expects 1 argument, got %d", e.Span, len(args))
+				}
+				if args[0].Name != "" || args[0].Mut || args[0].Own {
+					return nil, fmt.Errorf("%s: map.delete takes the key as a positional argument", args[0].Span)
+				}
+				argTy, err := c.checkExpr(args[0].Value, sc)
+				if err != nil {
+					return nil, err
+				}
+				if !isAssignable(mt.Key, argTy) || !isMapKeyType(argTy) {
+					return nil, fmt.Errorf("%s: map key expects %s, got %s", args[0].Span, mt.Key, argTy)
+				}
+				if root, ok := elementOwnerPath(fe.Object); ok {
+					if err := c.ensureMutableTarget(root, sc, e.Span); err != nil {
+						return nil, err
+					}
+					if c.curFuncInfo != nil {
+						c.addUnique(&c.curFuncInfo.Frame.Writes, root)
+					}
+				}
+				c.info.ExprTypes[e.Callee] = &FuncType{Return: BoolType{}}
+				return BoolType{}, nil
+			case "keys":
+				if len(args) != 0 {
+					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(args))
+				}
+				if knownType(mt.Key) && mt.Key.Kind() != KindStr {
+					return nil, fmt.Errorf("%s: keys() is only supported on map[str, V], got %s", e.Span, mt)
+				}
+				ret := &ListType{Elem: StrType{}}
+				c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
+				return ret, nil
+			}
 		}
 		// `fp.take(xs, 2)` is `xs |> take(2)`.
 		if mt, ok := objTy.(*ModuleType); ok && mt.Path == "std.fp" {

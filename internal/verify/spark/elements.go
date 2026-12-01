@@ -209,6 +209,13 @@ func (v *verifier) keyWritten(indexed, key ast.Expr, env *symEnv) {
 	}
 }
 
+// keyDeleted records that key is not in the map after `m.delete(key)`.
+func (v *verifier) keyDeleted(indexed, key ast.Expr, env *symEnv) {
+	if fact, ok := v.keyFact(indexed, key, env); ok {
+		env.boolTerms[fact] = smt.BoolConst{Val: false}
+	}
+}
+
 // forgetKeysOf forgets which keys were looked up by the string variable name.
 func (e *symEnv) forgetKeysOf(name string) {
 	for _, k := range sortedKeys(e.boolTerms) {
