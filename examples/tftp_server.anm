@@ -1,0 +1,1134 @@
+# Verified concurrent TFTP server (RFC 1350 + RFC 1123 §4.2.3.1) in Anima.
+#
+# Formal guarantees checked statically by `anima check`:
+#   - SPARK / AnimaSMT: every byte read, slice, opcode, block number, error
+#     code, filename validation, netascii codec, and timeout bound is proved
+#     within range and every parsing/codec loop is proved to terminate.
+#   - FSP / LTSA:
+#       * `SorcererApprenticeModel` proves `NoSorcererApprentice`: an RRQ
+#         sender receiving a duplicate ACK NEVER retransmits DATA (only
+#         timeout retransmits), preventing RFC 1123 §4.2.3.1 Sorcerer's
+#         Apprentice Syndrome.
+#       * `TftpServerModel` proves mutual exclusion, progress, LTL liveness,
+#         and deadlock freedom on the file store gate.
+#   - Typestate / Ownership: every UDP socket (main listener and per-transfer
+#     ephemeral TID sockets), channel, and thread pool is closed / shut down
+#     on every path.
+#   - Petri WF-Net: `TftpTransferFlow` is sound, bounded, 1-safe, and L4-live.
+#
+# Usage:
+#   anima run examples/tftp_server.anm                      # built-in self-test
+#   anima run examples/tftp_server.anm -- server HOST PORT  # standalone server
+
+import std.bytes as bytes
+import std.cli as cli
+import std.concurrent as conc
+import std.socket as sock
+import std.time as time
+
+type ValidPort = int[1..65535]
+type PortNum = int[0..65535]
+type U8 = int[0..255]
+type U16 = int[0..65535]
+type TimeoutMs = int[1..60000]
+
+# --- Formal concurrency & protocol models (FSP/LTSA + Petri WF-Net) ---
+#
+# Model 1: Sorcerer's Apprentice Syndrome prevention (RFC 1123 §4.2.3.1).
+# Under original RFC 1350, retransmitting DATA on every duplicate ACK causes
+# exponential packet amplification after a single delayed packet. The fix
+# modeled and verified here: ignore duplicate ACKs and only retransmit DATA
+# on timeout.
+
+monitor RrqSender:
+    block: control int[1..3] = 1
+    retries: control int[0..2] = 0
+
+    state Sending:
+        invariant: block >= 1 and block <= 3 and retries >= 0 and retries <= 2
+        on send_data -> WaitAck:
+            retries = 0
+
+    state WaitAck:
+        invariant: block >= 1 and block <= 3 and retries >= 0 and retries <= 2
+        on recv_ack_cur when block < 3 -> Sending:
+            block = block + 1
+            retries = 0
+        on recv_ack_cur when block == 3 -> Done:
+            retries = 0
+        on recv_dup_ack -> WaitAck:
+            retries = retries
+        on timeout_retransmit when retries < 2 -> WaitAck:
+            retries = retries + 1
+        on timeout_abort when retries == 2 -> Done:
+            retries = 0
+
+    state Done:
+        invariant: block >= 1 and block <= 3 and retries == 0
+        on reset -> Sending:
+            block = 1
+            retries = 0
+
+machine LossyDupNet:
+    state Active:
+        on sender.send_data -> Active
+        on sender.recv_ack_cur -> Active
+        on sender.recv_dup_ack -> Active
+        on sender.timeout_retransmit -> Active
+        on sender.timeout_abort -> Active
+        on sender.reset -> Active
+
+property NoSorcererApprentice:
+    state Ready:
+        on send_data -> Waiting
+        on reset -> Ready
+    state Waiting:
+        on recv_dup_ack -> AfterDupAck
+        on recv_ack_cur -> Ready
+        on timeout_retransmit -> Waiting
+        on timeout_abort -> Finished
+    state AfterDupAck:
+        on recv_dup_ack -> AfterDupAck
+        on recv_ack_cur -> Ready
+        on timeout_retransmit -> Waiting
+        on timeout_abort -> Finished
+    state Finished:
+        on reset -> Ready
+
+system SorcererApprenticeModel:
+    compose:
+        net: LossyDupNet
+        sender: RrqSender
+    check:
+        deadlock_free
+        satisfies NoSorcererApprentice
+
+# Model 2: Store gate exclusion + bounded transfer workflow (Petri WF-Net).
+
+monitor StoreGate:
+    locked: control int[0..1] = 0
+
+    state Unlocked:
+        invariant: locked == 0
+        on acquire -> Locked:
+            locked = 1
+
+    state Locked:
+        invariant: locked == 1
+        on release -> Unlocked:
+            locked = 0
+
+property StoreExclusion:
+    state Safe:
+        on acquire -> InCritical
+    state InCritical:
+        on release -> Safe
+
+progress MustReleaseStore = {release}
+
+workflow TftpTransferFlow(valid: bool) -> bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -> validate_req:
+        ok = valid
+
+    choice after validate_req:
+        when ok -> serve_transfer
+        when not ok -> reject_req
+
+    fork serve_transfer:
+        branch store_access:
+            sync StoreGate.acquire
+            sync StoreGate.release
+        branch worker_slot:
+            acquire slot
+            release slot
+    join transfer_done
+
+    step send_final after transfer_done -> done:
+        return True
+    step reject_req -> done:
+        return False
+
+system TftpServerModel:
+    compose:
+        w1: TftpTransferFlow
+        w2: TftpTransferFlow
+        gate: StoreGate
+    check:
+        deadlock_free
+        satisfies StoreExclusion
+        satisfies MustReleaseStore
+        ltl: always (w1.acquire -> eventually w1.release)
+
+# --- TFTP protocol entities & packet codecs (RFC 1350) ---
+# Opcodes: 1=RRQ, 2=WRQ, 3=DATA, 4=ACK, 5=ERROR
+# Error codes: 0=undef, 1=not found, 2=access violation, 3=disk full,
+#              4=illegal op, 5=unknown TID, 6=file exists
+
+entity CStrResult:
+    ok: bool
+    text: str
+    next: int[0..65535]
+
+entity ReqPacket:
+    ok: bool
+    opcode: int[0..5]
+    filename: str
+    mode: str
+    err_code: int[0..7]
+    err_msg: str
+
+entity DataPacket:
+    ok: bool
+    block: U16
+    payload: bytes.ByteView
+
+entity AckPacket:
+    ok: bool
+    block: U16
+
+entity ErrPacket:
+    ok: bool
+    code: U16
+    msg: str
+
+entity StoreReply:
+    found: bool
+    ok: bool
+    err_code: int[0..7]
+    data: bytes.ByteView
+
+entity StoreCmd:
+    is_stop: bool
+    op: str
+    name: str
+    data: bytes.ByteView
+    reply: conc.Channel[StoreReply]
+
+def parse_cstr(pkt: bytes.ByteView, start: int) -> CStrResult:
+    requires: start >= 0 and start <= pkt.len() and pkt.len() <= 65535
+    n = pkt.len()
+    i = start
+    while i < n:
+        invariant: i >= start and i <= n and n <= 65535
+        decreases: n - i
+        if pkt.read_u8(i) == 0:
+            slice = pkt.slice(start, i)
+            match slice.to_str():
+                Ok(s) -> return CStrResult(ok=True, text=s, next=i + 1)
+                Err(_) -> return CStrResult(ok=False, text="", next=0)
+        i += 1
+    return CStrResult(ok=False, text="", next=0)
+
+def ascii_lower(s: str) -> str:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n > 256:
+        return ""
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and n <= 256
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b >= 65 and b <= 90:
+            out = out.concat(bytes.u8(b + 32))
+        else:
+            out = out.concat(bytes.u8(b))
+        i += 1
+    match out.to_str():
+        Ok(res) -> return res
+        Err(_) -> return ""
+
+def is_safe_filename(name: str) -> bool:
+    bv = bytes.from_str(name)
+    n = bv.len()
+    if n == 0 or n > 128:
+        return False
+    prev_dot = False
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and n <= 128
+        decreases: n - i
+        b = bv.read_u8(i)
+        # Reject control chars, DEL, non-ASCII, '/', '\'
+        if b < 32 or b >= 127 or b == 47 or b == 92:
+            return False
+        if b == 46:
+            if prev_dot:
+                return False
+            prev_dot = True
+        else:
+            prev_dot = False
+        i += 1
+    if name == ".":
+        return False
+    return True
+
+def parse_request(pkt: bytes.ByteView) -> ReqPacket:
+    n = pkt.len()
+    if n < 4 or n > 512:
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Illegal TFTP operation")
+    op = pkt.read_u16_be(0)
+    if op != 1 and op != 2:
+        if op == 5:
+            return ReqPacket(ok=False, opcode=5, filename="", mode="", err_code=0, err_msg="")
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Illegal TFTP operation")
+    fn = parse_cstr(pkt, 2)
+    if not fn.ok or fn.next > n:
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Illegal TFTP operation")
+    md = parse_cstr(pkt, fn.next)
+    if not md.ok:
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Illegal TFTP operation")
+    # RFC 1350 requests have no trailing bytes beyond filename\0mode\0
+    if md.next != n:
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Illegal TFTP operation")
+    mode_low = ascii_lower(md.text)
+    if mode_low != "octet" and mode_low != "netascii":
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=4, err_msg="Unsupported transfer mode")
+    if not is_safe_filename(fn.text):
+        return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=2, err_msg="Access violation")
+    return ReqPacket(ok=True, opcode=op, filename=fn.text, mode=mode_low, err_code=0, err_msg="")
+
+def parse_opcode(pkt: bytes.ByteView) -> int[0..65535]:
+    if pkt.len() < 2:
+        return 0
+    return pkt.read_u16_be(0)
+
+def parse_data(pkt: bytes.ByteView) -> DataPacket:
+    n = pkt.len()
+    empty = bytes.from_str("")
+    if n < 4 or n > 516:
+        return DataPacket(ok=False, block=0, payload=empty)
+    if pkt.read_u16_be(0) != 3:
+        return DataPacket(ok=False, block=0, payload=empty)
+    blk = pkt.read_u16_be(2)
+    if blk == 0:
+        return DataPacket(ok=False, block=0, payload=empty)
+    return DataPacket(ok=True, block=blk, payload=pkt.slice(4, n))
+
+def parse_ack(pkt: bytes.ByteView) -> AckPacket:
+    if pkt.len() != 4:
+        return AckPacket(ok=False, block=0)
+    if pkt.read_u16_be(0) != 4:
+        return AckPacket(ok=False, block=0)
+    return AckPacket(ok=True, block=pkt.read_u16_be(2))
+
+def parse_error(pkt: bytes.ByteView) -> ErrPacket:
+    n = pkt.len()
+    if n < 5 or n > 516:
+        return ErrPacket(ok=False, code=0, msg="")
+    if pkt.read_u16_be(0) != 5:
+        return ErrPacket(ok=False, code=0, msg="")
+    code = pkt.read_u16_be(2)
+    cs = parse_cstr(pkt, 4)
+    if not cs.ok:
+        return ErrPacket(ok=False, code=code, msg="")
+    return ErrPacket(ok=True, code=code, msg=cs.text)
+
+def encode_rrq(filename: str, mode: str) -> bytes.ByteView:
+    return bytes.u16_be(1).concat(bytes.from_str(filename)).concat(bytes.u8(0)).concat(bytes.from_str(mode)).concat(bytes.u8(0))
+
+def encode_wrq(filename: str, mode: str) -> bytes.ByteView:
+    return bytes.u16_be(2).concat(bytes.from_str(filename)).concat(bytes.u8(0)).concat(bytes.from_str(mode)).concat(bytes.u8(0))
+
+def encode_data(block: U16, payload: bytes.ByteView) -> bytes.ByteView:
+    return bytes.u16_be(3).concat(bytes.u16_be(block)).concat(payload)
+
+def encode_ack(block: U16) -> bytes.ByteView:
+    return bytes.u16_be(4).concat(bytes.u16_be(block))
+
+def encode_error(code: U16, msg: str) -> bytes.ByteView:
+    return bytes.u16_be(5).concat(bytes.u16_be(code)).concat(bytes.from_str(msg)).concat(bytes.u8(0))
+
+# --- RFC 764 / RFC 1350 netascii codec ---
+
+def encode_netascii(src: bytes.ByteView) -> Result[bytes.ByteView, str]:
+    n = src.len()
+    if n > 131072:
+        return Err("file too large")
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and n <= 131072
+        decreases: n - i
+        b = src.read_u8(i)
+        if b == 10:
+            out = out.concat(bytes.u8(13)).concat(bytes.u8(10))
+        elif b == 13:
+            out = out.concat(bytes.u8(13)).concat(bytes.u8(0))
+        else:
+            out = out.concat(bytes.u8(b))
+        i += 1
+    return Ok(out)
+
+def decode_netascii(src: bytes.ByteView) -> Result[bytes.ByteView, str]:
+    n = src.len()
+    if n > 262144:
+        return Err("file too large")
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and n <= 262144
+        decreases: n - i
+        b = src.read_u8(i)
+        if b == 13 and i + 1 < n:
+            nxt = src.read_u8(i + 1)
+            if nxt == 10:
+                out = out.concat(bytes.u8(10))
+                i += 2
+            elif nxt == 0:
+                out = out.concat(bytes.u8(13))
+                i += 2
+            else:
+                out = out.concat(bytes.u8(b))
+                i += 1
+        else:
+            out = out.concat(bytes.u8(b))
+            i += 1
+    return Ok(out)
+
+# --- Single-owner in-memory file store actor ---
+
+def make_pattern_bytes(length: int[0..4096]) -> bytes.ByteView:
+    out = bytes.from_str("")
+    i = 0
+    while i < length:
+        invariant: i >= 0 and i <= length and length <= 4096
+        decreases: length - i
+        v = i & 255
+        out = out.concat(bytes.u8(v))
+        i += 1
+    return out
+
+def init_store() -> map[str, bytes.ByteView]:
+    m: map[str, bytes.ByteView] = {}
+    m["hello.txt"] = bytes.from_str("hello from anima tftp\nsecond line\n")
+    m["empty.bin"] = bytes.from_str("")
+    m["exact512.bin"] = make_pattern_bytes(512)
+    m["multi.bin"] = make_pattern_bytes(1300)
+    return m
+
+def store_actor(ch: conc.Channel[StoreCmd]) -> int:
+    files = init_store()
+    empty = bytes.from_str("")
+    # Total capacity bounds to prevent unbounded memory growth from WRQ uploads
+    max_files = 32
+    max_total_bytes = 2_097_152
+    file_count: int = 4
+    total_bytes: int = 1846
+    running = True
+    while running:
+        match ch.recv():
+            Some(cmd) ->
+                if cmd.is_stop:
+                    running = False
+                    _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
+                elif cmd.op == "GET":
+                    k = cmd.name
+                    if k in files:
+                        _ = cmd.reply.send(StoreReply(found=True, ok=True, err_code=0, data=files[k]))
+                    else:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=1, data=empty))
+                elif cmd.op == "EXISTS":
+                    k = cmd.name
+                    if k in files:
+                        _ = cmd.reply.send(StoreReply(found=True, ok=False, err_code=6, data=empty))
+                    elif file_count >= max_files:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=3, data=empty))
+                    else:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
+                elif cmd.op == "PUT":
+                    k = cmd.name
+                    dlen = cmd.data.len()
+                    if k in files:
+                        _ = cmd.reply.send(StoreReply(found=True, ok=False, err_code=6, data=empty))
+                    elif file_count >= max_files or dlen > max_total_bytes or total_bytes > max_total_bytes - dlen:
+                        _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=3, data=empty))
+                    else:
+                        files[k] = cmd.data
+                        file_count += 1
+                        total_bytes += dlen
+                        _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
+                else:
+                    _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=4, data=empty))
+            None ->
+                running = False
+    return 0
+
+def store_call(ch: conc.Channel[StoreCmd], op: str, name: str, data: bytes.ByteView) -> StoreReply:
+    rc = conc.Channel[StoreReply](1)
+    empty = bytes.from_str("")
+    res = StoreReply(found=False, ok=False, err_code=0, data=empty)
+    if ch.send(StoreCmd(is_stop=False, op=op, name=name, data=data, reply=rc)):
+        match rc.recv():
+            Some(r) -> res = r
+            None -> res = StoreReply(found=False, ok=False, err_code=0, data=empty)
+    rc.close()
+    return res
+
+def store_stop(ch: conc.Channel[StoreCmd]) -> bool:
+    rc = conc.Channel[StoreReply](1)
+    empty = bytes.from_str("")
+    ok = False
+    if ch.send(StoreCmd(is_stop=True, op="", name="", data=empty, reply=rc)):
+        match rc.recv():
+            Some(_) -> ok = True
+            None -> ok = False
+    rc.close()
+    return ok
+
+# --- Per-transfer RRQ and WRQ handlers (ephemeral TID sockets) ---
+
+def now_clamped_ms() -> int[0..4_000_000_000_000]:
+    t = time.now_ms()
+    if t < 0:
+        return 0
+    if t > 4_000_000_000_000:
+        return 4_000_000_000_000
+    return t
+
+def remaining_timeout(deadline: int[0..4_000_001_000_000], max_ms: TimeoutMs) -> TimeoutMs:
+    now = now_clamped_ms()
+    if deadline <= now:
+        return 1
+    rem = deadline - now
+    if rem > max_ms:
+        return max_ms
+    if rem < 1:
+        return 1
+    return rem
+
+def handle_rrq(bind_host: str, client_host: str, client_port: ValidPort, filename: str, mode: str, store_ch: conc.Channel[StoreCmd], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> bool:
+    empty = bytes.from_str("")
+    match sock.bind_udp(bind_host, 0):
+        Ok(u) ->
+            rep = store_call(store_ch, "GET", filename, empty)
+            if not rep.found:
+                _ = u.send_to(encode_error(1, "File not found"), client_host, client_port)
+                u.close()
+                return False
+            wire_data = rep.data
+            if mode == "netascii":
+                match encode_netascii(rep.data):
+                    Ok(enc) -> wire_data = enc
+                    Err(_) ->
+                        _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                        u.close()
+                        return False
+            total = wire_data.len()
+            if total > 131072:
+                _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                u.close()
+                return False
+            block: int = 1
+            offset: int = 0
+            done = False
+            success = False
+            while not done and block <= 257 and offset <= total:
+                invariant: block >= 1 and block <= 258 and offset >= 0 and offset <= total and total <= 131072
+                decreases: 258 - block
+                end = min(offset + 512, total)
+                chunk = wire_data.slice(offset, end)
+                is_last = chunk.len() < 512
+                pkt = encode_data(block, chunk)
+                match u.send_to(pkt, client_host, client_port):
+                    Ok(_) -> _ = False
+                    Err(_) ->
+                        done = True
+                retries = 0
+                acked = False
+                deadline: int[0..4_000_001_000_000] = now_clamped_ms() + timeout_ms
+                budget = 64
+                while not done and not acked and budget > 0:
+                    invariant: budget >= 0 and budget <= 64 and retries >= 0 and retries <= max_retries
+                    decreases: budget
+                    budget -= 1
+                    wait_ms = remaining_timeout(deadline, timeout_ms)
+                    match u.recv_from(65535, timeout_ms=wait_ms):
+                        Ok(dg) ->
+                            if dg.host != client_host or dg.port != client_port:
+                                # RFC 1350 §4: wrong TID -> send ERROR 5 to intruder, keep transfer alive
+                                if dg.port > 0:
+                                    _ = u.send_to(encode_error(5, "Unknown transfer ID"), dg.host, dg.port)
+                            else:
+                                op = parse_opcode(dg.data)
+                                if op == 4:
+                                    ap = parse_ack(dg.data)
+                                    if ap.ok:
+                                        if ap.block == block:
+                                            acked = True
+                                        elif ap.block > block:
+                                            _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                            done = True
+                                        # RFC 1123 §4.2.3.1 (Sorcerer's Apprentice fix):
+                                        # NEVER retransmit DATA on a duplicate ACK (ap.block < block)!
+                                    else:
+                                        _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                        done = True
+                                elif op == 5:
+                                    # Peer sent ERROR: abort without replying ERROR
+                                    done = True
+                                else:
+                                    _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                    done = True
+                            if not done and not acked and now_clamped_ms() >= deadline:
+                                if retries < max_retries:
+                                    retries += 1
+                                    _ = u.send_to(pkt, client_host, client_port)
+                                    deadline = now_clamped_ms() + timeout_ms
+                                else:
+                                    done = True
+                        Err(_) ->
+                            if now_clamped_ms() >= deadline:
+                                if retries < max_retries:
+                                    retries += 1
+                                    _ = u.send_to(pkt, client_host, client_port)
+                                    deadline = now_clamped_ms() + timeout_ms
+                                else:
+                                    done = True
+                if not acked:
+                    done = True
+                elif is_last:
+                    success = True
+                    done = True
+                else:
+                    offset = end
+                block += 1
+            u.close()
+            return success
+        Err(_) ->
+            return False
+
+def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filename: str, mode: str, store_ch: conc.Channel[StoreCmd], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> bool:
+    empty = bytes.from_str("")
+    match sock.bind_udp(bind_host, 0):
+        Ok(u) ->
+            ex = store_call(store_ch, "EXISTS", filename, empty)
+            if not ex.ok:
+                if ex.err_code == 3:
+                    _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                else:
+                    _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
+                u.close()
+                return False
+            match u.send_to(encode_ack(0), client_host, client_port):
+                Ok(_) -> _ = False
+                Err(_) ->
+                    u.close()
+                    return False
+            acc = bytes.from_str("")
+            acc_len: int = 0
+            expected: int = 1
+            last_ack: int = 0
+            done = False
+            success = False
+            while not done and expected <= 257:
+                invariant: expected >= 1 and expected <= 258 and last_ack >= 0 and last_ack <= 257 and acc_len >= 0 and acc_len <= 131072
+                decreases: 258 - expected
+                retries = 0
+                got_block = False
+                deadline: int[0..4_000_001_000_000] = now_clamped_ms() + timeout_ms
+                budget = 64
+                while not done and not got_block and budget > 0:
+                    invariant: budget >= 0 and budget <= 64 and retries >= 0 and retries <= max_retries and last_ack >= 0 and last_ack <= 257 and acc_len >= 0 and acc_len <= 131072
+                    decreases: budget
+                    budget -= 1
+                    wait_ms = remaining_timeout(deadline, timeout_ms)
+                    match u.recv_from(65535, timeout_ms=wait_ms):
+                        Ok(dg) ->
+                            if dg.host != client_host or dg.port != client_port:
+                                if dg.port > 0:
+                                    _ = u.send_to(encode_error(5, "Unknown transfer ID"), dg.host, dg.port)
+                            else:
+                                op = parse_opcode(dg.data)
+                                if op == 3:
+                                    dp = parse_data(dg.data)
+                                    if not dp.ok:
+                                        _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                        done = True
+                                    elif dp.block == expected:
+                                        plen = dp.payload.len()
+                                        if plen > 512 or acc_len + plen > 131072:
+                                            _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                                            done = True
+                                        else:
+                                            acc = acc.concat(dp.payload)
+                                            acc_len = acc_len + plen
+                                            last_ack = expected
+                                            if plen < 512:
+                                                # Final block: decode (if netascii) and commit before final ACK
+                                                final_data = acc
+                                                decode_ok = True
+                                                if mode == "netascii":
+                                                    match decode_netascii(acc):
+                                                        Ok(dec) -> final_data = dec
+                                                        Err(_) -> decode_ok = False
+                                                if not decode_ok:
+                                                    _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                                                    done = True
+                                                else:
+                                                    put_rep = store_call(store_ch, "PUT", filename, final_data)
+                                                    if not put_rep.ok:
+                                                        if put_rep.err_code == 3:
+                                                            _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                                                        else:
+                                                            _ = u.send_to(encode_error(6, "File already exists"), client_host, client_port)
+                                                        done = True
+                                                    else:
+                                                        _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                                        # RFC 1350 §6 dally: wait past a full retransmit interval (> timeout_ms)
+                                                        # so a lost final ACK can be re-ACKed on duplicate final DATA
+                                                        dally_wait: TimeoutMs = min(timeout_ms + 100, 60000)
+                                                        dally = 3
+                                                        while dally > 0:
+                                                            invariant: dally >= 0 and dally <= 3 and last_ack >= 0 and last_ack <= 257
+                                                            decreases: dally
+                                                            dally -= 1
+                                                            match u.recv_from(65535, timeout_ms=dally_wait):
+                                                                Ok(dg2) ->
+                                                                    if dg2.host == client_host and dg2.port == client_port:
+                                                                        dp2 = parse_data(dg2.data)
+                                                                        if dp2.ok and dp2.block == last_ack:
+                                                                            _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                                                    elif dg2.port > 0:
+                                                                        _ = u.send_to(encode_error(5, "Unknown transfer ID"), dg2.host, dg2.port)
+                                                                Err(_) ->
+                                                                    dally = 0
+                                                        success = True
+                                                        done = True
+                                            else:
+                                                _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                                got_block = True
+                                    elif last_ack > 0 and dp.block == last_ack:
+                                        # Duplicate DATA: re-ACK per RFC 1350 / RFC 1123
+                                        _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                    elif dp.block > expected:
+                                        _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                        done = True
+                                elif op == 5:
+                                    done = True
+                                else:
+                                    _ = u.send_to(encode_error(4, "Illegal TFTP operation"), client_host, client_port)
+                                    done = True
+                            if not done and not got_block and now_clamped_ms() >= deadline:
+                                if retries < max_retries:
+                                    retries += 1
+                                    _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                    deadline = now_clamped_ms() + timeout_ms
+                                else:
+                                    done = True
+                        Err(_) ->
+                            if now_clamped_ms() >= deadline:
+                                if retries < max_retries:
+                                    retries += 1
+                                    _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                    deadline = now_clamped_ms() + timeout_ms
+                                else:
+                                    done = True
+                expected += 1
+                if got_block:
+                    if expected > 257:
+                        _ = u.send_to(encode_error(3, "Disk full or allocation exceeded"), client_host, client_port)
+                        done = True
+                elif not done:
+                    done = True
+            u.close()
+            return success
+        Err(_) ->
+            return False
+
+# --- Main UDP listener loop ---
+
+def serve_tftp_loop(own udp: sock.UdpSocket, bind_host: str, store_ch: conc.Channel[StoreCmd], stop_flag: conc.Mutex[bool], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> int:
+    workers = conc.ThreadPool(8, 32)
+    handled = 0
+    while not stop_flag.get():
+        match udp.recv_from(65535, timeout_ms=50):
+            Ok(dg) ->
+                if dg.port > 0:
+                    req = parse_request(dg.data)
+                    if req.ok:
+                        chost = dg.host
+                        cport = dg.port
+                        fname = req.filename
+                        fmode = req.mode
+                        if req.opcode == 1:
+                            _ = workers.submit(() => handle_rrq(bind_host, chost, cport, fname, fmode, store_ch, timeout_ms, max_retries))
+                        else:
+                            _ = workers.submit(() => handle_wrq(bind_host, chost, cport, fname, fmode, store_ch, timeout_ms, max_retries))
+                        if handled < 1_000_000_000:
+                            handled += 1
+                    elif req.opcode != 5 and req.err_code > 0:
+                        sent_err = udp.send_to(encode_error(req.err_code, req.err_msg), dg.host, dg.port)
+            Err(_) ->
+                idle = False
+    workers.shutdown()
+    udp.close()
+    return handled
+
+def run_standalone_server(host: str, port: PortNum) -> int:
+    match sock.bind_udp(host, port):
+        Ok(udp) ->
+            bound = udp.port()
+            store_ch = conc.Channel[StoreCmd](64)
+            actors = conc.ThreadPool(1, 4)
+            _ = actors.submit(() => store_actor(store_ch))
+            stop_flag = conc.Mutex[bool](False)
+            print(f"tftp_server listening on {host}:{bound}")
+            total_handled = serve_tftp_loop(own udp, host, store_ch, stop_flag, 200, 5)
+            stopped = store_stop(store_ch)
+            actors.shutdown()
+            store_ch.close()
+            return 0
+        Err(e) ->
+            print(f"bind error: {e}")
+            return 1
+
+# --- Built-in self-test (RRQ, WRQ, exact-512B, netascii, dup-ACK, timeout, TID, errors) ---
+
+def client_rrq(server_port: ValidPort, filename: str, mode: str) -> Result[bytes.ByteView, str]:
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(u) ->
+            res: Result[bytes.ByteView, str] = Err("timeout")
+            match u.send_to(encode_rrq(filename, mode), "127.0.0.1", server_port):
+                Ok(_) ->
+                    acc = bytes.from_str("")
+                    expected = 1
+                    peer_port: int = 0
+                    done = False
+                    steps = 300
+                    while not done and steps > 0:
+                        invariant: steps >= 0 and steps <= 300 and expected >= 1 and expected + steps <= 301 and peer_port >= 0 and peer_port <= 65535
+                        decreases: steps
+                        steps -= 1
+                        match u.recv_from(65535, timeout_ms=2000):
+                            Ok(dg) ->
+                                if dg.port > 0:
+                                    op = parse_opcode(dg.data)
+                                    if op == 5:
+                                        ep = parse_error(dg.data)
+                                        res = Err(f"ERR:{ep.code}:{ep.msg}")
+                                        done = True
+                                    elif op == 3:
+                                        dp = parse_data(dg.data)
+                                        if dp.ok and dp.block == expected:
+                                            if peer_port == 0:
+                                                peer_port = dg.port
+                                            acc = acc.concat(dp.payload)
+                                            _ = u.send_to(encode_ack(dp.block), "127.0.0.1", dg.port)
+                                            if dp.payload.len() < 512:
+                                                res = Ok(acc)
+                                                done = True
+                                            else:
+                                                expected += 1
+                                    else:
+                                        res = Err("unexpected opcode")
+                                        done = True
+                            Err(e) ->
+                                res = Err(e)
+                                done = True
+                Err(e) ->
+                    res = Err(e)
+            u.close()
+            return res
+        Err(e) ->
+            return Err(e)
+
+def client_wrq(server_port: ValidPort, filename: str, mode: str, data: bytes.ByteView) -> Result[bool, str]:
+    total = data.len()
+    if total > 131072:
+        return Err("too large")
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(u) ->
+            res: Result[bool, str] = Err("timeout")
+            match u.send_to(encode_wrq(filename, mode), "127.0.0.1", server_port):
+                Ok(_) ->
+                    match u.recv_from(65535, timeout_ms=2000):
+                        Ok(dg0) ->
+                            if dg0.port == 0:
+                                res = Err("bad port")
+                            elif parse_opcode(dg0.data) == 5:
+                                ep = parse_error(dg0.data)
+                                res = Err(f"ERR:{ep.code}:{ep.msg}")
+                            else:
+                                ap0 = parse_ack(dg0.data)
+                                if not ap0.ok or ap0.block != 0:
+                                    res = Err("expected ACK 0")
+                                else:
+                                    tid_port = dg0.port
+                                    block = 1
+                                    offset = 0
+                                    done = False
+                                    while not done and block <= 257 and offset <= total:
+                                        invariant: block >= 1 and block <= 258 and offset >= 0 and offset <= total and total <= 131072
+                                        decreases: 258 - block
+                                        end = min(offset + 512, total)
+                                        chunk = data.slice(offset, end)
+                                        is_last = chunk.len() < 512
+                                        _ = u.send_to(encode_data(block, chunk), "127.0.0.1", tid_port)
+                                        match u.recv_from(65535, timeout_ms=2000):
+                                            Ok(dg) ->
+                                                op = parse_opcode(dg.data)
+                                                if op == 5:
+                                                    ep = parse_error(dg.data)
+                                                    res = Err(f"ERR:{ep.code}:{ep.msg}")
+                                                    done = True
+                                                elif op == 4:
+                                                    ap = parse_ack(dg.data)
+                                                    if ap.ok and ap.block == block:
+                                                        if is_last:
+                                                            res = Ok(True)
+                                                            done = True
+                                                        else:
+                                                            offset = end
+                                                    else:
+                                                        res = Err("wrong ack")
+                                                        done = True
+                                                else:
+                                                    res = Err("unexpected op")
+                                                    done = True
+                                            Err(e) ->
+                                                res = Err(e)
+                                                done = True
+                                        block += 1
+                        Err(e) ->
+                            res = Err(e)
+                Err(e) ->
+                    res = Err(e)
+            u.close()
+            return res
+        Err(e) ->
+            return Err(e)
+
+def test_sorcerers_apprentice_and_tid(server_port: ValidPort) -> bool:
+    # Verifies:
+    #   1. Duplicate ACK(1) sent 3x while server awaits ACK(2) produces ZERO
+    #      extra DATA(2) retransmissions (RFC 1123 §4.2.3.1).
+    #   2. Intruder sending ACK from a different port gets ERROR(5) without
+    #      disrupting the active transfer.
+    #   3. Dropping ACK(2) once causes a timeout retransmission of DATA(2),
+    #      after which ACKing completes the transfer.
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(u) ->
+            ok = False
+            match u.send_to(encode_rrq("multi.bin", "octet"), "127.0.0.1", server_port):
+                Ok(_) ->
+                    # Receive DATA(1)
+                    match u.recv_from(65535, timeout_ms=2000):
+                        Ok(d1) ->
+                            dp1 = parse_data(d1.data)
+                            if dp1.ok and dp1.block == 1 and d1.port > 0:
+                                tid = d1.port
+                                # ACK(1)
+                                _ = u.send_to(encode_ack(1), "127.0.0.1", tid)
+                                # Receive DATA(2)
+                                match u.recv_from(65535, timeout_ms=2000):
+                                    Ok(d2) ->
+                                        dp2 = parse_data(d2.data)
+                                        if dp2.ok and dp2.block == 2:
+                                            # Send 3 duplicate ACK(1) packets right away
+                                            _ = u.send_to(encode_ack(1), "127.0.0.1", tid)
+                                            _ = u.send_to(encode_ack(1), "127.0.0.1", tid)
+                                            _ = u.send_to(encode_ack(1), "127.0.0.1", tid)
+                                            # Must NOT receive any immediate retransmit within 80ms (< 200ms timeout)
+                                            extra = False
+                                            match u.recv_from(65535, timeout_ms=80):
+                                                Ok(_) -> extra = True
+                                                Err(_) -> extra = False
+                                            # Intruder test: wrong TID must receive ERROR(5)
+                                            intruder_err5 = False
+                                            match sock.bind_udp("127.0.0.1", 0):
+                                                Ok(bad) ->
+                                                    _ = bad.send_to(encode_ack(2), "127.0.0.1", tid)
+                                                    match bad.recv_from(65535, timeout_ms=1000):
+                                                        Ok(err_dg) ->
+                                                            ep = parse_error(err_dg.data)
+                                                            intruder_err5 = ep.ok and ep.code == 5
+                                                        Err(_) ->
+                                                            intruder_err5 = False
+                                                    bad.close()
+                                                Err(_) ->
+                                                    intruder_err5 = False
+                                            # Wait for server timeout retransmit of DATA(2)
+                                            got_retrans = False
+                                            match u.recv_from(65535, timeout_ms=2000):
+                                                Ok(d2r) ->
+                                                    dp2r = parse_data(d2r.data)
+                                                    got_retrans = dp2r.ok and dp2r.block == 2
+                                                Err(_) ->
+                                                    got_retrans = False
+                                            # Now ACK(2), receive DATA(3), ACK(3)
+                                            _ = u.send_to(encode_ack(2), "127.0.0.1", tid)
+                                            got_d3 = False
+                                            match u.recv_from(65535, timeout_ms=2000):
+                                                Ok(d3) ->
+                                                    dp3 = parse_data(d3.data)
+                                                    if dp3.ok and dp3.block == 3 and dp3.payload.len() == 276:
+                                                        _ = u.send_to(encode_ack(3), "127.0.0.1", tid)
+                                                        got_d3 = True
+                                                Err(_) ->
+                                                    got_d3 = False
+                                            ok = (not extra) and intruder_err5 and got_retrans and got_d3
+                                    Err(_) ->
+                                        ok = False
+                        Err(_) ->
+                            ok = False
+                Err(_) ->
+                    ok = False
+            u.close()
+            return ok
+        Err(_) ->
+            return False
+
+def self_test_rrq_cases(port: ValidPort) -> int[0..6]:
+    p: int[0..6] = 0
+    # 1. RRQ hello.txt (octet)
+    match client_rrq(port, "hello.txt", "octet"):
+        Ok(b) ->
+            if b == bytes.from_str("hello from anima tftp\nsecond line\n"):
+                p += 1
+        Err(_) -> _ = False
+
+    # 2. RRQ hello.txt (netascii: LF -> CRLF)
+    match client_rrq(port, "hello.txt", "NETASCII"):
+        Ok(b) ->
+            if b == bytes.from_str("hello from anima tftp\r\nsecond line\r\n"):
+                p += 1
+        Err(_) -> _ = False
+
+    # 3. RRQ exact512.bin (exact 512B + 0-byte terminator block)
+    match client_rrq(port, "exact512.bin", "octet"):
+        Ok(b) ->
+            if b == make_pattern_bytes(512):
+                p += 1
+        Err(_) -> _ = False
+
+    # 4. RRQ multi.bin (1300 bytes = 3 blocks, binary with NUL)
+    match client_rrq(port, "multi.bin", "octet"):
+        Ok(b) ->
+            if b == make_pattern_bytes(1300):
+                p += 1
+        Err(_) -> _ = False
+
+    # 5. RRQ empty.bin (0 bytes -> single 0-byte DATA block)
+    match client_rrq(port, "empty.bin", "octet"):
+        Ok(b) ->
+            if b.len() == 0:
+                p += 1
+        Err(_) -> _ = False
+
+    # 6. Duplicate ACK (Sorcerer's Apprentice) + Unknown TID + Timeout retransmit
+    if test_sorcerers_apprentice_and_tid(port):
+        p += 1
+    return p
+
+def self_test_wrq_and_err_cases(port: ValidPort) -> int[0..5]:
+    p: int[0..5] = 0
+    # 7. WRQ upload + RRQ read-back (700 binary bytes)
+    up_data = make_pattern_bytes(700)
+    match client_wrq(port, "uploaded.bin", "octet", up_data):
+        Ok(_) ->
+            match client_rrq(port, "uploaded.bin", "octet"):
+                Ok(rb) ->
+                    if rb == up_data:
+                        p += 1
+                Err(_) -> _ = False
+        Err(_) -> _ = False
+
+    # 8. WRQ on existing file -> ERROR 6
+    match client_wrq(port, "hello.txt", "octet", bytes.from_str("x")):
+        Ok(_) -> _ = False
+        Err(e) ->
+            if e == "ERR:6:File already exists":
+                p += 1
+
+    # 9. RRQ missing file -> ERROR 1
+    match client_rrq(port, "nope.txt", "octet"):
+        Ok(_) -> _ = False
+        Err(e) ->
+            if e == "ERR:1:File not found":
+                p += 1
+
+    # 10. Path traversal -> ERROR 2
+    match client_rrq(port, "../etc/passwd", "octet"):
+        Ok(_) -> _ = False
+        Err(e) ->
+            if e == "ERR:2:Access violation":
+                p += 1
+
+    # 11. Unsupported mode -> ERROR 4
+    match client_rrq(port, "hello.txt", "mail"):
+        Ok(_) -> _ = False
+        Err(e) ->
+            if e == "ERR:4:Unsupported transfer mode":
+                p += 1
+    return p
+
+def run_self_test() -> int:
+    # Exercise both workflow paths
+    wf_ok = run_workflow TftpTransferFlow(True)
+    wf_rej = run_workflow TftpTransferFlow(False)
+    if not wf_ok or wf_rej:
+        print("workflow check failed")
+        return 1
+
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(srv_udp) ->
+            port = srv_udp.port()
+            store_ch = conc.Channel[StoreCmd](64)
+            actors = conc.ThreadPool(1, 4)
+            srv_pool = conc.ThreadPool(1, 4)
+            stop_flag = conc.Mutex[bool](False)
+            _ = actors.submit(() => store_actor(store_ch))
+            srv_f = srv_pool.submit(() => serve_tftp_loop(own srv_udp, "127.0.0.1", store_ch, stop_flag, 200, 5))
+
+            p1 = self_test_rrq_cases(port)
+            p2 = self_test_wrq_and_err_cases(port)
+            passed = p1 + p2
+
+            stop_flag.set(True)
+            srv_handled = srv_f.await()
+            stopped = store_stop(store_ch)
+            srv_pool.shutdown()
+            actors.shutdown()
+            store_ch.close()
+
+            print(f"tftp_server self-test: {passed}/11 passed")
+            if passed == 11:
+                return 0
+            return 1
+        Err(e) ->
+            print(f"bind error: {e}")
+            return 1
+
+def parse_port_str(s: str) -> Result[PortNum, str]:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 5:
+        return Err("invalid port")
+    val: int = 0
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and n <= 5 and val >= 0 and val <= 65535
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b < 48 or b > 57:
+            return Err("invalid port")
+        val = val * 10 + (b - 48)
+        if val > 65535:
+            return Err("port out of range")
+        i += 1
+    return Ok(val)
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 4 and args[1] == "server":
+        match parse_port_str(args[3]):
+            Ok(p) -> return run_standalone_server(args[2], p)
+            Err(e) ->
+                print(f"error: {e}")
+                return 1
+    return run_self_test()

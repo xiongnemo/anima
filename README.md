@@ -93,6 +93,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | `examples/mini_redis.anm` | a concurrent RESP2 key-value server: verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
 | `examples/mini_redis_raft.anm` | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
 | `examples/dns_server.anm` | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS records, zone gate monitor and sound query workflow |
+| `examples/tftp_server.anm` | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
 
 ## Status
 
@@ -104,7 +105,7 @@ The six programs the language is being built towards:
 | STUN NAT detection | done (`examples/stun.anm`, [docs/stun.md](docs/stun.md)) |
 | Mini Redis, then Raft replication | done (`examples/mini_redis.anm`, `examples/mini_redis_raft.anm`) |
 | DNS server | done (`examples/dns_server.anm`) |
-| TFTP server | not started |
+| TFTP server | done (`examples/tftp_server.anm`) |
 | Peer-to-peer chat node | not started |
 
 ## Repository
@@ -119,7 +120,7 @@ internal/vm        bytecode compiler and virtual machine
 internal/native    C11 generator and its runtime
 internal/stdlib    catalog of the standard modules
 internal/studio    web studio
-examples           ten verified programs
+examples           eleven verified programs
 tests              end-to-end tests; tests/bugs holds programs that must be refused
 ```
 
