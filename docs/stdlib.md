@@ -188,6 +188,7 @@ Without a type, `json.decode` gives the value of the text, whatever it is: `null
 | `bytes.random` | `n` |
 | `bv.concat` | `other` |
 | `bv.to_hex` | |
+| `bv.to_str` | |
 | `crypto.sha256` | `text` |
 | `crypto.hmac_sha256` | `key`, `text` |
 | `crypto.constant_time_eq` | `a`, `b` |
@@ -197,7 +198,7 @@ Every read of a `ByteView` and every slice is proved inside the view: [contracts
 - A `ByteView` never changes. `bytes.u8(v)`, `u16_be(v)` and `u32_be(v)` are the 1, 2 and 4 bytes of `v`, the highest first, and `a.concat(b)` is a new view of the bytes of `a` and then those of `b`: a message is built by joining its parts.
 - `value` is proved to fit (`value_bounds`): an `int[0..255]`, `int[0..65535]`, `int[0..4_294_967_295]`. Both backends would keep the low bytes of a larger number and say nothing.
 - `bytes.random(n)` is `n` bytes from the system's source of random bytes, `n` an `int[0..65536]` proved in range (`n_bounds`). They are what no run and neither backend gives twice: a transaction id, not a value a test compares.
-- `bv.to_hex()` is the text `from_hex` reads back, in lower case.
+- `bv.to_hex()` is the text `from_hex` reads back, in lower case. `bv.to_str()` returns `Result[str, str]`: `Ok` of the bytes as text, or `Err("text holds a NUL")` when the view contains a zero byte.
 - Two views are equal (`==`, `!=`, `in`) when they hold the same bytes, whatever made them; they are not ordered and are not the key of a map. The text of a view is that of a handle (`<handle:9>`) and `json.encode` writes it as `null`: `to_hex` is its text.
 
 ## `std.fs`, `std.cli`, `std.time`

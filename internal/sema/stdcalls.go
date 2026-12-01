@@ -164,6 +164,7 @@ var stdSigs = map[string]stdSig{
 	"bytes.ByteView.slice":       sig(intP("lo"), intP("hi")),
 	"bytes.ByteView.concat":      sig(viewP("other")),
 	"bytes.ByteView.to_hex":      sig(),
+	"bytes.ByteView.to_str":      sig(),
 }
 
 // gatherType is what req.gather(futures) gives: the results of the futures,

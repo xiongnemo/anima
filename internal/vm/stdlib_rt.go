@@ -484,11 +484,23 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 }
 
 func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, error) {
-	if recv.Kind == ValList && cm.CalleeName == "len" {
-		if recv.List == nil {
-			return VInt(0), nil
+	if recv.Kind == ValList {
+		switch cm.CalleeName {
+		case "len":
+			if recv.List == nil {
+				return VInt(0), nil
+			}
+			return VInt(int64(len(*recv.List))), nil
+		case "append":
+			var src []Value
+			if recv.List != nil {
+				src = *recv.List
+			}
+			out := make([]Value, len(src)+1)
+			copy(out, src)
+			out[len(src)] = args[0]
+			return VList(out), nil
 		}
-		return VInt(int64(len(*recv.List))), nil
 	}
 	if recv.Kind == ValStr && cm.CalleeName == "len" {
 		return VInt(int64(len(recv.Str))), nil
@@ -697,6 +709,11 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 			return viewOf(append(append(joined, h.Bytes...), other...)), nil
 		case "to_hex":
 			return VStr(hex.EncodeToString(h.Bytes)), nil
+		case "to_str":
+			if bytes.IndexByte(h.Bytes, 0) >= 0 {
+				return VErr("text holds a NUL"), nil
+			}
+			return VOk(VStr(string(h.Bytes))), nil
 		case "len":
 			return VInt(int64(len(h.Bytes))), nil
 		case "read_u8":

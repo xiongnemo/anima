@@ -1359,11 +1359,25 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 					env.listElems[name] = iv
 				}
 			} else if c, ok := rhs.(*ast.CallExpr); ok {
-				if fe, ok := c.Callee.(*ast.FieldExpr); ok && fe.Field == "keys" {
-					if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
-						if from, ok := mutArgPath(fe.Object); ok {
-							env.listLens[name] = env.lenOf(from)
-							env.mapLens[from] = true
+				if fe, ok := c.Callee.(*ast.FieldExpr); ok {
+					switch fe.Field {
+					case "keys":
+						if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
+							if from, ok := mutArgPath(fe.Object); ok {
+								env.listLens[name] = env.lenOf(from)
+								env.mapLens[from] = true
+							}
+						}
+					case "append":
+						if _, isList := v.info.ExprTypes[fe.Object].(*sema.ListType); isList {
+							delete(env.listElems, name)
+							if lt, ok := v.lenOfValue(rhs, env); ok {
+								env.listLens[name] = lt
+							} else {
+								n := env.freshLen(name)
+								env.assume(smt.Ge(n, smt.Const(1)))
+								env.listLens[name] = n
+							}
 						}
 					}
 				}
@@ -1721,6 +1735,9 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 				}
 			}
 		}()
+		if v.checkListAppend(e, nil, env, scope) {
+			modelled = true
+		}
 		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" {
 			if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
 				env.forgetMapDelete(fe.Object)
@@ -1810,9 +1827,10 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 		}
 		v.evalSideEffects(e.Left, env, scope)
 		v.evalSideEffects(e.Right, env, scope)
-		// `off |> bv.read_u8()` is bv.read_u8(off).
+		// `off |> bv.read_u8()` is bv.read_u8(off), `v |> xs.append()` is xs.append(v).
 		if call, ok := e.Right.(*ast.CallExpr); ok {
 			v.checkViewCall(call, e.Left, env, scope)
+			v.checkListAppend(call, e.Left, env, scope)
 		}
 		// A map stage given to a list[int[1..9]]: what the lambda yields.
 		if it := elemRange(v.info.LiteralTargets[e]); it != nil {
@@ -2646,6 +2664,9 @@ func (v *verifier) evalInt(expr ast.Expr, env *symEnv, scope string, emitVCs boo
 					env.mapLens[path] = true
 				}
 				return env.lenOf(path)
+			}
+			if lt, ok := v.lenOfValue(e.Args[0].Value, env); ok {
+				return lt
 			}
 		}
 	}

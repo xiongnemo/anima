@@ -312,6 +312,11 @@ func (v *verifier) sharingOf(node any) (names []string, fresh string) {
 		if c := v.pipedCall(x); c != nil {
 			return v.sharingOf(c)
 		}
+		if c, ok := x.Right.(*ast.CallExpr); ok {
+			if _, ok := c.Callee.(*ast.FieldExpr); ok {
+				stored(x.Left)
+			}
+		}
 	}
 	return names, fresh
 }

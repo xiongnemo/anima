@@ -143,6 +143,7 @@ Out of range, a read `xs[i]` or `s[i]` gives `None` whatever the element type sa
 
 - The kernel knows the length of a literal and of what a variable or a field of one holds (`len(xs)`, `len(b.items)`, `len(s)`).
 - So `if i >= 0 and i < len(b.items): b.items[i] = 0` is proved, as is `for i in 0..len(xs): xs[i]`.
+- `xs.append(v)` returns a new list of length `len(xs) + 1` without mutating `xs`; element bounds and entity invariants are proved on `v`.
 - Any other list or string has to be given a name first: `row = rows[i]` and then `row[j]` under `len(row) > j`, not `rows[i][j]` or `f()[0]`.
 
 ## Map keys

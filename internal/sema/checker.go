@@ -2414,6 +2414,33 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
+		if lt, ok := objTy.(*ListType); ok && fe.Field == "append" {
+			args := c.stdArgs(e)
+			if len(args) != 1 {
+				return nil, fmt.Errorf("%s: list.append expects 1 argument, got %d", e.Span, len(args))
+			}
+			if args[0].Name != "" || args[0].Mut || args[0].Own {
+				return nil, fmt.Errorf("%s: list.append takes the element as a positional argument", args[0].Span)
+			}
+			argTy, err := c.checkExpr(args[0].Value, sc)
+			if err != nil {
+				return nil, err
+			}
+			if knownType(lt.Elem) && !c.assignable(lt.Elem, argTy, args[0].Value) {
+				return nil, fmt.Errorf("%s: list.append expects %s, got %s", args[0].Span, lt.Elem, argTy)
+			}
+			elem := lt.Elem
+			if vacuous(elem) {
+				if knownType(argTy) {
+					elem = widenInt(argTy)
+				} else {
+					elem = UnknownType{Generic: generic(argTy)}
+				}
+			}
+			ret := &ListType{Elem: elem}
+			c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
+			return ret, nil
+		}
 		if mt, ok := objTy.(*MapType); ok {
 			args := c.stdArgs(e)
 			switch fe.Field {
@@ -3793,6 +3820,8 @@ func (c *checker) lookupHandleMethod(ht *HandleType, method string, span ast.Spa
 			return &FuncType{Return: ht}, nil
 		case "to_hex":
 			return &FuncType{Return: StrType{}}, nil
+		case "to_str":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
 		}
 	}
 	return nil, fmt.Errorf("%s: handle %s has no method %q", span, ht.Name, method)
