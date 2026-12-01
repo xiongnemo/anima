@@ -3947,12 +3947,30 @@ static AnimaVal fs_err(const char *op, const char *path, int e) {
     return r;
 }
 
+#ifdef _WIN32
+static wchar_t *an_utf8_to_wide(const char *s) {
+    if (!s) return NULL;
+    int need = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    if (need <= 0) return NULL;
+    wchar_t *w = (wchar_t *)an_bytes((size_t)need * sizeof(wchar_t));
+    if (!w) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, need) <= 0) return NULL;
+    return w;
+}
+#endif
+
 // "w" creates or empties the file and may read what it wrote; anything
 // else opens it to read.
 static AnimaVal fs_open(const char *path, const char *mode) {
 #ifdef _WIN32
-    int fd = (mode && strchr(mode, 'w')) ? _open(path, _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE)
-                                         : _open(path, _O_RDONLY | _O_BINARY);
+    wchar_t *wpath = an_utf8_to_wide(path);
+    int fd = -1;
+    if (wpath) {
+        fd = (mode && strchr(mode, 'w')) ? _wopen(wpath, _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE)
+                                         : _wopen(wpath, _O_RDONLY | _O_BINARY);
+    } else {
+        errno = EINVAL;
+    }
 #else
     int fd = (mode && strchr(mode, 'w')) ? open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
                                          : open(path, O_RDONLY | O_CLOEXEC);
@@ -4003,7 +4021,10 @@ static bool fs_write_all(int fd, const char *text, size_t len) {
 
 static AnimaVal fs_read_text(const char *path) {
 #ifdef _WIN32
-    int fd = _open(path, _O_RDONLY | _O_BINARY);
+    wchar_t *wpath = an_utf8_to_wide(path);
+    int fd = -1;
+    if (wpath) fd = _wopen(wpath, _O_RDONLY | _O_BINARY);
+    else errno = EINVAL;
 #else
     int fd = open(path, O_RDONLY | O_CLOEXEC);
 #endif
@@ -4047,6 +4068,7 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
     else buf_putn(&t, path, (size_t)(slash - path));
 #ifdef _WIN32
     int fd = -1;
+    wchar_t *wt = NULL;
     char suffix[64];
     for (int attempt = 0; attempt < 64; attempt++) {
         unsigned int rnd = 0;
@@ -4055,8 +4077,10 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
         AnimaBuf cand = {0};
         buf_put(&cand, t.p);
         buf_put(&cand, suffix);
-        fd = _open(cand.p, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-        if (fd >= 0) { free(t.p); t = cand; break; }
+        wchar_t *wcand = an_utf8_to_wide(cand.p);
+        if (!wcand) { free(cand.p); errno = EINVAL; break; }
+        fd = _wopen(wcand, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd >= 0) { free(t.p); t = cand; wt = wcand; break; }
         free(cand.p);
         if (errno != EEXIST) break;
     }
@@ -4064,9 +4088,10 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
     size_t len = strlen(text);
     bool ok = fs_write_all(fd, text, len);
     if (_close(fd) != 0) ok = false;
-    if (!ok) { _unlink(t.p); free(t.p); return v_err("write failed"); }
-    if (!MoveFileExA(t.p, path, MOVEFILE_REPLACE_EXISTING)) {
-        _unlink(t.p);
+    if (!ok) { _wunlink(wt); free(t.p); return v_err("write failed"); }
+    wchar_t *wpath = an_utf8_to_wide(path);
+    if (!wpath || !MoveFileExW(wt, wpath, MOVEFILE_REPLACE_EXISTING)) {
+        _wunlink(wt);
         AnimaBuf m = {0};
         buf_put(&m, "rename "); buf_put(&m, t.p); buf_put(&m, " "); buf_put(&m, path); buf_put(&m, ": access denied");
         AnimaVal r = v_err(m.p);
