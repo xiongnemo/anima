@@ -177,6 +177,7 @@ def parse_dimacs(text: str) -> Result[CNF, str]:
     nc_res = read_signed_int(bv, i, n)?
     if nc_res.val < 0 or nc_res.val > 512 or nc_res.next_i > n:
         return Err("num_clauses out of range [0..512]")
+    declared_clauses: int[0..512] = nc_res.val
     i = nc_res.next_i
 
     starts: list[int] = []
@@ -224,6 +225,8 @@ def parse_dimacs(text: str) -> Result[CNF, str]:
 
     if cur_len > 0:
         return Err("unterminated clause missing trailing 0")
+    if num_clauses != declared_clauses:
+        return Err("clause count does not match DIMACS header")
     return Ok(CNF(num_vars=num_vars, num_clauses=num_clauses, starts=starts, lens=lens, pool=pool, has_empty=has_empty))
 
 # Independently checks that EVERY original clause is satisfied by `vars`.
