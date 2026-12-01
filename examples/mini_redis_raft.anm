@@ -823,28 +823,54 @@ def handle_aer(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: Raft
     nn0 = rs.n0
     nn1 = rs.n1
     nn2 = rs.n2
+    next_for_peer: NextIdx = 1
     if msg.success:
         if msg.from_id == 0:
             if msg.match_index > nm0:
                 nm0 = msg.match_index
-            nn0 = nm0 + 1
+            nn0 = msg.match_index + 1
+            next_for_peer = nn0
         elif msg.from_id == 1:
             if msg.match_index > nm1:
                 nm1 = msg.match_index
-            nn1 = nm1 + 1
+            nn1 = msg.match_index + 1
+            next_for_peer = nn1
         else:
             if msg.match_index > nm2:
                 nm2 = msg.match_index
-            nn2 = nm2 + 1
+            nn2 = msg.match_index + 1
+            next_for_peer = nn2
         new_ci = quorum_commit_index(rs.log, rs.term, rs.commit_index, nm0, nm1, nm2)
+        if next_for_peer <= len(rs.log):
+            _ = send_ae_to_peer(udp, cfg, msg.from_id, rs.term, new_ci, rs.log, next_for_peer)
         return rs with {m0: nm0, m1: nm1, m2: nm2, n0: nn0, n1: nn1, n2: nn2, commit_index: new_ci}
-    if msg.from_id == 0 and nn0 > 1:
-        nn0 -= 1
-    elif msg.from_id == 1 and nn1 > 1:
-        nn1 -= 1
-    elif msg.from_id == 2 and nn2 > 1:
-        nn2 -= 1
-    return rs with {n0: nn0, n1: nn1, n2: nn2}
+    hint_next: NextIdx = msg.match_index + 1
+    if msg.from_id == 0:
+        if msg.match_index < nm0:
+            nm0 = msg.match_index
+        if hint_next < nn0:
+            nn0 = hint_next
+        elif nn0 > 1:
+            nn0 -= 1
+        next_for_peer = nn0
+    elif msg.from_id == 1:
+        if msg.match_index < nm1:
+            nm1 = msg.match_index
+        if hint_next < nn1:
+            nn1 = hint_next
+        elif nn1 > 1:
+            nn1 -= 1
+        next_for_peer = nn1
+    else:
+        if msg.match_index < nm2:
+            nm2 = msg.match_index
+        if hint_next < nn2:
+            nn2 = hint_next
+        elif nn2 > 1:
+            nn2 -= 1
+        next_for_peer = nn2
+    _ = send_ae_to_peer(udp, cfg, msg.from_id, rs.term, rs.commit_index, rs.log, next_for_peer)
+    return rs with {m0: nm0, m1: nm1, m2: nm2, n0: nn0, n1: nn1, n2: nn2}
 
 def handle_write_cmd(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg, host: str, port: ValidPort) -> RaftState:
     verr = validate_write_cmd(msg.op, msg.args)

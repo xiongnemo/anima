@@ -3409,20 +3409,27 @@ func TestE2EMiniRedisRaftCluster(t *testing.T) {
 		}
 		survivor := 3 - lead1 - lead2
 
-		// 5. Commit new writes on the new leader and verify replication to survivor
+		// 5. Commit >16 new writes on the new leader so restarting node needs multi-batch catch-up
 		if r, err := respCall(tp[lead2], "SET", "after", "yes"); err != nil || r != "+OK\r\n" {
 			t.Fatalf("%s post-failover SET got (%q, %v)", backend, r, err)
+		}
+		for i := 0; i < 20; i++ {
+			if r, err := respCall(tp[lead2], "SET", fmt.Sprintf("b%d", i), fmt.Sprintf("v%d", i)); err != nil || r != "+OK\r\n" {
+				t.Fatalf("%s post-failover batch SET %d got (%q, %v)", backend, i, r, err)
+			}
 		}
 		if r, err := respCall(tp[lead2], "INCR", "c"); err != nil || r != ":3\r\n" {
 			t.Fatalf("%s post-failover INCR got (%q, %v)", backend, r, err)
 		}
 		waitGet(survivor, "after", "$3\r\nyes\r\n")
+		waitGet(survivor, "b19", "$3\r\nv19\r\n")
 		waitGet(survivor, "c", "$1\r\n3\r\n")
 
-		// 6. Restart killed node with fresh empty state and verify full log catch-up
+		// 6. Restart killed node with fresh empty state and verify multi-batch full log catch-up
 		startNode(lead1)
 		waitGet(lead1, "k1", "$2\r\nv1\r\n")
 		waitGet(lead1, "after", "$3\r\nyes\r\n")
+		waitGet(lead1, "b19", "$3\r\nv19\r\n")
 		waitGet(lead1, "c", "$1\r\n3\r\n")
 	}
 
