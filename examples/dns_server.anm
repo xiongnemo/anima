@@ -124,6 +124,7 @@ entity RR:
 
 entity Zone:
     apex: str
+    soa_rdata: bytes.ByteView
     a_records: map[str, bytes.ByteView]
     aaaa_records: map[str, bytes.ByteView]
     cname_records: map[str, str]
@@ -292,6 +293,9 @@ def ipv4_bytes(a: U8, b: U8, c: U8, d: U8) -> bytes.ByteView:
 def ipv6_bytes(w0: U16, w1: U16, w2: U16, w3: U16, w4: U16, w5: U16, w6: U16, w7: U16) -> bytes.ByteView:
     return bytes.u16_be(w0).concat(bytes.u16_be(w1)).concat(bytes.u16_be(w2)).concat(bytes.u16_be(w3)).concat(bytes.u16_be(w4)).concat(bytes.u16_be(w5)).concat(bytes.u16_be(w6)).concat(bytes.u16_be(w7))
 
+def encode_soa_rdata(mname: str, rname: str, serial: U32, refresh: U32, retry: U32, expire: U32, minimum: U32) -> bytes.ByteView:
+    return encode_dns_name(mname).concat(encode_dns_name(rname)).concat(bytes.u32_be(serial)).concat(bytes.u32_be(refresh)).concat(bytes.u32_be(retry)).concat(bytes.u32_be(expire)).concat(bytes.u32_be(minimum))
+
 def build_default_zone() -> Zone:
     a_map: map[str, bytes.ByteView] = {}
     a_map["example.anima"] = ipv4_bytes(93, 184, 216, 34)
@@ -316,8 +320,11 @@ def build_default_zone() -> Zone:
     known["db.example.anima"] = True
     known["www.example.anima"] = True
 
+    soa_rd = encode_soa_rdata("ns1.example.anima", "hostmaster.example.anima", 2026120101, 3600, 600, 86400, 300)
+
     return Zone(
         apex="example.anima",
+        soa_rdata=soa_rd,
         a_records=a_map,
         aaaa_records=aaaa_map,
         cname_records=cname_map,
@@ -366,6 +373,8 @@ def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
             ans = ans.append(RR(name=target, rtype=2, rclass=1, ttl=300, rdata=encode_dns_name(z.ns_records[target])))
         return ans
 
+    if (qtype == 6 or qtype == 255) and qname == z.apex:
+        ans = ans.append(RR(name=z.apex, rtype=6, rclass=1, ttl=300, rdata=z.soa_rdata))
     if (qtype == 1 or qtype == 255) and qname in z.a_records:
         ans = ans.append(RR(name=qname, rtype=1, rclass=1, ttl=300, rdata=z.a_records[qname]))
     if (qtype == 28 or qtype == 255) and qname in z.aaaa_records:
@@ -403,13 +412,18 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:
     # Queries outside the authoritative zone get non-authoritative REFUSED (AA=0, RCODE=5)
     if not is_in_zone(qr.qname, z.apex):
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 5), 1, 0, 0, 0).concat(q_wire))
+    soa_rr_wire = encode_rr(RR(name=z.apex, rtype=6, rclass=1, ttl=300, rdata=z.soa_rdata))
     if not (qr.qname in z.known_names):
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, True, 3), 1, 0, 0, 0).concat(q_wire))
+        nx = encode_header(hdr.id, make_response_flags(hdr.flags, True, 3), 1, 0, 1, 0).concat(q_wire).concat(soa_rr_wire)
+        return Some(nx)
     ans = lookup_answers(z, qr.qname, qr.qtype)
     n_ans = len(ans)
     if n_ans > 65535:
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, True, 2), 1, 0, 0, 0).concat(q_wire))
     an16: U16 = n_ans
+    if an16 == 0:
+        nodata = encode_header(hdr.id, make_response_flags(hdr.flags, True, 0), 1, 0, 1, 0).concat(q_wire).concat(soa_rr_wire)
+        return Some(nodata)
     body = encode_header(hdr.id, make_response_flags(hdr.flags, True, 0), 1, an16, 0, 0).concat(q_wire)
     for rr in ans:
         body = body.concat(encode_rr(rr))

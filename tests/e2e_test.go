@@ -3620,6 +3620,18 @@ func TestE2EDnsServer(t *testing.T) {
 			t.Fatalf("%s out-of-zone flags=0x%04x, want RCODE=5 (REFUSED) AA=0", backend, of)
 		}
 
+		// SOA query for zone apex must return ANCOUNT=1; in-zone NXDOMAIN/NODATA must include SOA in authority (NSCOUNT=1)
+		soaPkt := append(makeHdr(0x4107, 0x0100, 1), 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 5, 'a', 'n', 'i', 'm', 'a', 0, 0, 6, 0, 1)
+		soaResp, err := rawQuery(port, soaPkt)
+		if err != nil || len(soaResp) < 12 || (binary.BigEndian.Uint16(soaResp[2:4])&0x0F) != 0 || binary.BigEndian.Uint16(soaResp[6:8]) != 1 {
+			t.Fatalf("%s SOA query got (%x, %v), want NOERROR ANCOUNT=1", backend, soaResp, err)
+		}
+		nxPkt := append(makeHdr(0x4108, 0x0100, 1), 4, 'n', 'o', 'p', 'e', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 5, 'a', 'n', 'i', 'm', 'a', 0, 0, 1, 0, 1)
+		nxResp, err := rawQuery(port, nxPkt)
+		if err != nil || len(nxResp) < 12 || (binary.BigEndian.Uint16(nxResp[2:4])&0x0F) != 3 || binary.BigEndian.Uint16(nxResp[8:10]) != 1 {
+			t.Fatalf("%s NXDOMAIN got (%x, %v), want RCODE=3 NSCOUNT=1", backend, nxResp, err)
+		}
+
 		// Server must remain responsive after attack packets
 		if got, err := resolver.LookupHost(ctx, "db.example.anima"); err != nil || len(got) != 1 || got[0] != "198.51.100.10" {
 			t.Fatalf("%s post-attack LookupHost(db.example.anima) = (%v, %v)", backend, got, err)
