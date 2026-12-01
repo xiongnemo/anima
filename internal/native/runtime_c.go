@@ -77,6 +77,10 @@ typedef intptr_t ssize_t;
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/crypto.h>
+#ifdef _WIN32
+#include <wincrypt.h>
+#include <shellapi.h>
+#endif
 // Every value is the collector's (Boehm-Demers-Weiser): what no thread
 // can reach any more is given back, as on the VM. A thread is made with
 // GC_pthread_create / GC_CreateThread (with GC_THREADS), so its stack is
@@ -3386,6 +3390,24 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
             "ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:"
             "ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA");
         SSL_CTX_set_default_verify_paths(ctx);
+#ifdef _WIN32
+        if (!getenv("SSL_CERT_FILE") && !getenv("SSL_CERT_DIR")) {
+            HCERTSTORE hStore = CertOpenSystemStoreA(0, "ROOT");
+            if (hStore) {
+                X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+                PCCERT_CONTEXT pCtx = NULL;
+                while ((pCtx = CertEnumCertificatesInStore(hStore, pCtx)) != NULL) {
+                    const unsigned char *der = pCtx->pbCertEncoded;
+                    X509 *cert = d2i_X509(NULL, &der, (long)pCtx->cbCertEncoded);
+                    if (cert) {
+                        X509_STORE_add_cert(store, cert);
+                        X509_free(cert);
+                    }
+                }
+                CertCloseStore(hStore, 0);
+            }
+        }
+#endif
         SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, tls_refused);
         ssl = SSL_new(ctx);
         unsigned char ip[sizeof(struct in6_addr)];
