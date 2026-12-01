@@ -229,17 +229,27 @@ def lex_string(src: bytes.ByteView, start: Pos, end: Pos, quote: ByteVal, line_n
     requires: start < end
     requires: end <= src.len()
     i = start + 1
+    chunk_start = i
     out = bytes.from_str("")
+    has_out = False
     while i < end:
-        invariant: i >= start + 1 and i <= end
+        invariant: i >= start + 1 and i <= end and chunk_start >= start + 1 and chunk_start <= i
         decreases: end - i
         ch = src.read_u8(i)
         if ch == quote:
-            s = out.to_str()?
-            return Ok(StrScan(val=s, next_i=i + 1))
+            if not has_out:
+                s = src.slice(chunk_start, i).to_str()?
+                return Ok(StrScan(val=s, next_i=i + 1))
+            if i > chunk_start:
+                out = out.concat(src.slice(chunk_start, i))
+            s2 = out.to_str()?
+            return Ok(StrScan(val=s2, next_i=i + 1))
         if ch == 92:
             if i + 1 >= end:
                 return Err(f"{line_no}:{col}: unterminated escape in string")
+            if i > chunk_start:
+                out = out.concat(src.slice(chunk_start, i))
+                has_out = True
             esc = src.read_u8(i + 1)
             if esc == 110:
                 out = out.concat(bytes.u8(10))
@@ -255,9 +265,10 @@ def lex_string(src: bytes.ByteView, start: Pos, end: Pos, quote: ByteVal, line_n
                 out = out.concat(bytes.u8(39))
             else:
                 out = out.concat(bytes.u8(esc))
+            has_out = True
             i = i + 2
+            chunk_start = i
         else:
-            out = out.concat(bytes.u8(ch))
             i = i + 1
     return Err(f"{line_no}:{col}: unterminated string literal")
 
@@ -673,22 +684,33 @@ def escape_token_text(s: str) -> Result[str, str]:
     if n > 10_000_000:
         return Err("token text too long")
     out = bytes.from_str("")
+    has_out = False
+    chunk_start: int[0..10_000_000] = 0
     i: int[0..10_000_000] = 0
     while i < n:
-        invariant: i >= 0 and i <= n
+        invariant: i >= 0 and i <= n and chunk_start >= 0 and chunk_start <= i
         decreases: n - i
         c = bv.read_u8(i)
-        if c == 92:
-            out = out.concat(bytes.from_str("\\\\"))
-        elif c == 10:
-            out = out.concat(bytes.from_str("\\n"))
-        elif c == 13:
-            out = out.concat(bytes.from_str("\\r"))
-        elif c == 9:
-            out = out.concat(bytes.from_str("\\t"))
+        if c == 92 or c == 10 or c == 13 or c == 9:
+            if i > chunk_start:
+                out = out.concat(bv.slice(chunk_start, i))
+            if c == 92:
+                out = out.concat(bytes.from_str("\\\\"))
+            elif c == 10:
+                out = out.concat(bytes.from_str("\\n"))
+            elif c == 13:
+                out = out.concat(bytes.from_str("\\r"))
+            else:
+                out = out.concat(bytes.from_str("\\t"))
+            has_out = True
+            i = i + 1
+            chunk_start = i
         else:
-            out = out.concat(bytes.u8(c))
-        i = i + 1
+            i = i + 1
+    if not has_out:
+        return Ok(s)
+    if n > chunk_start:
+        out = out.concat(bv.slice(chunk_start, n))
     return out.to_str()
 
 def self_test() -> int:
