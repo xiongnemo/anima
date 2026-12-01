@@ -8,8 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -535,6 +535,9 @@ def main() -> int:
 // did not look at what pthread_create said: the future was never done, and
 // awaiting it joined a thread that was not there.
 func TestNativeGetAsyncWithNoThreadToSpare(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses GNU ld --wrap=pthread_create to inject thread creation failure")
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")
 	}))
@@ -677,16 +680,9 @@ def main() -> int:
 			// A child's peak counts what it held before it ran the program
 			// (the test's own pages, when the child is forked with them), so
 			// the peak of a child that runs nothing is taken off.
-			if rss := maxrss(cmd) - maxrss(exec.Command("true")); rss > 64<<10 {
+			if rss, ok := childPeakRSSKB(cmd); ok && rss > 64<<10 {
 				t.Fatalf("the program reached %d MB", rss>>10)
 			}
 		})
 	}
-}
-
-func maxrss(cmd *exec.Cmd) int64 {
-	if cmd.ProcessState == nil {
-		cmd.Run()
-	}
-	return cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
 }
