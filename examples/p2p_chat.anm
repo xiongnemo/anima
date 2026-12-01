@@ -1003,6 +1003,8 @@ def node_actor_loop(
                     txt = req.text
                     if txt == "":
                         req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="empty message"))
+                    elif bytes.from_str(txt).len() > 4096:
+                        req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="message too large"))
                     else:
                         cur_seq = vc_get(st.local_vc, name)
                         if cur_seq >= 9_000_000_000:
@@ -1012,9 +1014,6 @@ def node_actor_loop(
                             new_vc = vc_clone(st.local_vc)
                             new_vc[name] = nxt_seq
                             mid = name + ":" + str(nxt_seq)
-                            msg = ChatMsg(id=mid, sender=name, text=txt, vc=new_vc)
-                            st = causal_receive(st, msg)
-                            ver = bump_ver(ver)
                             pkt = UdpPacket(
                                 kind="chat",
                                 sender=name,
@@ -1025,9 +1024,15 @@ def node_actor_loop(
                                 peers=[],
                                 msgs=[]
                             )
-                            _n = broadcast_udp(udp_out, peers, pkt)
-                            snap = encode_snapshot(name, self_addr, ver, st, peers)
-                            req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
+                            if bytes.from_str(json.encode(pkt)).len() > 60_000:
+                                req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="message too large"))
+                            else:
+                                msg = ChatMsg(id=mid, sender=name, text=txt, vc=new_vc)
+                                st = causal_receive(st, msg)
+                                ver = bump_ver(ver)
+                                _n = broadcast_udp(udp_out, peers, pkt)
+                                snap = encode_snapshot(name, self_addr, ver, st, peers)
+                                req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
                 elif req.kind == "join":
                     target = trim_ascii(req.peer_addr)
                     hp = split_host_port(target)
