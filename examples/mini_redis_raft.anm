@@ -1267,12 +1267,18 @@ def drain_buffer(conn: sock.TcpStream, raft_port: ValidPort, client_token: str, 
             if len(pr.args) == 0:
                 pos = pr.next
             else:
+                op = ascii_upper(pr.args[0])
+                if op == "POST" or op == "HOST:":
+                    _ = conn.send_text(resp_err("cross-protocol request detected"))
+                    return DrainResult(ok=False, rem="", count=done)
                 reply = dispatch_to_raft(raft_port, client_token, pr.args)
                 match conn.send_text(reply):
                     Ok(_) ->
                         pos = pr.next
                         if done < 1_000_000:
                             done += 1
+                        if op == "QUIT":
+                            return DrainResult(ok=False, rem="", count=done)
                     Err(_) ->
                         return DrainResult(ok=False, rem="", count=done)
         elif pr.err == "incomplete":

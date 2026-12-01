@@ -563,10 +563,18 @@ def drain_buffer(conn: sock.TcpStream, store_ch: conc.Channel[Command], bv: byte
         pr = parse_resp_array(bv, pos)
         if pr.ok and pr.next > pos and pr.next <= n:
             if len(pr.args) > 0:
+                op = ascii_upper(pr.args[0])
+                if op == "POST" or op == "HOST:":
+                    out = out + resp_err("cross-protocol request detected")
+                    _ = conn.send_text(out)
+                    return DrainResult(alive=False, handled=handled, pos=pr.next)
                 reply = dispatch(store_ch, pr.args)
                 out = out + reply
                 if handled < 1_000_000:
                     handled += 1
+                if op == "QUIT":
+                    _ = conn.send_text(out)
+                    return DrainResult(alive=False, handled=handled, pos=pr.next)
             pos = pr.next
         else:
             if pr.err == "incomplete":
