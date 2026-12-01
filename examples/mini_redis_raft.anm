@@ -172,6 +172,7 @@ entity ClusterConfig:
     raft_p0: ValidPort
     raft_p1: ValidPort
     raft_p2: ValidPort
+    cluster_token: str
     client_token: str
     stop_token: str
 
@@ -612,8 +613,9 @@ def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:
 
 # --- Single-owner Raft node actor ---
 
-def send_raft_msg(udp: sock.UdpSocket, port: ValidPort, msg: RaftMsg) -> bool:
-    payload = bytes.from_str(json.encode(msg))
+def send_raft_msg(udp: sock.UdpSocket, port: ValidPort, token: str, msg: RaftMsg) -> bool:
+    signed = msg with {token: token}
+    payload = bytes.from_str(json.encode(signed))
     match udp.send_to(payload, "127.0.0.1", port):
         Ok(_) -> return True
         Err(_) -> return False
@@ -636,7 +638,7 @@ def send_ae_to_peer(udp: sock.UdpSocket, cfg: ClusterConfig, peer_id: NodeId, te
         prev_term = log_term_at(log, prev_idx)
     batch = slice_entries(log, ni, 16)
     msg = make_ae(cfg.node_id, term, prev_idx, prev_term, commit_idx, batch)
-    return send_raft_msg(udp, peer_port(cfg, peer_id), msg)
+    return send_raft_msg(udp, peer_port(cfg, peer_id), cfg.cluster_token, msg)
 
 def merge_entries(log: list[LogEntry], prev_idx: LogIdx, entries: list[LogEntry]) -> list[LogEntry]:
     requires: prev_idx <= len(log)
@@ -730,7 +732,7 @@ def handle_rv(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftM
         if is_log_up_to_date(my_idx, my_term, msg.last_log_index, msg.last_log_term):
             grant = True
             cur = cur with {voted_for: msg.from_id, election_deadline: next_deadline()}
-    _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), make_rv_reply(cfg.node_id, cur.term, grant))
+    _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), cfg.cluster_token, make_rv_reply(cfg.node_id, cur.term, grant))
     return cur
 
 def handle_rvr(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg) -> RaftState:
@@ -775,17 +777,17 @@ def handle_ae(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftM
     if msg.term > cur.term:
         cur = step_down(cur, udp, msg.term)
     if msg.term < cur.term:
-        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), make_ae_reply(cfg.node_id, cur.term, False, 0))
+        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), cfg.cluster_token, make_ae_reply(cfg.node_id, cur.term, False, 0))
         return cur
     pend = cur.pending
     if cur.role == 2:
         pend = fail_all_pending(udp, pend, "lost leadership")
     cur = cur with {role: 0, leader_id: msg.from_id, pending: pend, election_deadline: next_deadline()}
     if msg.prev_log_index > len(cur.log):
-        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), make_ae_reply(cfg.node_id, cur.term, False, clamp_log_idx(len(cur.log))))
+        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), cfg.cluster_token, make_ae_reply(cfg.node_id, cur.term, False, clamp_log_idx(len(cur.log))))
         return cur
     if log_term_at(cur.log, msg.prev_log_index) != msg.prev_log_term:
-        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), make_ae_reply(cfg.node_id, cur.term, False, 0))
+        _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), cfg.cluster_token, make_ae_reply(cfg.node_id, cur.term, False, 0))
         return cur
     new_log = merge_entries(cur.log, msg.prev_log_index, msg.entries)
     matched = clamp_log_idx(len(new_log))
@@ -797,7 +799,7 @@ def handle_ae(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftM
     if msg.leader_commit > new_ci:
         new_ci = clamp_log_idx(min(msg.leader_commit, matched))
     cur = cur with {log: new_log, commit_index: new_ci}
-    _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), make_ae_reply(cfg.node_id, cur.term, True, matched))
+    _ = send_raft_msg(udp, peer_port(cfg, msg.from_id), cfg.cluster_token, make_ae_reply(cfg.node_id, cur.term, True, matched))
     return cur
 
 def handle_aer(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg) -> RaftState:
@@ -904,22 +906,23 @@ def tick_timers(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig) -> RaftS
             my_term = log_term_at(cur.log, my_idx)
         rv = make_rv(cfg.node_id, cur.term, my_idx, my_term)
         if cfg.node_id != 0:
-            _ = send_raft_msg(udp, peer_port(cfg, 0), rv)
+            _ = send_raft_msg(udp, peer_port(cfg, 0), cfg.cluster_token, rv)
         if cfg.node_id != 1:
-            _ = send_raft_msg(udp, peer_port(cfg, 1), rv)
+            _ = send_raft_msg(udp, peer_port(cfg, 1), cfg.cluster_token, rv)
         if cfg.node_id != 2:
-            _ = send_raft_msg(udp, peer_port(cfg, 2), rv)
+            _ = send_raft_msg(udp, peer_port(cfg, 2), cfg.cluster_token, rv)
     return cur
 
 def dispatch_raft_msg(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg, host: str, port: int[0..65535]) -> RaftState:
-    if msg.kind == "RV":
-        return handle_rv(rs, udp, cfg, msg)
-    if msg.kind == "RVR":
-        return handle_rvr(rs, udp, cfg, msg)
-    if msg.kind == "AE":
-        return handle_ae(rs, udp, cfg, msg)
-    if msg.kind == "AER":
-        return handle_aer(rs, udp, cfg, msg)
+    if msg.token == cfg.cluster_token:
+        if msg.kind == "RV":
+            return handle_rv(rs, udp, cfg, msg)
+        if msg.kind == "RVR":
+            return handle_rvr(rs, udp, cfg, msg)
+        if msg.kind == "AE":
+            return handle_ae(rs, udp, cfg, msg)
+        if msg.kind == "AER":
+            return handle_aer(rs, udp, cfg, msg)
     if msg.kind == "CMD" and msg.token == cfg.client_token and port > 0:
         if msg.op == "ROLE":
             info = f"{role_name(rs.role)} term={rs.term} leader={rs.leader_id} commit={rs.commit_index} log={len(rs.log)}"
@@ -1230,9 +1233,10 @@ def self_test() -> int:
                                                     st1 = bytes.random(8).to_hex()
                                                     st2 = bytes.random(8).to_hex()
 
-                                                    cfg0 = ClusterConfig(node_id=0, resp_port=tp0, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, client_token=tok0, stop_token=st0)
-                                                    cfg1 = ClusterConfig(node_id=1, resp_port=tp1, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, client_token=tok1, stop_token=st1)
-                                                    cfg2 = ClusterConfig(node_id=2, resp_port=tp2, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, client_token=tok2, stop_token=st2)
+                                                    ctok = bytes.random(16).to_hex()
+                                                    cfg0 = ClusterConfig(node_id=0, resp_port=tp0, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, cluster_token=ctok, client_token=tok0, stop_token=st0)
+                                                    cfg1 = ClusterConfig(node_id=1, resp_port=tp1, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, cluster_token=ctok, client_token=tok1, stop_token=st1)
+                                                    cfg2 = ClusterConfig(node_id=2, resp_port=tp2, raft_p0=rp0, raft_p1=rp1, raft_p2=rp2, cluster_token=ctok, client_token=tok2, stop_token=st2)
 
                                                     sf0 = conc.Mutex[bool](False)
                                                     sf1 = conc.Mutex[bool](False)
@@ -1407,12 +1411,16 @@ def main() -> int:
                             Ok(rp1) ->
                                 match parse_port_arg(args[6]):
                                     Ok(rp2) ->
+                                        ctok = "local-raft-cluster"
+                                        if len(args) >= 8:
+                                            ctok = args[7]
                                         cfg = ClusterConfig(
                                             node_id=nid,
                                             resp_port=tp,
                                             raft_p0=rp0,
                                             raft_p1=rp1,
                                             raft_p2=rp2,
+                                            cluster_token=ctok,
                                             client_token=bytes.random(8).to_hex(),
                                             stop_token=bytes.random(8).to_hex()
                                         )

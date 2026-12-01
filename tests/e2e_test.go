@@ -3365,6 +3365,17 @@ func TestE2EMiniRedisRaftCluster(t *testing.T) {
 			t.Fatalf("%s follower write got (%q, %v), want -ERR not leader", backend, r, err)
 		}
 
+		// 2b. Forged UDP peer message with wrong cluster token must be ignored
+		if uconn, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", rp[lead1])); err == nil {
+			forged := `{"kind":"RV","from_id":0,"term":999999,"last_log_index":999999,"last_log_term":999999,"vote_granted":false,"prev_log_index":0,"prev_log_term":0,"leader_commit":0,"entries":[],"success":false,"match_index":0,"token":"wrong-token","op":"","args":[]}`
+			_, _ = uconn.Write([]byte(forged))
+			_ = uconn.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+		if r, err := respCall(tp[lead1], "ROLE"); err != nil || !strings.HasPrefix(r, "+LEADER ") || strings.Contains(r, "term=999999") {
+			t.Fatalf("%s forged RV disrupted leader: %q (err=%v)", backend, r, err)
+		}
+
 		// 3. Leader commits writes and replicates to both followers
 		for _, tc := range []struct {
 			args []string
