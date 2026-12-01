@@ -1358,6 +1358,15 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 				if iv, ok := env.listElems[from]; ok {
 					env.listElems[name] = iv
 				}
+			} else if c, ok := rhs.(*ast.CallExpr); ok {
+				if fe, ok := c.Callee.(*ast.FieldExpr); ok && fe.Field == "keys" {
+					if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
+						if from, ok := mutArgPath(fe.Object); ok {
+							env.listLens[name] = env.lenOf(from)
+							env.mapLens[from] = true
+						}
+					}
+				}
 			}
 		case sema.StrType:
 			if lt, ok := v.lenOfValue(rhs, env); ok {
@@ -1712,6 +1721,13 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 				}
 			}
 		}()
+		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" && len(e.Args) == 1 {
+			if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
+				env.forgetMapKeys(fe.Object)
+				v.keyDeleted(fe.Object, e.Args[0].Value, env)
+				modelled = true
+			}
+		}
 		// An entity handed to a function of the program, or put into a new
 		// entity or variant value, satisfies its invariants.
 		if id, ok := e.Callee.(*ast.Ident); ok && (v.info.Funcs[id.Name] != nil || v.info.Entities[id.Name] != nil || v.isVariantConstructor(e)) {
@@ -1996,7 +2012,10 @@ func (v *verifier) checkArith(expr ast.Expr, env *symEnv, scope string) {
 				types = append(types, p.Type)
 			}
 		}
-		v.checkLambdaArith(e, types, v.lambdaEnv(e, types, env), scope)
+		bodyEnv := v.lambdaEnv(e, types, env)
+		// A closure may run later, after a captured map has lost keys.
+		bodyEnv.forgetMapKeys(nil)
+		v.checkLambdaArith(e, types, bodyEnv, scope)
 	case *ast.PipeExpr:
 		v.checkArith(e.Left, env, scope)
 		v.checkPipeStepArith(e, env, scope)

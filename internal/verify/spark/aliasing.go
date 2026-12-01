@@ -338,6 +338,9 @@ func (v *verifier) checkReadonlyWrites(params []sema.FuncParamInfo, body any, sc
 				reject(a.Value, true, e.GetSpan())
 			}
 		}
+		if target := v.mutatedTarget(e); target != nil {
+			reject(target, false, e.GetSpan())
+		}
 		return true
 	})
 }
@@ -429,9 +432,49 @@ func (e *symEnv) forgetMapLens(written ast.Expr) {
 	}
 }
 
-// forgetInsertedMapLens applies forgetMapLens for every insertion the code
-// under node can make: an element assignment on something that is not a
-// list, or a mut argument.
+// mutatedTarget returns the receiver of an in-place mutating method call
+// (such as m.delete(k) on a map), or nil for any other expression.
+func (v *verifier) mutatedTarget(e ast.Expr) ast.Expr {
+	c, ok := e.(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	fe, ok := c.Callee.(*ast.FieldExpr)
+	if !ok {
+		return nil
+	}
+	if fe.Field == "delete" {
+		if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
+			return fe.Object
+		}
+	}
+	return nil
+}
+
+// forgetMapKeys is called when a key may have been removed from the map that
+// written evaluates to, or from one it holds. Unlike forgetMapLens, keys that
+// were known to be in the map are no longer assumed to stay in it.
+func (e *symEnv) forgetMapKeys(written ast.Expr) {
+	root := mutRoot(written)
+	for _, k := range sortedKeys(e.mapLens) {
+		if root != nil && !e.shared[root.Name] && k != root.Name && !strings.HasPrefix(k, root.Name+".") {
+			continue
+		}
+		e.listLens[k] = e.freshLen(k)
+	}
+	for _, k := range sortedKeys(e.boolTerms) {
+		if !strings.Contains(k, inMark) {
+			continue
+		}
+		if root != nil && !e.shared[root.Name] && !strings.HasPrefix(k, root.Name+".") {
+			continue
+		}
+		e.boolTerms[k] = smt.BoolVar{Name: e.freshVar("in")}
+	}
+}
+
+// forgetInsertedMapLens applies forgetMapLens for every insertion and
+// forgetMapKeys for every deletion or mut call the code under node can make.
 func (v *verifier) forgetInsertedMapLens(node any, env *symEnv) {
 	visitNodes(reflect.ValueOf(node), func(n any) {
 		switch x := n.(type) {
@@ -449,8 +492,11 @@ func (v *verifier) forgetInsertedMapLens(node any, env *symEnv) {
 		args, _ := callArgs(e)
 		for _, a := range args {
 			if a.Mut {
-				env.forgetMapLens(a.Value)
+				env.forgetMapKeys(a.Value)
 			}
+		}
+		if target := v.mutatedTarget(e); target != nil {
+			env.forgetMapKeys(target)
 		}
 		return true
 	})

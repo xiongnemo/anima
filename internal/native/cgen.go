@@ -1688,6 +1688,10 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 	switch method {
 	case "len":
 		return fmt.Sprintf("v_int(anima_len(%s))", recv)
+	case "delete":
+		return fmt.Sprintf("v_map_delete(%s, %s)", recv, args[0])
+	case "keys":
+		return fmt.Sprintf("v_map_keys(%s)", recv)
 	case "port":
 		return fmt.Sprintf("hdl_sock_port(%s)", recv)
 	case "accept":

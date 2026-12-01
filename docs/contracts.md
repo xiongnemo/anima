@@ -155,7 +155,7 @@ A map is keyed: a write `m[k] = v` makes the key, and a read `m[k]` of a key tha
 
 The kernel follows a key that is a literal, an integer or a string variable, in a map that a variable or a field of one holds. Anything else is given a name first (`k = f"user:{id}"`, then `if k in m: m[k]`).
 
-A map only gains keys, so what was found stays found. `requires: k in m` is proved at a call from what the caller knows of the map it passes.
+A map keeps its known keys when another key is inserted (`m[k] = v`), and forgets them when `m.delete(k)` or a `mut` call may have removed one (on `m` or an alias of it). `m.delete(k)` marks `k` absent; a closure does not assume keys of a captured map stay present. `requires: k in m` is proved at a call from what the caller knows of the map it passes. `m.keys()` on a `map[str, V]` returns a sorted `list[str]` of the same length as `m`.
 
 ## Pipelines
 

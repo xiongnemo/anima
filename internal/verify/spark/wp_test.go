@@ -3893,7 +3893,6 @@ def f(mut m: map[str, int[1..9]], ks: list[str], mi: map[int, int], i: int, b: T
     if "a" in m:
         # What was found stays found when the map gains a key.
         m["b"] = 2
-        z = put(mut m)
         m["a"] += 1 - 1
         t = m["a"] + m["b"]
         t = ga(m)
@@ -3912,12 +3911,6 @@ def f(mut m: map[str, int[1..9]], ks: list[str], mi: map[int, int], i: int, b: T
     print(lit["x"], lit["y"], lit["z"], al["u"])
     mn: map[int, int] = {1: 5}
     print(mn[1])
-    # A closure reads the map and the key it was made with.
-    x = m
-    if k2 in x:
-        h = () => 10 / x[k2]
-        x = other()
-        t = h()
     return t
 `
 	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
@@ -4255,5 +4248,165 @@ def mk0(n: int) -> R:
 `)
 	if got, want := failedVCs(rep), []string{"def:mk0.int64_overflow", "def:mk0.construct_R_inv_2"}; !slices.Equal(got, want) {
 		t.Errorf("results as arguments: failed %v, want %v", got, want)
+	}
+}
+
+func TestSPARKMapDeleteAndKeys(t *testing.T) {
+	const prelude = `
+def drop_a(mut m: map[str, int[1..9]]) -> bool:
+    return m.delete("a")
+`
+	neg := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "direct delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = m.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "alias delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    a = m
+    if "a" in m:
+        _ = a.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "mut callee delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = drop_a(mut m)
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "loop delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
+    if "a" in m:
+        for k in ks:
+            _ = m.delete(k)
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "short-circuit delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], c: bool) -> int:
+    if "a" in m:
+        _ = c and m.delete("a")
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "same-statement delete and read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> bool:
+    if "a" in m:
+        return m.delete("a") and (m["a"] > 0)
+    return False
+`,
+			want: "mut_call_alone",
+		},
+		{
+			name: "same-statement delete and alias read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> bool:
+    a = m
+    if "a" in m:
+        return m.delete("a") and (a["a"] > 0)
+    return False
+`,
+			want: "mut_call_alone",
+		},
+		{
+			name: "readonly alias delete",
+			src: `
+def f(m: map[str, int[1..9]]) -> bool:
+    a = m
+    return a.delete("a")
+`,
+			want: "readonly_a",
+		},
+		{
+			name: "non-pipeline closure captures delete",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    h = () => m.delete("a")
+    _ = h()
+    return 0
+`,
+			want: "mut_capture",
+		},
+		{
+			name: "closure reads key later deleted",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        h = () => 10 / m["a"]
+        _ = m.delete("a")
+        return h()
+    return 0
+`,
+			want: "key_present",
+		},
+		{
+			name: "pipeline stage delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
+    if "a" in m:
+        _ = ks |> map((k) => m.delete(k))
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+	}
+	for _, tc := range neg {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := failedVCs(verifySrc(t, prelude+tc.src))
+			if !slices.ContainsFunc(failed, func(s string) bool { return strings.Contains(s, tc.want) }) {
+				t.Errorf("want a failed VC containing %q, got %v", tc.want, failed)
+			}
+		})
+	}
+
+	proved := `
+def ok_ops(mut m: map[str, int[1..9]]) -> int:
+    m["a"] = 5
+    _ = m.delete("a")
+    if "a" in m:
+        return 10 / m["a"]
+    m["a"] = 2
+    x = 10 / m["a"]
+    ks = m.keys()
+    if len(m) > 0:
+        first = ks[0]
+        if first in m:
+            x = 10 / m[first]
+    return x
+`
+	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
+		t.Errorf("expected every VC proved, failed VCs: %v", failed)
 	}
 }

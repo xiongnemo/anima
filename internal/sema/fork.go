@@ -96,6 +96,10 @@ func (b *branchVars) visit(n reflect.Value) {
 				b.writeInPlace(x.Object, x.Span)
 			case *ast.IndexAssignStmt:
 				b.writeInPlace(x.List, x.Span)
+			case *ast.CallExpr:
+				if fe, ok := x.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" {
+					b.writeInPlace(fe.Object, x.Span)
+				}
 			case *ast.ForStmt:
 				b.write(x.Var)
 			case *ast.VarPat:

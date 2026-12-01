@@ -1528,3 +1528,73 @@ entity O:
 		}
 	}
 }
+
+func TestSemaMapDeleteAndKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "delete wrong arity",
+			src:  "def main() -> int:\n    m: map[str, int] = {}\n    _ = m.delete()\n    return 0\n",
+			want: "map.delete expects 1 argument",
+		},
+		{
+			name: "delete wrong key type",
+			src:  "def main() -> int:\n    m: map[str, int] = {}\n    _ = m.delete(1)\n    return 0\n",
+			want: "map key expects str, got int",
+		},
+		{
+			name: "delete on readonly param",
+			src:  "def f(m: map[str, int]) -> bool:\n    return m.delete(\"a\")\ndef main() -> int:\n    return 0\n",
+			want: "cannot mutate read-only parameter",
+		},
+		{
+			name: "delete uncalled",
+			src:  "def main() -> int:\n    m: map[str, int] = {}\n    x = m.delete\n    return 0\n",
+			want: "delete() of a map is not a value",
+		},
+		{
+			name: "keys uncalled",
+			src:  "def main() -> int:\n    m: map[str, int] = {}\n    x = m.keys\n    return 0\n",
+			want: "keys() of a map is not a value",
+		},
+		{
+			name: "keys wrong arity",
+			src:  "def main() -> int:\n    m: map[str, int] = {}\n    _ = m.keys(1)\n    return 0\n",
+			want: "map.keys expects 0 arguments",
+		},
+		{
+			name: "keys on int map",
+			src:  "def main() -> int:\n    m: map[int, int] = {1: 2}\n    _ = m.keys()\n    return 0\n",
+			want: "keys() is only supported on map[str, V]",
+		},
+		{
+			name: "delete inside fork branch",
+			src: `workflow W():
+    start -> f
+    fork f:
+        branch a:
+            m: map[str, int] = {"a": 1}
+            _ = m.delete("a")
+    join j -> done
+def main() -> int:
+    run_workflow W()
+    return 0
+`,
+			want: "writes m in place",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog, err := parser.Parse("t.anm", tc.src)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			if _, err = Check(prog); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

@@ -3019,3 +3019,32 @@ def main() -> int:
 True 0 0
 `)
 }
+
+func TestE2EMapDeleteAndKeysParity(t *testing.T) {
+	runOnBothBackends(t, "map_delete_keys", `
+def main() -> int:
+    m: map[str, int] = {}
+    d0 = m.delete("a")
+    print(m.keys(), d0, len(m))
+    m["c"] = 3
+    m["a"] = 1
+    m["b"] = 2
+    snap = m.keys()
+    print(snap, len(m))
+    r1 = m.delete("b")
+    r2 = m.delete("b")
+    print(r1, r2, "b" in m, m.keys(), snap, len(m))
+    m["b"] = 20
+    print(m.keys(), m["b"])
+    mi: map[int, int] = {10: 100, 20: 200}
+    di1 = mi.delete(10)
+    di2 = mi.delete(99)
+    print(di1, di2, 10 in mi, 20 in mi, len(mi))
+    return 0
+`, `[] False 0
+[a, b, c] 3
+True False False [a, c] [a, b, c] 2
+[a, b, c] 20
+True False False True 1
+`)
+}
