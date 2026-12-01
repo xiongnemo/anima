@@ -4068,6 +4068,7 @@ func TestE2ETcpStreamBytesDualBackendParity(t *testing.T) {
 	prog := `import std.bytes as bytes
 import std.concurrent as conc
 import std.socket as sock
+import std.time as time
 
 def echo_one(own ln: sock.TcpListener) -> int:
     match ln.accept(timeout_ms=2000):
@@ -4075,7 +4076,7 @@ def echo_one(own ln: sock.TcpListener) -> int:
             match c.recv_bytes(4096, timeout_ms=2000):
                 Ok(bv) ->
                     _ = c.send_bytes(bv)
-                    match c.recv_bytes(16, timeout_ms=50):
+                    match c.recv_bytes(16, timeout_ms=200):
                         Ok(_) -> print("unexpected")
                         Err(_) -> print("server_timeout_ok")
                 Err(e) -> print(f"recv_err:{e}")
@@ -4095,7 +4096,8 @@ def main() -> int:
                     payload = bytes.u8(0).concat(bytes.u8(129)).concat(bytes.u8(0)).concat(bytes.u8(255)).concat(bytes.from_str("ws"))
                     match c.send_bytes(payload):
                         Ok(n) ->
-                            match c.recv_bytes(64, timeout_ms=2000):
+                            time.sleep_ms(30)
+                            match c.recv_bytes(1048576, timeout_ms=1):
                                 Ok(got) ->
                                     print(f"sent={n} match={got == payload} hex={got.to_hex()}")
                                 Err(e) -> print(f"client_recv_err:{e}")

@@ -2609,10 +2609,9 @@ static AnimaVal hdl_stream_recv_bytes(AnimaVal hv, int64_t max_b, int64_t timeou
     if (max_b < 1) max_b = 1;
     if (max_b > SOCK_MAX_RECV_TEXT) max_b = SOCK_MAX_RECV_TEXT;
     if (timeout_ms < 1) timeout_ms = 1;
-    int64_t deadline = mono_ms() + timeout_ms;
     uint8_t *buf = an_bytes((size_t)max_b);
+    int64_t deadline = mono_ms() + timeout_ms;
     for (;;) {
-        if (mono_ms() >= deadline) { free(buf); return sock_err("read", h->where, NULL, 0); }
         ssize_t n = recv(h->fd, buf, (size_t)max_b, 0);
         if (n > 0) {
             AnimaVal r = v_ok(bytes_view(buf, (size_t)n));
