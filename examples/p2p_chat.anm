@@ -740,6 +740,7 @@ def ui_html(node_name: str, p2p_addr: str) -> str:
     h = h + "ws.onopen=()=>document.getElementById('st').textContent='connected';"
     h = h + "ws.onclose=()=>document.getElementById('st').textContent='disconnected';"
     h = h + "ws.onmessage=(e)=>{const d=JSON.parse(e.data);"
+    h = h + "if(d.error){document.getElementById('st').textContent='error: '+d.error;return;}"
     h = h + "document.getElementById('peers').textContent=(d.peers||[]).map(p=>p.name+'('+p.addr+')').join(', ')||'none';"
     h = h + "document.getElementById('vc').textContent=JSON.stringify(d.vc||{});"
     h = h + "const f=document.getElementById('feed');f.innerHTML='';"
@@ -748,7 +749,7 @@ def ui_html(node_name: str, p2p_addr: str) -> str:
     h = h + "const t=document.createElement('span');t.textContent=m.text;"
     h = h + "const v=document.createElement('span');v.className='vc';v.textContent=JSON.stringify(m.vc);"
     h = h + "div.appendChild(s);div.appendChild(t);div.appendChild(v);f.appendChild(div);});f.scrollTop=f.scrollHeight;};"
-    h = h + "function sendMsg(){const el=document.getElementById('msg');if(!el.value)return;ws.send(JSON.stringify({type:'send',text:el.value}));el.value='';}"
+    h = h + "function sendMsg(){const el=document.getElementById('msg');if(!el.value)return;if(new TextEncoder().encode(el.value).length>4096){document.getElementById('st').textContent='error: message too large (max 4096 bytes)';return;}ws.send(JSON.stringify({type:'send',text:el.value}));el.value='';}"
     h = h + "function joinPeer(){const el=document.getElementById('peer');if(!el.value)return;ws.send(JSON.stringify({type:'join',peer:el.value}));el.value='';}"
     h = h + "document.getElementById('msg').addEventListener('keydown',e=>{if(e.key==='Enter')sendMsg();});</script></body></html>"
     return h
@@ -1305,16 +1306,24 @@ def handle_ws_session(conn: sock.TcpStream, req_ch: conc.Channel[NodeReq], stop_
                                     Ok(wm) ->
                                         if wm.type == "send":
                                             match wm.text:
-                                                Some(t) -> _rep = ask_node(req_ch, "send", t, "", 0)
+                                                Some(t) ->
+                                                    rep = ask_node(req_ch, "send", t, "", 0)
+                                                    if not rep.ok:
+                                                        _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
                                                 None -> _ = 0
                                         elif wm.type == "join":
                                             match wm.peer:
-                                                Some(p) -> _rep = ask_node(req_ch, "join", "", p, 0)
+                                                Some(p) ->
+                                                    rep = ask_node(req_ch, "join", "", p, 0)
+                                                    if not rep.ok:
+                                                        _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
                                                 None -> _ = 0
                                     Err(_) ->
                                         # Treat non-JSON text frame as direct chat message
                                         if trim_ascii(fr.payload) != "":
-                                            _rep = ask_node(req_ch, "send", fr.payload, "", 0)
+                                            rep = ask_node(req_ch, "send", fr.payload, "", 0)
+                                            if not rep.ok:
+                                                _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
                     if consumed > 0 and consumed <= blen:
                         buf = buf.slice(consumed, blen)
             Err(e) ->
