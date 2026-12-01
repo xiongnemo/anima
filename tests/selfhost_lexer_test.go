@@ -133,7 +133,33 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 		reportFirstDiff(t, "all 13 files (VM vs Go)", want, gotVM)
 	}
 
-	// 5. Malformed-input differential parity: both Go lexer and self-hosted lexer must reject.
+	// 5. Octal / leading-zero literal parity (Go strconv.ParseInt(..., 0, 64) semantics).
+	octalPath := filepath.Join(tmp, "octal.anm")
+	octalSrc := "a = 010\nb = 0_77\nc = 0\n"
+	if err := os.WriteFile(octalPath, []byte(octalSrc), 0o644); err != nil {
+		t.Fatalf("write octal.anm: %v", err)
+	}
+	goOctToks, err := lexer.Lex(octalPath, octalSrc)
+	if err != nil {
+		t.Fatalf("Go lexer failed on octal.anm: %v", err)
+	}
+	wantOct := formatGoTokens(goOctToks)
+	natOct, err := exec.Command(nativeBin, "lex", octalPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Native selfhost lexer failed on octal.anm: %v\n%s", err, string(natOct))
+	}
+	if strings.ReplaceAll(string(natOct), "\r\n", "\n") != wantOct {
+		reportFirstDiff(t, "octal.anm (Native vs Go)", wantOct, strings.ReplaceAll(string(natOct), "\r\n", "\n"))
+	}
+	vmOct, err := exec.Command(animaBin, "run", lexerSrc, "--", "lex", octalPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("VM selfhost lexer failed on octal.anm: %v\n%s", err, string(vmOct))
+	}
+	if strings.ReplaceAll(string(vmOct), "\r\n", "\n") != wantOct {
+		reportFirstDiff(t, "octal.anm (VM vs Go)", wantOct, strings.ReplaceAll(string(vmOct), "\r\n", "\n"))
+	}
+
+	// 6. Malformed-input differential parity: both Go lexer and self-hosted lexer must reject.
 	badInputs := []struct {
 		name string
 		src  string
@@ -144,6 +170,7 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 		{"unterminated_escape", "s = \"hello\\"},
 		{"invalid_hex_literal", "x = 0x\n"},
 		{"invalid_bin_literal", "x = 0b\n"},
+		{"invalid_octal_literal", "x = 08\n"},
 		{"int64_overflow", "x = 9223372036854775808\n"},
 		{"inconsistent_dedent", "def f():\n    x = 1\n  y = 2\n"},
 		{"unexpected_char", "x = @\n"},

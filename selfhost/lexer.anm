@@ -344,6 +344,9 @@ def parse_int_literal(src: bytes.ByteView, lo: Pos, hi: Pos, line_no: LineNo, co
         elif second == 98 or second == 66:
             base = 2
             i = lo + 2
+        else:
+            base = 8
+            i = lo + 1
     if i >= hi:
         return Err(f"{line_no}:{col}: invalid integer literal")
     acc: int[0..9_223_372_036_854_775_807] = 0
@@ -362,6 +365,15 @@ def parse_int_literal(src: bytes.ByteView, lo: Pos, hi: Pos, line_no: LineNo, co
                 if acc > 576_460_752_303_423_487 or (acc == 576_460_752_303_423_487 and d > 7):
                     return Err(f"{line_no}:{col}: integer literal overflows int64")
                 acc = acc * 16 + d
+            elif base == 8:
+                if c < 48 or c > 55:
+                    return Err(f"{line_no}:{col}: invalid octal digit")
+                d = hex_val(c)
+                if d >= 8:
+                    return Err(f"{line_no}:{col}: invalid octal digit")
+                if acc > 1_152_921_504_606_846_975 or (acc == 1_152_921_504_606_846_975 and d > 7):
+                    return Err(f"{line_no}:{col}: integer literal overflows int64")
+                acc = acc * 8 + d
             elif base == 2:
                 if not is_bin_digit(c):
                     return Err(f"{line_no}:{col}: invalid binary digit")
