@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -33,8 +34,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 8 {
-		t.Fatalf("expected 8 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 9 {
+		t.Fatalf("expected 9 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -3227,5 +3228,233 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 	t.Run("native", func(t *testing.T) {
 		p := pickPort()
 		runAgainst(t, "native", exec.Command(nativeBin, "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
+}
+
+func TestE2EMiniRedisRaftCluster(t *testing.T) {
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+	nativeBin := filepath.Join(tmp, "mini_redis_raft_native")
+	if out, err := exec.Command(animaBin, "build", "-o", nativeBin, "../examples/mini_redis_raft.anm").CombinedOutput(); err != nil {
+		t.Fatalf("native build failed: %v\n%s", err, string(out))
+	}
+
+	pickTCPPort := func() int {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("pick tcp port: %v", err)
+		}
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return p
+	}
+	pickUDPPort := func() int {
+		t.Helper()
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("pick udp port: %v", err)
+		}
+		p := pc.LocalAddr().(*net.UDPAddr).Port
+		_ = pc.Close()
+		return p
+	}
+
+	respEncode := func(args ...string) string {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "*%d\r\n", len(args))
+		for _, a := range args {
+			fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(a), a)
+		}
+		return sb.String()
+	}
+
+	respCall := func(port int, args ...string) (string, error) {
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 300*time.Millisecond)
+		if err != nil {
+			return "", err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, err := conn.Write([]byte(respEncode(args...))); err != nil {
+			return "", err
+		}
+		buf := make([]byte, 4096)
+		n, err := conn.Read(buf)
+		if err != nil {
+			return "", err
+		}
+		return string(buf[:n]), nil
+	}
+
+	runCluster := func(t *testing.T, backend string, makeCmd func(id, tp, rp0, rp1, rp2 int) *exec.Cmd) {
+		t.Helper()
+		tp := [3]int{pickTCPPort(), pickTCPPort(), pickTCPPort()}
+		rp := [3]int{pickUDPPort(), pickUDPPort(), pickUDPPort()}
+
+		var procs [3]*exec.Cmd
+		var outs [3]bytes.Buffer
+		startNode := func(id int) {
+			cmd := makeCmd(id, tp[id], rp[0], rp[1], rp[2])
+			cmd.Stdout = &outs[id]
+			cmd.Stderr = &outs[id]
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("%s start node %d: %v", backend, id, err)
+			}
+			procs[id] = cmd
+		}
+		stopAll := func() {
+			for i := 0; i < 3; i++ {
+				if procs[i] != nil && procs[i].Process != nil {
+					_ = procs[i].Process.Kill()
+					_ = procs[i].Wait()
+					procs[i] = nil
+				}
+			}
+		}
+		defer stopAll()
+
+		for i := 0; i < 3; i++ {
+			startNode(i)
+		}
+
+		findLeader := func(skip int) (int, string) {
+			deadline := time.Now().Add(8 * time.Second)
+			for time.Now().Before(deadline) {
+				for i := 0; i < 3; i++ {
+					if i == skip {
+						continue
+					}
+					r, err := respCall(tp[i], "ROLE")
+					if err == nil && strings.HasPrefix(r, "+LEADER ") {
+						return i, r
+					}
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			return -1, ""
+		}
+
+		waitGet := func(id int, key, want string) {
+			t.Helper()
+			deadline := time.Now().Add(5 * time.Second)
+			var last string
+			for time.Now().Before(deadline) {
+				r, err := respCall(tp[id], "GET", key)
+				if err == nil {
+					last = r
+					if r == want {
+						return
+					}
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			t.Fatalf("%s node %d GET %s got %q, want %q", backend, id, key, last, want)
+		}
+
+		// 1. Initial leader election
+		lead1, role1 := findLeader(-1)
+		if lead1 < 0 {
+			stopAll()
+			t.Fatalf("%s initial leader election timed out\nn0:%s\nn1:%s\nn2:%s", backend, outs[0].String(), outs[1].String(), outs[2].String())
+		}
+		f1, f2 := (lead1+1)%3, (lead1+2)%3
+
+		// 2. Follower rejects writes
+		if r, err := respCall(tp[f1], "SET", "k1", "nope"); err != nil || !strings.HasPrefix(r, "-ERR not leader") {
+			t.Fatalf("%s follower write got (%q, %v), want -ERR not leader", backend, r, err)
+		}
+
+		// 2b. Forged UDP peer message with wrong cluster token must be ignored
+		if uconn, err := net.Dial("udp", fmt.Sprintf("127.0.0.1:%d", rp[lead1])); err == nil {
+			forged := `{"kind":"RV","from_id":0,"term":999999,"last_log_index":999999,"last_log_term":999999,"vote_granted":false,"prev_log_index":0,"prev_log_term":0,"leader_commit":0,"entries":[],"success":false,"match_index":0,"token":"wrong-token","op":"","args":[]}`
+			_, _ = uconn.Write([]byte(forged))
+			_ = uconn.Close()
+		}
+		time.Sleep(100 * time.Millisecond)
+		if r, err := respCall(tp[lead1], "ROLE"); err != nil || !strings.HasPrefix(r, "+LEADER ") || strings.Contains(r, "term=999999") {
+			t.Fatalf("%s forged RV disrupted leader: %q (err=%v)", backend, r, err)
+		}
+
+		// 3. Leader commits writes and replicates to both followers
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"SET", "k1", "v1"}, "+OK\r\n"},
+			{[]string{"INCR", "c"}, ":1\r\n"},
+			{[]string{"INCR", "c"}, ":2\r\n"},
+			{[]string{"SET", "k2", "v2"}, "+OK\r\n"},
+			{[]string{"DEL", "k2"}, ":1\r\n"},
+		} {
+			if r, err := respCall(tp[lead1], tc.args...); err != nil || r != tc.want {
+				t.Fatalf("%s leader %v got (%q, %v), want %q", backend, tc.args, r, err, tc.want)
+			}
+		}
+		waitGet(f1, "k1", "$2\r\nv1\r\n")
+		waitGet(f2, "k1", "$2\r\nv1\r\n")
+		waitGet(f1, "c", "$1\r\n2\r\n")
+		waitGet(f2, "c", "$1\r\n2\r\n")
+		waitGet(f1, "k2", "$-1\r\n")
+		waitGet(f2, "k2", "$-1\r\n")
+
+		// 3b. Oversized write (>32KB) must be rejected cleanly without stalling the cluster
+		bigVal := strings.Repeat("x", 40000)
+		if r, err := respCall(tp[lead1], "SET", "big", bigVal); err != nil || !strings.HasPrefix(r, "-ERR ") {
+			t.Fatalf("%s oversized SET got (%q, %v), want -ERR", backend, r, err)
+		}
+		if r, err := respCall(tp[lead1], "SET", "after_big", "ok"); err != nil || r != "+OK\r\n" {
+			t.Fatalf("%s SET after oversized write stalled: (%q, %v)", backend, r, err)
+		}
+		waitGet(f1, "after_big", "$2\r\nok\r\n")
+
+		// 4. Crash the leader process (OS kill) and verify failover election
+		_ = procs[lead1].Process.Kill()
+		_ = procs[lead1].Wait()
+		procs[lead1] = nil
+
+		lead2, role2 := findLeader(lead1)
+		if lead2 < 0 || lead2 == lead1 {
+			t.Fatalf("%s failover election failed (lead1=%d role1=%q lead2=%d role2=%q)", backend, lead1, role1, lead2, role2)
+		}
+		survivor := 3 - lead1 - lead2
+
+		// 5. Commit >16 new writes on the new leader so restarting node needs multi-batch catch-up
+		if r, err := respCall(tp[lead2], "SET", "after", "yes"); err != nil || r != "+OK\r\n" {
+			t.Fatalf("%s post-failover SET got (%q, %v)", backend, r, err)
+		}
+		for i := 0; i < 20; i++ {
+			if r, err := respCall(tp[lead2], "SET", fmt.Sprintf("b%d", i), fmt.Sprintf("v%d", i)); err != nil || r != "+OK\r\n" {
+				t.Fatalf("%s post-failover batch SET %d got (%q, %v)", backend, i, r, err)
+			}
+		}
+		if r, err := respCall(tp[lead2], "INCR", "c"); err != nil || r != ":3\r\n" {
+			t.Fatalf("%s post-failover INCR got (%q, %v)", backend, r, err)
+		}
+		waitGet(survivor, "after", "$3\r\nyes\r\n")
+		waitGet(survivor, "b19", "$3\r\nv19\r\n")
+		waitGet(survivor, "c", "$1\r\n3\r\n")
+
+		// 6. Restart killed node with fresh empty state and verify multi-batch full log catch-up
+		startNode(lead1)
+		waitGet(lead1, "k1", "$2\r\nv1\r\n")
+		waitGet(lead1, "after", "$3\r\nyes\r\n")
+		waitGet(lead1, "b19", "$3\r\nv19\r\n")
+		waitGet(lead1, "c", "$1\r\n3\r\n")
+	}
+
+	t.Run("vm", func(t *testing.T) {
+		runCluster(t, "vm", func(id, tp, rp0, rp1, rp2 int) *exec.Cmd {
+			return exec.Command(animaBin, "run", "../examples/mini_redis_raft.anm", "--",
+				"node", fmt.Sprintf("%d", id), fmt.Sprintf("%d", tp),
+				fmt.Sprintf("%d", rp0), fmt.Sprintf("%d", rp1), fmt.Sprintf("%d", rp2))
+		})
+	})
+	t.Run("native", func(t *testing.T) {
+		runCluster(t, "native", func(id, tp, rp0, rp1, rp2 int) *exec.Cmd {
+			return exec.Command(nativeBin,
+				"node", fmt.Sprintf("%d", id), fmt.Sprintf("%d", tp),
+				fmt.Sprintf("%d", rp0), fmt.Sprintf("%d", rp1), fmt.Sprintf("%d", rp2))
+		})
 	})
 }
