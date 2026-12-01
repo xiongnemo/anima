@@ -6,11 +6,32 @@ import (
 
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/rel"
 	"github.com/xiongnemo/anima/internal/verify/spark"
 )
+
+// FormatProtocolUML renders Mermaid sequence diagrams for distributed protocol
+// counterexamples and reachability witnesses.
+func FormatProtocolUML(distRep *dist.Report) string {
+	if distRep == nil || len(distRep.Protocols) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, pr := range distRep.Protocols {
+		for _, chk := range pr.Checks {
+			if chk.Trace == nil {
+				continue
+			}
+			sb.WriteString(fmt.Sprintf("\n# Protocol Trace: %s.%s (%s)\n```mermaid\n", pr.Name, chk.Name, chk.Status))
+			sb.WriteString(dist.FormatTraceMermaid(chk.Trace))
+			sb.WriteString("```\n")
+		}
+	}
+	return sb.String()
+}
 
 // FormatUML renders all 4 UML views (Class/Composite, Statechart, Activity/Petri, Sequence CEX)
 // in either "mermaid" or "dot" (Graphviz) format.
@@ -321,8 +342,10 @@ type StudioModelJSON struct {
 	SparkErrors []string            `json:"spark_errors"`
 	LTSErrors   []string            `json:"lts_errors"`
 	PetriErrors []string            `json:"petri_errors"`
-	RelErrors   []string            `json:"rel_errors,omitempty"`
-	RelModels   []rel.ModelReport   `json:"rel_models,omitempty"`
+	RelErrors     []string              `json:"rel_errors,omitempty"`
+	RelModels     []rel.ModelReport     `json:"rel_models,omitempty"`
+	DistErrors    []string              `json:"dist_errors,omitempty"`
+	DistProtocols []dist.ProtocolReport `json:"dist_protocols,omitempty"`
 	VCs         []spark.VCRecord    `json:"vcs"`
 	Classes     []ClassNodeJSON     `json:"classes"`
 	ClassEdges  []ClassEdgeJSON     `json:"class_edges"`
@@ -335,22 +358,26 @@ type StudioModelJSON struct {
 	Disasm      string              `json:"disasm"`
 }
 
-func BuildStudioModel(info *sema.ProgramInfo, sparkRep *spark.Report, ltsRep *lts.Report, petriRep *petri.Report, relRep *rel.Report, disasm string) StudioModelJSON {
+func BuildStudioModel(info *sema.ProgramInfo, sparkRep *spark.Report, ltsRep *lts.Report, petriRep *petri.Report, relRep *rel.Report, distRep *dist.Report, disasm string) StudioModelJSON {
 	out := StudioModelJSON{
-		OK:          sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK(),
+		OK:          sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK() && distRep.OK(),
 		SparkProved: sparkRep.Proved,
 		SparkFailed: sparkRep.Failed,
 		SparkErrors: sparkRep.Errors(),
 		LTSErrors:   ltsRep.Errors(),
 		PetriErrors: petriRep.Errors(),
 		RelErrors:   relRep.Errors(),
+		DistErrors:  distRep.Errors(),
 		VCs:         sparkRep.VCs,
-		Mermaid:     FormatUML(info, sparkRep, ltsRep, petriRep, "mermaid"),
+		Mermaid:     FormatUML(info, sparkRep, ltsRep, petriRep, "mermaid") + FormatProtocolUML(distRep),
 		FSP:         lts.ExportFSP(info),
 		Disasm:      disasm,
 	}
 	if relRep != nil {
 		out.RelModels = relRep.Models
+	}
+	if distRep != nil {
+		out.DistProtocols = distRep.Protocols
 	}
 
 	var nets []*petri.PetriNet

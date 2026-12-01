@@ -27,6 +27,7 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 			Workflows:      map[string]*WorkflowInfo{},
 			Systems:        map[string]*ast.SystemDecl{},
 			Models:         map[string]*ast.ModelDecl{},
+			Protocols:      map[string]*ast.ProtocolDecl{},
 			Funcs:          map[string]*FuncInfo{},
 			ExprTypes:      map[ast.Expr]Type{},
 			LiteralTargets: map[ast.Expr]Type{},
@@ -47,6 +48,9 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 		return c.info, err
 	}
 	if err := c.checkRelModels(); err != nil {
+		return c.info, err
+	}
+	if err := c.checkProtocols(); err != nil {
 		return c.info, err
 	}
 	return c.info, nil
@@ -567,6 +571,11 @@ func (c *checker) checkProgram() error {
 				return fmt.Errorf("%s: duplicate model %q", node.Span, node.Name)
 			}
 			c.info.Models[node.Name] = node
+		case *ast.ProtocolDecl:
+			if _, dup := c.info.Protocols[node.Name]; dup {
+				return fmt.Errorf("%s: duplicate protocol %q", node.Span, node.Name)
+			}
+			c.info.Protocols[node.Name] = node
 		}
 	}
 

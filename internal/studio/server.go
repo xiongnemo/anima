@@ -11,6 +11,7 @@ import (
 
 	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/rel"
@@ -63,33 +64,58 @@ func NewServer(file, initialSrc string) *Server {
 	return s
 }
 
-func (s *Server) evaluateSource(src string) {
-	s.source = src
-	prog, err := parser.Parse(s.file, src)
+type evalResult struct {
+	source   string
+	info     *sema.ProgramInfo
+	ltsRep   *lts.Report
+	petriRep *petri.Report
+	model    StudioModelJSON
+}
+
+func evaluateSourceSnapshot(file, src string) evalResult {
+	res := evalResult{source: src}
+	prog, err := parser.Parse(file, src)
 	if err != nil {
-		s.model = StudioModelJSON{ParseError: err.Error()}
-		return
+		res.model = StudioModelJSON{ParseError: err.Error()}
+		return res
 	}
 	info, err := sema.Check(prog)
 	if err != nil {
-		s.model = StudioModelJSON{ParseError: err.Error()}
-		return
+		res.model = StudioModelJSON{ParseError: err.Error()}
+		return res
 	}
 	sparkRep := spark.Verify(info)
 	ltsRep := lts.Verify(info)
 	petriRep := petri.Verify(info)
 	relRep := rel.Verify(info)
+	distRep := dist.Verify(info)
 
 	disasm := ""
-	if cp, err := vm.Compile(info, src, sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK()); err == nil {
+	if cp, err := vm.Compile(info, src, sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK() && distRep.OK()); err == nil {
 		disasm = cp.Module.Disassemble()
 	}
 
-	s.info = info
-	s.ltsRep = ltsRep
-	s.petriRep = petriRep
-	s.model = BuildStudioModel(info, sparkRep, ltsRep, petriRep, relRep, disasm)
-	s.resetAnimLocked()
+	res.info = info
+	res.ltsRep = ltsRep
+	res.petriRep = petriRep
+	res.model = BuildStudioModel(info, sparkRep, ltsRep, petriRep, relRep, distRep, disasm)
+	return res
+}
+
+func (s *Server) applyEvalLocked(res evalResult) {
+	s.source = res.source
+	s.model = res.model
+	if res.info != nil {
+		s.info = res.info
+		s.ltsRep = res.ltsRep
+		s.petriRep = res.petriRep
+		s.resetAnimLocked()
+	}
+}
+
+func (s *Server) evaluateSource(src string) {
+	res := evaluateSourceSnapshot(s.file, src)
+	s.applyEvalLocked(res)
 }
 
 func (s *Server) resetAnimLocked() {
@@ -248,7 +274,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		s.mu.Lock()
-		s.evaluateSource(req.Source)
+		file := s.file
+		s.mu.Unlock()
+		res := evaluateSourceSnapshot(file, req.Source)
+		s.mu.Lock()
+		s.applyEvalLocked(res)
 		resp := struct {
 			Model StudioModelJSON `json:"model"`
 			Anim  AnimState       `json:"anim"`
