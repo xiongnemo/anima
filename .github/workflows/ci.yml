@@ -78,6 +78,7 @@ jobs:
           go-version: '1.24'
 
       - name: Setup MSYS2 UCRT64 (gcc, libgc, openssl)
+        id: msys2_gcc
         if: matrix.toolchain == 'gcc'
         uses: msys2/setup-msys2@v2
         with:
@@ -92,10 +93,12 @@ jobs:
         if: matrix.toolchain == 'gcc'
         shell: pwsh
         run: |
-          echo "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          echo "ANIMA_CC=gcc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin = "${{ steps.msys2_gcc.outputs.msys2-location }}\ucrt64\bin"
+          echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "ANIMA_CC=$bin\gcc.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Setup MSYS2 CLANG64 (clang, libgc, openssl)
+        id: msys2_clang
         if: matrix.toolchain == 'clang'
         uses: msys2/setup-msys2@v2
         with:
@@ -110,8 +113,9 @@ jobs:
         if: matrix.toolchain == 'clang'
         shell: pwsh
         run: |
-          echo "C:\msys64\clang64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          echo "ANIMA_CC=clang" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $bin = "${{ steps.msys2_clang.outputs.msys2-location }}\clang64\bin"
+          echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          echo "ANIMA_CC=$bin\clang.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Setup MSVC developer environment
         if: matrix.toolchain == 'msvc'

@@ -139,6 +139,7 @@ static void an_gc_start(void) {
 #ifdef _WIN32
     if (ours) _putenv_s("GC_MARKERS", "1");
     GC_INIT();
+    GC_allow_register_threads();
     if (ours) _putenv_s("GC_MARKERS", "");
 #else
     if (ours) setenv("GC_MARKERS", "1", 1);
@@ -202,21 +203,25 @@ static void an_cond_broadcast(an_cond_t *c) { WakeAllConditionVariable(c); }
 
 typedef HANDLE an_thread_t;
 typedef struct { void *(*fn)(void *); void *arg; } AnThreadStart;
-static DWORD WINAPI an_thread_trampoline(LPVOID p) {
+static unsigned __stdcall an_thread_trampoline(void *p) {
+    struct GC_stack_base sb;
+    GC_get_stack_base(&sb);
+    GC_register_my_thread(&sb);
     AnThreadStart *s = (AnThreadStart *)p;
     void *(*fn)(void *) = s->fn;
     void *arg = s->arg;
     GC_FREE(s);
     fn(arg);
+    GC_unregister_my_thread();
     return 0;
 }
 static int an_thread_create(an_thread_t *t, void *(*fn)(void *), void *arg) {
     AnThreadStart *s = (AnThreadStart *)GC_MALLOC_UNCOLLECTABLE(sizeof(AnThreadStart));
     if (!s) return ENOMEM;
     s->fn = fn; s->arg = arg;
-    HANDLE h = GC_CreateThread(NULL, 0, an_thread_trampoline, s, 0, NULL);
+    uintptr_t h = _beginthreadex(NULL, 0, an_thread_trampoline, s, 0, NULL);
     if (!h) { GC_FREE(s); return EAGAIN; }
-    *t = h;
+    *t = (HANDLE)h;
     return 0;
 }
 static int an_thread_create_detached(void *(*fn)(void *), void *arg) {

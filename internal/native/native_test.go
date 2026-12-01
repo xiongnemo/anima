@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -534,6 +535,9 @@ def main() -> int:
 // did not look at what pthread_create said: the future was never done, and
 // awaiting it joined a thread that was not there.
 func TestNativeGetAsyncWithNoThreadToSpare(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses GNU ld --wrap=pthread_create to inject thread creation failure")
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")
 	}))

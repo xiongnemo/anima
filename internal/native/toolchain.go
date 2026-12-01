@@ -274,7 +274,10 @@ func buildWindowsClangMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd
 	for _, d := range libDirs {
 		args = append(args, "-L"+d)
 	}
-	gcLib := pickWindowsGCLib(libDirs)
+	gcLib, gcIsDLL := pickWindowsGCLib(libDirs)
+	if gcIsDLL {
+		args = append(args, "-DGC_DLL")
+	}
 	args = append(args,
 		cFile,
 		"-l"+strings.TrimSuffix(gcLib, ".lib"),
@@ -292,9 +295,13 @@ func buildMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd, []string) 
 		objFile = f.Name()
 		_ = f.Close()
 	}
+	gcLib, gcIsDLL := pickWindowsGCLib(libDirs)
 	args := []string{
 		"/nologo", "/std:c11", "/O2", "/MD", "/W2",
 		"/wd4101", "/wd4102", "/wd4189", "/wd4996",
+	}
+	if gcIsDLL {
+		args = append(args, "/DGC_DLL")
 	}
 	for _, d := range incDirs {
 		args = append(args, "/I"+d)
@@ -303,7 +310,6 @@ func buildMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd, []string) 
 	for _, d := range libDirs {
 		args = append(args, "/LIBPATH:"+d)
 	}
-	gcLib := pickWindowsGCLib(libDirs)
 	args = append(args,
 		gcLib, "libssl.lib", "libcrypto.lib",
 		"ws2_32.lib", "bcrypt.lib", "iphlpapi.lib", "crypt32.lib", "shell32.lib", "advapi32.lib", "user32.lib",
@@ -357,16 +363,18 @@ func discoverWindowsMSVCLibs() (incDirs []string, libDirs []string) {
 	return incDirs, libDirs
 }
 
-func pickWindowsGCLib(libDirs []string) string {
+func pickWindowsGCLib(libDirs []string) (string, bool) {
 	for _, d := range libDirs {
 		if _, err := os.Stat(filepath.Join(d, "gc.lib")); err == nil {
-			return "gc.lib"
+			_, dllErr := os.Stat(filepath.Join(filepath.Dir(d), "bin", "gc.dll"))
+			return "gc.lib", dllErr == nil
 		}
 		if _, err := os.Stat(filepath.Join(d, "gcmt-lib.lib")); err == nil {
-			return "gcmt-lib.lib"
+			_, dllErr := os.Stat(filepath.Join(filepath.Dir(d), "bin", "gcmt-dll.dll"))
+			return "gcmt-lib.lib", dllErr == nil
 		}
 	}
-	return "gc.lib"
+	return "gc.lib", false
 }
 
 func dirExists(p string) bool {
