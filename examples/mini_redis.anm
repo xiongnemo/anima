@@ -489,22 +489,26 @@ def recv_at_least(conn: sock.TcpStream, want: int) -> Result[str, str]:
     return Ok(buf)
 
 def run_smoke_client(host: str, port: ValidPort) -> Result[str, str]:
+    pfx = f"__smoke__:{bytes.random(8).to_hex()}:"
+    k_lang = pfx + "lang"
+    k_hits = pfx + "hits"
+    k_pipe = pfx + "pipe"
     match sock.connect_tcp(host, port):
         Ok(conn) ->
             r1 = send_cmd(conn, ["PING"])
             r2 = send_cmd(conn, ["ECHO", "hello"])
-            r3 = send_cmd(conn, ["SET", "lang", "anima"])
-            r4 = send_cmd(conn, ["GET", "lang"])
-            r5 = send_cmd(conn, ["EXISTS", "lang"])
-            r6 = send_cmd(conn, ["INCR", "hits"])
-            r7 = send_cmd(conn, ["INCR", "hits"])
-            r8 = send_cmd(conn, ["DEL", "lang"])
-            r9 = send_cmd(conn, ["GET", "lang"])
+            r3 = send_cmd(conn, ["SET", k_lang, "anima"])
+            r4 = send_cmd(conn, ["GET", k_lang])
+            r5 = send_cmd(conn, ["EXISTS", k_lang])
+            r6 = send_cmd(conn, ["INCR", k_hits])
+            r7 = send_cmd(conn, ["INCR", k_hits])
+            r8 = send_cmd(conn, ["DEL", k_lang])
+            r9 = send_cmd(conn, ["GET", k_lang])
             # Pipelined two-command batch in a single write
-            pipe_req = resp_array(["SET", "pipe_k", "v1"]) + resp_array(["GET", "pipe_k"])
+            pipe_req = resp_array(["SET", k_pipe, "v1"]) + resp_array(["GET", k_pipe])
             r10 = conn.send_text(pipe_req)
             r11 = recv_at_least(conn, 13)
-            r12 = send_cmd(conn, ["DEL", "pipe_k"])
+            r12 = send_cmd(conn, ["DEL", k_pipe, k_hits])
             conn.close()
             match r1:
                 Ok(v1) ->
@@ -530,7 +534,7 @@ def run_smoke_client(host: str, port: ValidPort) -> Result[str, str]:
                                                                                                 Ok(v11) ->
                                                                                                     match r12:
                                                                                                         Ok(v12) ->
-                                                                                                            if v1 == "+PONG\r\n" and v2 == "$5\r\nhello\r\n" and v3 == "+OK\r\n" and v4 == "$5\r\nanima\r\n" and v5 == ":1\r\n" and v6 == ":1\r\n" and v7 == ":2\r\n" and v8 == ":1\r\n" and v9 == "$-1\r\n" and v11 == "+OK\r\n$2\r\nv1\r\n" and v12 == ":1\r\n":
+                                                                                                            if v1 == "+PONG\r\n" and v2 == "$5\r\nhello\r\n" and v3 == "+OK\r\n" and v4 == "$5\r\nanima\r\n" and v5 == ":1\r\n" and v6 == ":1\r\n" and v7 == ":2\r\n" and v8 == ":1\r\n" and v9 == "$-1\r\n" and v11 == "+OK\r\n$2\r\nv1\r\n" and v12 == ":2\r\n":
                                                                                                                 return Ok("smoke ok")
                                                                                                             return Err(f"unexpected replies: {v1}|{v2}|{v3}|{v4}|{v5}|{v6}|{v7}|{v8}|{v9}|{v11}|{v12}")
                                                                                                         Err(e) -> return Err(e)
@@ -612,7 +616,7 @@ def self_test() -> int:
                                 Ok(vc) ->
                                     match gk:
                                         Ok(vk) ->
-                                            final_ok = vc == "$1\r\n3\r\n" and vk == "*5\r\n$2\r\nc2\r\n$2\r\nc3\r\n$2\r\nc4\r\n$4\r\nhits\r\n$14\r\nshared_counter\r\n"
+                                            final_ok = vc == "$1\r\n3\r\n" and vk == "*4\r\n$2\r\nc2\r\n$2\r\nc3\r\n$2\r\nc4\r\n$14\r\nshared_counter\r\n"
                                         Err(_) -> final_ok = False
                                 Err(_) -> final_ok = False
                         Err(_) -> final_ok = False
