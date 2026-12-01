@@ -975,6 +975,19 @@ def encode_snapshot(name: str, self_addr: str, ver: int, st: CausalState, peers:
     )
     return json.encode(snap)
 
+def has_peer_addr(peers: map[str, str], target: str) -> bool:
+    ks = peers.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        if k in peers and peers[k] == target:
+            return True
+        i += 1
+    return False
+
 def node_actor_loop(
     name: str,
     self_addr: str,
@@ -982,6 +995,7 @@ def node_actor_loop(
     req_ch: conc.Channel[NodeReq]
 ) -> int:
     peers: map[str, str] = {}
+    seed_addrs: map[str, bool] = {}
     st = CausalState(local_vc={}, seen={}, delivered=[], holdback=[])
     ver = 1
     running = True
@@ -1053,6 +1067,8 @@ def node_actor_loop(
                     if not hp.ok:
                         req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="invalid peer host:port"))
                     else:
+                        if target != self_addr and len(seed_addrs.keys()) < 64:
+                            seed_addrs[target] = True
                         plist = peers_list(peers).append(PeerInfo(name=name, addr=self_addr))
                         jpkt = UdpPacket(
                             kind="join",
@@ -1080,6 +1096,27 @@ def node_actor_loop(
                         msgs=st.delivered
                     )
                     _n = broadcast_udp(udp_out, peers, spkt)
+                    # Retry join for any configured seed peer not yet in the active peer table.
+                    sks = seed_addrs.keys()
+                    sn = len(sks)
+                    si = 0
+                    while si < sn:
+                        invariant: si >= 0 and si <= sn
+                        decreases: sn - si
+                        sa = sks[si]
+                        if not has_peer_addr(peers, sa):
+                            rjpkt = UdpPacket(
+                                kind="join",
+                                sender=name,
+                                addr=self_addr,
+                                msg_id="",
+                                text="",
+                                vc=st.local_vc,
+                                peers=plist,
+                                msgs=[]
+                            )
+                            _b = send_udp_packet(udp_out, sa, rjpkt)
+                        si += 1
                     req.reply_ch.send(NodeReply(ok=True, version=ver, json_state="", err=""))
                 elif req.kind == "udp":
                     match json.decode[UdpPacket](req.udp_raw):
@@ -1186,7 +1223,7 @@ def ask_node(req_ch: conc.Channel[NodeReq], kind: str, text: str, peer_addr: str
         None -> return NodeReply(ok=False, version=0, json_state="", err="channel closed")
 
 def udp_recv_loop(own udp_in: sock.UdpSocket, req_ch: conc.Channel[NodeReq], stop_flag: conc.Mutex[bool]) -> int:
-    ticks: int[0..10] = 0
+    ticks: int[0..3] = 0
     while not stop_flag.get():
         match udp_in.recv_from(65_535, timeout_ms=200):
             Ok(d) ->
@@ -1206,9 +1243,9 @@ def udp_recv_loop(own udp_in: sock.UdpSocket, req_ch: conc.Channel[NodeReq], sto
                         _r = rch.recv()
                     Err(_) -> _i = 0
             Err(_) -> _i = 0
-        if ticks < 10:
+        if ticks < 3:
             ticks += 1
-        if ticks >= 10:
+        if ticks >= 3:
             ticks = 0
             if not stop_flag.get():
                 _rep = ask_node(req_ch, "sync", "", "", 0)
