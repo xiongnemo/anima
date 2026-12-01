@@ -90,6 +90,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | `examples/dining_philosophers_safe.anm` | the asymmetric, deadlock-free dining philosophers |
 | `examples/single_lane_bridge.anm` | the single-lane bridge: safety and progress |
 | `examples/stun.anm` | a STUN client and server over UDP: every read of a datagram proved inside it, sockets closed by hand, the order of the tests as a property of a workflow ([docs/stun.md](docs/stun.md)) |
+| `examples/mini_redis.anm` | a concurrent RESP2 key-value server: verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
 
 ## Status
 
@@ -99,7 +100,7 @@ The six programs the language is being built towards:
 |---|---|
 | Concurrent HTTP server | done (`examples/concurrent_http.anm`) |
 | STUN NAT detection | done (`examples/stun.anm`, [docs/stun.md](docs/stun.md)) |
-| Mini Redis, then Raft replication | not started |
+| Mini Redis, then Raft replication | in progress (Mini Redis in `examples/mini_redis.anm`; Raft replication next) |
 | DNS server | not started |
 | TFTP server | not started |
 | Peer-to-peer chat node | not started |
@@ -116,7 +117,7 @@ internal/vm        bytecode compiler and virtual machine
 internal/native    C11 generator and its runtime
 internal/stdlib    catalog of the standard modules
 internal/studio    web studio
-examples           seven verified programs
+examples           eight verified programs
 tests              end-to-end tests; tests/bugs holds programs that must be refused
 ```
 

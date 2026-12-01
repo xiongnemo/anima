@@ -1,0 +1,682 @@
+# Mini Redis: a concurrent RESP2 key-value store with verified framing,
+# command execution, and connection ownership.
+#
+# What Anima proves statically (all three kernels):
+#   - Contract kernel (SPARK): every ByteView read and slice in the RESP2
+#     parser is inside the received buffer; every parser loop terminates
+#     (`decreases`); every port, receive size, and thread-pool bound is in
+#     range; Store invariants hold across every state transition.
+#   - Ownership & typestate kernel (FSP/LTS): every TcpListener, TcpStream,
+#     and ThreadPool is closed / shut down on every path, moved cleanly to
+#     worker threads via `own`, and never used after close or with `?`.
+#   - Concurrency & workflow kernels (LTS + Petri): the StoreGate monitor
+#     serialises every client command, and the RequestFlow workflow is sound,
+#     1-safe, and never executes a store operation without holding StoreGate.
+#
+# Usage:
+#   anima run examples/mini_redis.anm                     # self-test (concurrent clients)
+#   anima run examples/mini_redis.anm -- server HOST PORT # run standalone RESP2 server
+#   anima run examples/mini_redis.anm -- client HOST PORT # run smoke client against server
+
+import std.bytes as bytes
+import std.cli as cli
+import std.concurrent as conc
+import std.socket as sock
+
+type PortNum = int[0..65535]
+type ValidPort = int[1..65535]
+type NonNeg = int[0..1_000_000_000]
+
+# --- Formal concurrency model: StoreGate + RequestFlow ---
+
+monitor StoreGate:
+    locked: control int[0..1] = 0
+
+    state Unlocked:
+        invariant: locked == 0
+        on acquire -> Locked:
+            locked = 1
+
+    state Locked:
+        invariant: locked == 1
+        on release -> Unlocked:
+            locked = 0
+
+property MutualExclusion:
+    state Safe:
+        on acquire -> InCritical
+    state InCritical:
+        on release -> Safe
+
+progress MustReleaseGate = {release}
+
+workflow RequestFlow(valid: bool) -> bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -> parse:
+        ok = valid
+
+    choice after parse:
+        when ok -> exec_req
+        when not ok -> reject_req
+
+    fork exec_req:
+        branch store_access:
+            sync StoreGate.acquire
+            sync StoreGate.release
+        branch conn_budget:
+            acquire slot
+            release slot
+    join exec_done
+
+    step reply after exec_done -> done:
+        return True
+    step reject_req -> done:
+        return False
+
+system MiniRedisModel:
+    compose:
+        worker1: RequestFlow
+        worker2: RequestFlow
+        gate:    StoreGate
+    check:
+        deadlock_free
+        satisfies MutualExclusion
+        satisfies MustReleaseGate
+        ltl: always (worker1.acquire -> eventually worker1.release)
+
+# --- Store state ---
+
+entity Store:
+    kv: map[str, str]
+    ops: int[0..1_000_000_000]
+    invariant: ops >= 0
+
+entity Command:
+    op: str
+    arg1: str
+    arg2: str
+    has_arg1: bool
+    has_arg2: bool
+    reply_ch: conc.Channel[str]
+
+# --- RESP2 encoding ---
+
+def resp_simple(msg: str) -> str:
+    return f"+{msg}\r\n"
+
+def resp_err(msg: str) -> str:
+    return f"-ERR {msg}\r\n"
+
+def resp_int(n: int) -> str:
+    return f":{n}\r\n"
+
+def resp_nil() -> str:
+    return "$-1\r\n"
+
+def resp_bulk(s: str) -> str:
+    bv = bytes.from_str(s)
+    return f"${bv.len()}\r\n{s}\r\n"
+
+def resp_array(xs: list[str]) -> str:
+    out = f"*{len(xs)}\r\n"
+    for s in xs:
+        out = out + resp_bulk(s)
+    return out
+
+# --- RESP2 parsing (verified bounds + termination) ---
+
+entity LineResult:
+    ok: bool
+    text: str
+    next: int[0..1_000_000]
+
+entity IntResult:
+    ok: bool
+    val: int[-1..1_000_000]
+
+entity ParseResult:
+    ok: bool
+    args: list[str]
+    next: int[0..1_000_000]
+    err: str
+
+def find_crlf(bv: bytes.ByteView, start: int) -> int:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    i = start
+    n = bv.len()
+    while i + 1 < n:
+        invariant: i >= start and i <= n
+        decreases: n - i
+        if bv.read_u8(i) == 13 and bv.read_u8(i + 1) == 10:
+            return i
+        i += 1
+    return -1
+
+def read_line(bv: bytes.ByteView, start: int) -> LineResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    n = bv.len()
+    pos = find_crlf(bv, start)
+    if pos < start or pos >= n - 1:
+        return LineResult(ok=False, text="", next=0)
+    match bv.slice(start, pos).to_str():
+        Ok(s) -> return LineResult(ok=True, text=s, next=pos + 2)
+        Err(_) -> return LineResult(ok=False, text="", next=0)
+
+def parse_nonneg_int(s: str) -> IntResult:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 6:
+        return IntResult(ok=False, val=0)
+    acc: int[0..1_000_000] = 0
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc < 1_000_000
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b < 48 or b > 57:
+            return IntResult(ok=False, val=0)
+        d = b - 48
+        if acc >= 100_000:
+            return IntResult(ok=False, val=0)
+        acc = acc * 10 + d
+        i += 1
+    return IntResult(ok=True, val=acc)
+
+def parse_signed_int(s: str) -> Result[int, str]:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 12:
+        return Err("value is not an integer or out of range")
+    neg = False
+    i = 0
+    if bv.read_u8(0) == 45:
+        if n == 1:
+            return Err("value is not an integer or out of range")
+        neg = True
+        i = 1
+    acc = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 1_000_000_000_000
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b < 48 or b > 57:
+            return Err("value is not an integer or out of range")
+        d = b - 48
+        if acc >= 100_000_000_000:
+            return Err("value is not an integer or out of range")
+        acc = acc * 10 + d
+        i += 1
+    if neg:
+        return Ok(-acc)
+    return Ok(acc)
+
+def ascii_upper(s: str) -> str:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b >= 97 and b <= 122:
+            out = out.concat(bytes.u8(b - 32))
+        else:
+            out = out.concat(bytes.u8(b))
+        i += 1
+    match out.to_str():
+        Ok(u) -> return u
+        Err(_) -> return s
+
+def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    n = bv.len()
+    if start >= n:
+        return ParseResult(ok=False, args=[], next=0, err="incomplete")
+    if bv.read_u8(start) != 42:
+        return ParseResult(ok=False, args=[], next=0, err="expected array '*'")
+    hdr = read_line(bv, start + 1)
+    if not hdr.ok or hdr.next <= start or hdr.next > n:
+        return ParseResult(ok=False, args=[], next=0, err="incomplete")
+    cnt = parse_nonneg_int(hdr.text)
+    if not cnt.ok or cnt.val < 0 or cnt.val > 64:
+        return ParseResult(ok=False, args=[], next=0, err="invalid array length")
+    count = cnt.val
+    pos: int[0..1_000_000] = hdr.next
+    items: list[str] = []
+    idx = 0
+    while idx < count:
+        invariant: idx >= 0 and idx <= count and pos >= start + 1 and pos <= n
+        decreases: count - idx
+        if pos >= n:
+            return ParseResult(ok=False, args=[], next=0, err="incomplete")
+        if bv.read_u8(pos) != 36:
+            return ParseResult(ok=False, args=[], next=0, err="expected bulk string '$'")
+        bl = read_line(bv, pos + 1)
+        if not bl.ok or bl.next <= pos or bl.next > n:
+            return ParseResult(ok=False, args=[], next=0, err="incomplete")
+        blen = parse_nonneg_int(bl.text)
+        if not blen.ok or blen.val < 0 or blen.val > 65536:
+            return ParseResult(ok=False, args=[], next=0, err="invalid bulk length")
+        if bl.next + blen.val + 2 > n:
+            return ParseResult(ok=False, args=[], next=0, err="incomplete")
+        if bv.read_u8(bl.next + blen.val) != 13 or bv.read_u8(bl.next + blen.val + 1) != 10:
+            return ParseResult(ok=False, args=[], next=0, err="missing bulk CRLF")
+        match bv.slice(bl.next, bl.next + blen.val).to_str():
+            Ok(item) -> items = items.append(item)
+            Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid bulk string")
+        pos = bl.next + blen.val + 2
+        idx += 1
+    return ParseResult(ok=True, args=items, next=pos, err="")
+
+# --- Command execution (single-owner store actor) ---
+
+def apply_command(mut st: Store, op: str, arg1: str, arg2: str, has_arg1: bool, has_arg2: bool) -> str:
+    if st.ops < 1_000_000_000:
+        st.ops += 1
+    if op == "PING":
+        if has_arg1:
+            return resp_bulk(arg1)
+        return resp_simple("PONG")
+    if op == "ECHO":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'echo'")
+        return resp_bulk(arg1)
+    if op == "GET":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'get'")
+        if arg1 in st.kv:
+            return resp_bulk(st.kv[arg1])
+        return resp_nil()
+    if op == "SET":
+        if not has_arg1 or not has_arg2:
+            return resp_err("wrong number of arguments for 'set'")
+        st.kv[arg1] = arg2
+        return resp_simple("OK")
+    if op == "DEL":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'del'")
+        if st.kv.delete(arg1):
+            return resp_int(1)
+        return resp_int(0)
+    if op == "EXISTS":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'exists'")
+        if arg1 in st.kv:
+            return resp_int(1)
+        return resp_int(0)
+    if op == "INCR":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'incr'")
+        cur = 0
+        if arg1 in st.kv:
+            match parse_signed_int(st.kv[arg1]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur >= 1_000_000_000_000:
+            return resp_err("increment overflow")
+        nxt = cur + 1
+        st.kv[arg1] = str(nxt)
+        return resp_int(nxt)
+    if op == "DECR":
+        if not has_arg1:
+            return resp_err("wrong number of arguments for 'decr'")
+        cur = 0
+        if arg1 in st.kv:
+            match parse_signed_int(st.kv[arg1]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur <= -1_000_000_000_000:
+            return resp_err("decrement overflow")
+        nxt = cur - 1
+        st.kv[arg1] = str(nxt)
+        return resp_int(nxt)
+    if op == "KEYS":
+        return resp_array(st.kv.keys())
+    if op == "DBSIZE":
+        return resp_int(len(st.kv))
+    if op == "FLUSHDB":
+        ks = st.kv.keys()
+        for k in ks:
+            _ = st.kv.delete(k)
+        return resp_simple("OK")
+    return resp_err(f"unknown command '{op}'")
+
+def store_actor(ch: conc.Channel[Command]) -> int:
+    empty: map[str, str] = {}
+    st = Store(kv=empty, ops=0)
+    done = False
+    while not done:
+        match ch.recv():
+            Some(cmd) ->
+                if cmd.op == "__STOP__":
+                    _ = cmd.reply_ch.send(resp_int(st.ops))
+                    done = True
+                else:
+                    reply = apply_command(mut st, cmd.op, cmd.arg1, cmd.arg2, cmd.has_arg1, cmd.has_arg2)
+                    _ = cmd.reply_ch.send(reply)
+            None ->
+                done = True
+    return st.ops
+
+def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
+    if len(args) == 0:
+        return resp_err("empty command")
+    op = ascii_upper(args[0])
+    a1 = ""
+    has1 = False
+    if len(args) >= 2:
+        a1 = args[1]
+        has1 = True
+    a2 = ""
+    has2 = False
+    if len(args) >= 3:
+        a2 = args[2]
+        has2 = True
+    reply_ch = conc.Channel[str](cap=1)
+    cmd = Command(op=op, arg1=a1, arg2=a2, has_arg1=has1, has_arg2=has2, reply_ch=reply_ch)
+    if not store_ch.send(cmd):
+        reply_ch.close()
+        return resp_err("store unavailable")
+    match reply_ch.recv():
+        Some(res) ->
+            reply_ch.close()
+            return res
+        None ->
+            reply_ch.close()
+            return resp_err("no reply")
+
+# --- Connection handler ---
+
+entity DrainResult:
+    alive: bool
+    handled: int[0..1_000_000]
+    pos: int[0..1_000_000]
+
+def drain_buffer(conn: sock.TcpStream, store_ch: conc.Channel[Command], bv: bytes.ByteView) -> DrainResult:
+    requires: bv.len() <= 1_000_000
+    n = bv.len()
+    pos = 0
+    handled = 0
+    out = ""
+    while pos < n:
+        invariant: pos >= 0 and pos <= n and handled >= 0 and handled <= 1_000_000
+        decreases: n - pos
+        pr = parse_resp_array(bv, pos)
+        if pr.ok and pr.next > pos and pr.next <= n:
+            reply = dispatch(store_ch, pr.args)
+            out = out + reply
+            if handled < 1_000_000:
+                handled += 1
+            pos = pr.next
+        else:
+            if pr.err == "incomplete":
+                if len(out) > 0:
+                    match conn.send_text(out):
+                        Ok(_) -> return DrainResult(alive=True, handled=handled, pos=pos)
+                        Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
+                return DrainResult(alive=True, handled=handled, pos=pos)
+            out = out + resp_err(pr.err)
+            _ = conn.send_text(out)
+            return DrainResult(alive=False, handled=handled, pos=pos)
+    if len(out) > 0:
+        match conn.send_text(out):
+            Ok(_) -> return DrainResult(alive=True, handled=handled, pos=pos)
+            Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
+    return DrainResult(alive=True, handled=handled, pos=pos)
+
+def serve_conn_loop(conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> int:
+    buf = ""
+    handled = 0
+    alive = True
+    while alive:
+        match conn.recv_text(4096):
+            Ok(chunk) ->
+                if len(chunk) == 0:
+                    alive = False
+                else:
+                    buf = buf + chunk
+                    bv = bytes.from_str(buf)
+                    n = bv.len()
+                    if n > 1_000_000:
+                        _ = conn.send_text(resp_err("buffer limit exceeded"))
+                        alive = False
+                    else:
+                        dr = drain_buffer(conn, store_ch, bv)
+                        if handled <= 1_000_000_000 - dr.handled:
+                            handled += dr.handled
+                        alive = dr.alive
+                        if alive and dr.pos <= n:
+                            match bv.slice(dr.pos, n).to_str():
+                                Ok(rem) -> buf = rem
+                                Err(_) -> alive = False
+            Err(_) ->
+                alive = False
+    return handled
+
+def handle_client(own conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> int:
+    n = serve_conn_loop(conn, store_ch)
+    conn.close()
+    return n
+
+# --- Client helper ---
+
+def send_cmd(conn: sock.TcpStream, args: list[str]) -> Result[str, str]:
+    _ = conn.send_text(resp_array(args))?
+    return conn.recv_text(4096)
+
+def recv_at_least(conn: sock.TcpStream, want: int) -> Result[str, str]:
+    requires: want >= 0 and want <= 65536
+    buf = ""
+    tries = 0
+    while bytes.from_str(buf).len() < want and tries < 32:
+        invariant: tries >= 0 and tries <= 32
+        decreases: 32 - tries
+        chunk = conn.recv_text(4096)?
+        buf = buf + chunk
+        tries += 1
+    return Ok(buf)
+
+def run_smoke_client(host: str, port: ValidPort) -> Result[str, str]:
+    match sock.connect_tcp(host, port):
+        Ok(conn) ->
+            r1 = send_cmd(conn, ["PING"])
+            r2 = send_cmd(conn, ["ECHO", "hello"])
+            r3 = send_cmd(conn, ["SET", "lang", "anima"])
+            r4 = send_cmd(conn, ["GET", "lang"])
+            r5 = send_cmd(conn, ["EXISTS", "lang"])
+            r6 = send_cmd(conn, ["INCR", "hits"])
+            r7 = send_cmd(conn, ["INCR", "hits"])
+            r8 = send_cmd(conn, ["DEL", "lang"])
+            r9 = send_cmd(conn, ["GET", "lang"])
+            # Pipelined two-command batch in a single write
+            pipe_req = resp_array(["SET", "pipe_k", "v1"]) + resp_array(["GET", "pipe_k"])
+            r10 = conn.send_text(pipe_req)
+            r11 = recv_at_least(conn, 13)
+            r12 = send_cmd(conn, ["DEL", "pipe_k"])
+            conn.close()
+            match r1:
+                Ok(v1) ->
+                    match r2:
+                        Ok(v2) ->
+                            match r3:
+                                Ok(v3) ->
+                                    match r4:
+                                        Ok(v4) ->
+                                            match r5:
+                                                Ok(v5) ->
+                                                    match r6:
+                                                        Ok(v6) ->
+                                                            match r7:
+                                                                Ok(v7) ->
+                                                                    match r8:
+                                                                        Ok(v8) ->
+                                                                            match r9:
+                                                                                Ok(v9) ->
+                                                                                    match r10:
+                                                                                        Ok(_) ->
+                                                                                            match r11:
+                                                                                                Ok(v11) ->
+                                                                                                    match r12:
+                                                                                                        Ok(v12) ->
+                                                                                                            if v1 == "+PONG\r\n" and v2 == "$5\r\nhello\r\n" and v3 == "+OK\r\n" and v4 == "$5\r\nanima\r\n" and v5 == ":1\r\n" and v6 == ":1\r\n" and v7 == ":2\r\n" and v8 == ":1\r\n" and v9 == "$-1\r\n" and v11 == "+OK\r\n$2\r\nv1\r\n" and v12 == ":1\r\n":
+                                                                                                                return Ok("smoke ok")
+                                                                                                            return Err(f"unexpected replies: {v1}|{v2}|{v3}|{v4}|{v5}|{v6}|{v7}|{v8}|{v9}|{v11}|{v12}")
+                                                                                                        Err(e) -> return Err(e)
+                                                                                                Err(e) -> return Err(e)
+                                                                                        Err(e) -> return Err(e)
+                                                                                Err(e) -> return Err(e)
+                                                                        Err(e) -> return Err(e)
+                                                                Err(e) -> return Err(e)
+                                                        Err(e) -> return Err(e)
+                                                Err(e) -> return Err(e)
+                                        Err(e) -> return Err(e)
+                                Err(e) -> return Err(e)
+                        Err(e) -> return Err(e)
+                Err(e) -> return Err(e)
+        Err(e) -> return Err(e)
+
+def worker_client(port: ValidPort, tag: str) -> bool:
+    match sock.connect_tcp("127.0.0.1", port):
+        Ok(conn) ->
+            r1 = send_cmd(conn, ["SET", tag, f"val-{tag}"])
+            r2 = send_cmd(conn, ["INCR", "shared_counter"])
+            r3 = send_cmd(conn, ["GET", tag])
+            conn.close()
+            match r1:
+                Ok(v1) ->
+                    match r2:
+                        Ok(_) ->
+                            match r3:
+                                Ok(v3) ->
+                                    want = resp_bulk(f"val-{tag}")
+                                    return v1 == "+OK\r\n" and v3 == want
+                                Err(_) -> return False
+                        Err(_) -> return False
+                Err(_) -> return False
+        Err(_) -> return False
+
+def self_test() -> int:
+    match sock.listen_tcp("127.0.0.1", 0):
+        Ok(ln) ->
+            port = ln.port()
+            store_ch = conc.Channel[Command](cap=64)
+            actors = conc.ThreadPool(1, 4)
+            workers = conc.ThreadPool(8, 32)
+            clients = conc.ThreadPool(4, 8)
+
+            actor_f = actors.submit(() => store_actor(store_ch))
+            c1 = clients.submit(() => run_smoke_client("127.0.0.1", port))
+            c2 = clients.submit(() => worker_client(port, "c2"))
+            c3 = clients.submit(() => worker_client(port, "c3"))
+            c4 = clients.submit(() => worker_client(port, "c4"))
+
+            round = 0
+            while round < 4:
+                invariant: round >= 0 and round <= 4
+                decreases: 4 - round
+                match ln.accept(timeout_ms=5000):
+                    Ok(conn) ->
+                        _ = workers.submit(() => handle_client(own conn, store_ch))
+                    Err(e) ->
+                        print(f"accept error: {e}")
+                round += 1
+
+            r1 = c1.await()
+            r2 = c2.await()
+            r3 = c3.await()
+            r4 = c4.await()
+
+            # Final verification query from main thread
+            final_ok = False
+            match sock.connect_tcp("127.0.0.1", port):
+                Ok(conn) ->
+                    # Accept that connection on a worker
+                    match ln.accept(timeout_ms=5000):
+                        Ok(sconn) ->
+                            _ = workers.submit(() => handle_client(own sconn, store_ch))
+                            gc = send_cmd(conn, ["GET", "shared_counter"])
+                            gk = send_cmd(conn, ["KEYS"])
+                            match gc:
+                                Ok(vc) ->
+                                    match gk:
+                                        Ok(vk) ->
+                                            final_ok = vc == "$1\r\n3\r\n" and vk == "*5\r\n$2\r\nc2\r\n$2\r\nc3\r\n$2\r\nc4\r\n$4\r\nhits\r\n$14\r\nshared_counter\r\n"
+                                        Err(_) -> final_ok = False
+                                Err(_) -> final_ok = False
+                        Err(_) -> final_ok = False
+                    conn.close()
+                Err(_) -> final_ok = False
+
+            clients.shutdown()
+            workers.shutdown()
+            stop_reply = conc.Channel[str](cap=1)
+            sent_stop = store_ch.send(Command(op="__STOP__", arg1="", arg2="", has_arg1=False, has_arg2=False, reply_ch=stop_reply))
+            ack_stop = stop_reply.recv()
+            stop_reply.close()
+            store_ch.close()
+            total_ops = actor_f.await()
+            actors.shutdown()
+            ln.close()
+
+            wf_ok = run_workflow RequestFlow(True)
+            wf_rej = run_workflow RequestFlow(False)
+            smoke_ok = False
+            match r1:
+                Ok(_) -> smoke_ok = True
+                Err(e) -> print(f"smoke failed: {e}")
+            if smoke_ok and r2 and r3 and r4 and final_ok and wf_ok and not wf_rej:
+                print(f"mini_redis ok ops={total_ops}")
+                return 0
+            print(f"mini_redis FAIL smoke={smoke_ok} c2={r2} c3={r3} c4={r4} final={final_ok} wf={wf_ok}/{wf_rej}")
+            return 1
+        Err(e) ->
+            print(f"listen failed: {e}")
+            return 1
+
+def run_server(host: str, port: PortNum) -> int:
+    match sock.listen_tcp(host, port):
+        Ok(ln) ->
+            print(f"mini_redis listening on {host}:{ln.port()}")
+            store_ch = conc.Channel[Command](cap=128)
+            actors = conc.ThreadPool(1, 4)
+            workers = conc.ThreadPool(16, 128)
+            _ = actors.submit(() => store_actor(store_ch))
+            while True:
+                match ln.accept(timeout_ms=60000):
+                    Ok(conn) ->
+                        _ = workers.submit(() => handle_client(own conn, store_ch))
+                    Err(_) ->
+                        idle = 0
+            workers.shutdown()
+            store_ch.close()
+            actors.shutdown()
+            ln.close()
+            return 0
+        Err(e) ->
+            print(f"listen failed: {e}")
+            return 1
+
+def main() -> int:
+    argv = cli.args()
+    if len(argv) >= 4 and argv[1] == "server":
+        p = parse_nonneg_int(argv[3])
+        if p.ok and p.val >= 0 and p.val <= 65535:
+            return run_server(argv[2], p.val)
+        print("invalid port")
+        return 1
+    if len(argv) >= 4 and argv[1] == "client":
+        p = parse_nonneg_int(argv[3])
+        if p.ok and p.val >= 1 and p.val <= 65535:
+            match run_smoke_client(argv[2], p.val):
+                Ok(msg) ->
+                    print(msg)
+                    return 0
+                Err(e) ->
+                    print(f"client error: {e}")
+                    return 1
+        print("invalid port")
+        return 1
+    return self_test()

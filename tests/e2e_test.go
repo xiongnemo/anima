@@ -33,8 +33,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 7 {
-		t.Fatalf("expected 7 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 8 {
+		t.Fatalf("expected 8 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -3089,4 +3089,124 @@ ok hello 5
 empty 0
 nul text holds a NUL
 `)
+}
+
+func TestE2ENativeDiscardInSiblingBranches(t *testing.T) {
+	runOnBothBackends(t, "discard_sibling_branches", `def f(flag: bool) -> int:
+    if flag:
+        _ = 1
+    else:
+        _ = 2
+    return 0
+
+def main() -> int:
+    print(f(True), f(False))
+    return 0
+`, "0 0\n")
+}
+
+func TestE2EMiniRedisServerProtocol(t *testing.T) {
+	tmpDir := t.TempDir()
+	animaBin := buildCLI(t, tmpDir)
+	nativeBin := filepath.Join(tmpDir, "mini_redis_native")
+	if out, err := exec.Command(animaBin, "build", "-o", nativeBin, "../examples/mini_redis.anm").CombinedOutput(); err != nil {
+		t.Fatalf("native build failed: %v\n%s", err, out)
+	}
+
+	pickPort := func() int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("pickPort: %v", err)
+		}
+		p := ln.Addr().(*net.TCPAddr).Port
+		ln.Close()
+		return p
+	}
+
+	runAgainst := func(t *testing.T, name string, cmd *exec.Cmd, port int) {
+		t.Helper()
+		var out strings.Builder
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("%s start: %v", name, err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		var conn net.Conn
+		var err error
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			conn, err = net.DialTimeout("tcp", addr, 200*time.Millisecond)
+			if err == nil {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("%s dial %s failed: %v\nserver output:\n%s", name, addr, err, out.String())
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+		readExact := func(want string) {
+			t.Helper()
+			buf := make([]byte, len(want))
+			if _, err := io.ReadFull(conn, buf); err != nil {
+				t.Fatalf("%s read %q: %v", name, want, err)
+			}
+			if string(buf) != want {
+				t.Fatalf("%s got %q, want %q", name, string(buf), want)
+			}
+		}
+
+		// 1. Split-packet RESP2 command delivered in 3 fragments.
+		frag := []string{"*2\r\n$4\r\n", "ECHO\r\n$5\r\n", "anima\r\n"}
+		for _, f := range frag {
+			if _, err := conn.Write([]byte(f)); err != nil {
+				t.Fatalf("%s write fragment: %v", name, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		readExact("$5\r\nanima\r\n")
+
+		// 2. Pipelined batch covering SET, DECR, DBSIZE, KEYS, INCR error, FLUSHDB, unknown cmd.
+		pipeline := "" +
+			"*3\r\n$3\r\nSET\r\n$1\r\na\r\n$2\r\nhi\r\n" +
+			"*2\r\n$4\r\nDECR\r\n$1\r\nc\r\n" +
+			"*2\r\n$4\r\nDECR\r\n$1\r\nc\r\n" +
+			"*1\r\n$6\r\nDBSIZE\r\n" +
+			"*1\r\n$4\r\nKEYS\r\n" +
+			"*2\r\n$4\r\nINCR\r\n$1\r\na\r\n" +
+			"*1\r\n$7\r\nFLUSHDB\r\n" +
+			"*1\r\n$6\r\nDBSIZE\r\n" +
+			"*1\r\n$4\r\nNOPE\r\n"
+		if _, err := conn.Write([]byte(pipeline)); err != nil {
+			t.Fatalf("%s write pipeline: %v", name, err)
+		}
+		want := "" +
+			"+OK\r\n" +
+			":-1\r\n" +
+			":-2\r\n" +
+			":2\r\n" +
+			"*2\r\n$1\r\na\r\n$1\r\nc\r\n" +
+			"-ERR value is not an integer or out of range\r\n" +
+			"+OK\r\n" +
+			":0\r\n" +
+			"-ERR unknown command 'NOPE'\r\n"
+		readExact(want)
+	}
+
+	t.Run("vm", func(t *testing.T) {
+		p := pickPort()
+		runAgainst(t, "vm", exec.Command(animaBin, "run", "../examples/mini_redis.anm", "--", "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
+	t.Run("native", func(t *testing.T) {
+		p := pickPort()
+		runAgainst(t, "native", exec.Command(nativeBin, "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
 }

@@ -579,7 +579,7 @@ func collectStmtLocals(stmts []ast.Stmt) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(n string) {
-		if n != "" && n != "_" && !seen[n] {
+		if n != "" && !seen[n] {
 			seen[n] = true
 			out = append(out, n)
 		}
