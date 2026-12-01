@@ -258,18 +258,40 @@ def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
             q = b
             pos += 1
             tok_start = pos
-            while pos < end and bv.read_u8(pos) != q:
+            tok_bv = bytes.from_str("")
+            closed = False
+            while pos < end and not closed:
                 invariant: pos >= tok_start and pos <= end
                 decreases: end - pos
-                pos += 1
-            if pos >= end:
+                ch = bv.read_u8(pos)
+                if ch == q:
+                    closed = True
+                    pos += 1
+                elif ch == 92 and pos + 1 < end and (q == 34 or bv.read_u8(pos + 1) == 39):
+                    nxt = bv.read_u8(pos + 1)
+                    if q == 34 and nxt == 110:
+                        tok_bv = tok_bv.concat(bytes.u8(10))
+                    elif q == 34 and nxt == 114:
+                        tok_bv = tok_bv.concat(bytes.u8(13))
+                    elif q == 34 and nxt == 116:
+                        tok_bv = tok_bv.concat(bytes.u8(9))
+                    elif q == 34 and nxt == 97:
+                        tok_bv = tok_bv.concat(bytes.u8(7))
+                    elif q == 34 and nxt == 98:
+                        tok_bv = tok_bv.concat(bytes.u8(8))
+                    else:
+                        tok_bv = tok_bv.concat(bytes.u8(nxt))
+                    pos += 2
+                else:
+                    tok_bv = tok_bv.concat(bytes.u8(ch))
+                    pos += 1
+            if not closed:
                 return ParseResult(ok=False, args=[], next=0, err="unbalanced quotes in request")
             if len(items) >= 64:
                 return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
-            match bv.slice(tok_start, pos).to_str():
+            match tok_bv.to_str():
                 Ok(tok) -> items = items.append(tok)
                 Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
-            pos += 1
         else:
             tok_start = pos
             pos += 1
