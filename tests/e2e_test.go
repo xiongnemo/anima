@@ -3,6 +3,8 @@ package tests
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -34,8 +36,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 9 {
-		t.Fatalf("expected 9 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 10 {
+		t.Fatalf("expected 10 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -3456,5 +3458,165 @@ func TestE2EMiniRedisRaftCluster(t *testing.T) {
 				"node", fmt.Sprintf("%d", id), fmt.Sprintf("%d", tp),
 				fmt.Sprintf("%d", rp0), fmt.Sprintf("%d", rp1), fmt.Sprintf("%d", rp2))
 		})
+	})
+}
+
+func TestE2EDnsServer(t *testing.T) {
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+	nativeBin := filepath.Join(tmp, "dns_server_native")
+	if out, err := exec.Command(animaBin, "build", "-o", nativeBin, "../examples/dns_server.anm").CombinedOutput(); err != nil {
+		t.Fatalf("native build failed: %v\n%s", err, string(out))
+	}
+
+	pickUDPPort := func() int {
+		t.Helper()
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("pick udp port: %v", err)
+		}
+		p := pc.LocalAddr().(*net.UDPAddr).Port
+		_ = pc.Close()
+		return p
+	}
+
+	rawQuery := func(port int, pkt []byte) ([]byte, error) {
+		conn, err := net.DialTimeout("udp", fmt.Sprintf("127.0.0.1:%d", port), 500*time.Millisecond)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write(pkt); err != nil {
+			return nil, err
+		}
+		buf := make([]byte, 2048)
+		n, err := conn.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		return buf[:n], nil
+	}
+
+	makeHdr := func(id, flags, qd uint16) []byte {
+		b := make([]byte, 12)
+		binary.BigEndian.PutUint16(b[0:2], id)
+		binary.BigEndian.PutUint16(b[2:4], flags)
+		binary.BigEndian.PutUint16(b[4:6], qd)
+		return b
+	}
+
+	runAgainst := func(t *testing.T, backend string, cmd *exec.Cmd, port int) {
+		t.Helper()
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("%s start dns_server: %v", backend, err)
+		}
+		defer func() {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
+
+		// Wait for server to bind UDP port
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		resolver := &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "udp", addr)
+			},
+		}
+
+		var addrs []string
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			got, err := resolver.LookupHost(ctx, "example.anima")
+			cancel()
+			if err == nil && len(got) > 0 {
+				addrs = got
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if len(addrs) == 0 {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("%s LookupHost(example.anima) timed out:\n%s", backend, out.String())
+		}
+		foundV4, foundV6 := false, false
+		for _, a := range addrs {
+			if a == "93.184.216.34" {
+				foundV4 = true
+			}
+			if a == "2606:2800:220:1:248:1893:25c8:1946" {
+				foundV6 = true
+			}
+		}
+		if !foundV4 || !foundV6 {
+			t.Fatalf("%s LookupHost(example.anima) = %v, want IPv4+IPv6", backend, addrs)
+		}
+
+		// Go stdlib LookupCNAME / LookupTXT / LookupNS
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		cname, err := resolver.LookupCNAME(ctx, "www.example.anima")
+		if err != nil || cname != "example.anima." {
+			t.Fatalf("%s LookupCNAME = (%q, %v), want example.anima.", backend, cname, err)
+		}
+		txts, err := resolver.LookupTXT(ctx, "example.anima")
+		if err != nil || len(txts) != 1 || txts[0] != "v=anima1 verified=spark,lts,petri" {
+			t.Fatalf("%s LookupTXT = (%v, %v)", backend, txts, err)
+		}
+		nss, err := resolver.LookupNS(ctx, "example.anima")
+		if err != nil || len(nss) != 1 || nss[0].Host != "ns1.example.anima." {
+			t.Fatalf("%s LookupNS = (%v, %v)", backend, nss, err)
+		}
+
+		// Malicious compression pointer attacks must return FORMERR (RCODE=1) without hanging
+		attacks := []struct {
+			name string
+			pkt  []byte
+		}{
+			{"self_loop", append(makeHdr(0x4101, 0x0100, 1), 0xC0, 0x0C, 0, 1, 0, 1)},
+			{"two_cycle", append(makeHdr(0x4102, 0x0100, 1), 0xC0, 0x0E, 0xC0, 0x0C, 0, 1, 0, 1)},
+			{"ptr_into_hdr", append(makeHdr(0x4103, 0x0100, 1), 0xC0, 0x00, 0, 1, 0, 1)},
+			{"trunc_label", append(makeHdr(0x4104, 0x0100, 1), 0x20, 'a', 'b')},
+		}
+		for _, tc := range attacks {
+			resp, err := rawQuery(port, tc.pkt)
+			if err != nil || len(resp) < 12 {
+				t.Fatalf("%s attack %s failed: len=%d err=%v", backend, tc.name, len(resp), err)
+			}
+			rcode := binary.BigEndian.Uint16(resp[2:4]) & 0x0F
+			if rcode != 1 {
+				t.Fatalf("%s attack %s got rcode=%d, want 1 (FORMERR)", backend, tc.name, rcode)
+			}
+		}
+
+		// NOTIMP for non-zero OPCODE
+		notimpPkt := append(makeHdr(0x4105, 0x0900, 1), 0, 0, 1, 0, 1)
+		resp, err := rawQuery(port, notimpPkt)
+		if err != nil || len(resp) < 12 || (binary.BigEndian.Uint16(resp[2:4])&0x0F) != 4 {
+			t.Fatalf("%s NOTIMP got (%x, %v)", backend, resp, err)
+		}
+
+		// Server must remain responsive after attack packets
+		if got, err := resolver.LookupHost(ctx, "db.example.anima"); err != nil || len(got) != 1 || got[0] != "198.51.100.10" {
+			t.Fatalf("%s post-attack LookupHost(db.example.anima) = (%v, %v)", backend, got, err)
+		}
+	}
+
+	t.Run("vm", func(t *testing.T) {
+		p := pickUDPPort()
+		runAgainst(t, "vm", exec.Command(animaBin, "run", "../examples/dns_server.anm", "--", "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
+	t.Run("native", func(t *testing.T) {
+		p := pickUDPPort()
+		runAgainst(t, "native", exec.Command(nativeBin, "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
 	})
 }

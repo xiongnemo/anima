@@ -1,0 +1,642 @@
+# Verified Authoritative DNS Server (RFC 1035 over UDP).
+#
+# What Anima proves statically (all three kernels):
+#   - Contract kernel (SPARK): every ByteView read and slice in the RFC 1035
+#     header, question, and name-compression parser is statically proved inside
+#     the received datagram; `parse_dns_name` has a proved `decreases` bound so
+#     malicious compression pointer cycles (self-loops, 2-cycles, forward chains)
+#     cannot hang the server; every port, u8/u16/u32 wire write, and receive
+#     size is proved in range.
+#   - Ownership & typestate kernel (FSP/LTS): every UdpSocket and ThreadPool is
+#     closed / shut down on every path and never used after close or with `?`.
+#   - Concurrency & workflow kernels (LTS + Petri): ZoneGate serialises zone
+#     access (MutualExclusion + MustReleaseZone), and DnsQueryFlow is sound,
+#     1-safe, and deadlock-free.
+#
+# Usage:
+#   anima run examples/dns_server.anm                     # self-test (all record types + compression attacks)
+#   anima run examples/dns_server.anm -- server HOST PORT # run standalone UDP DNS server
+
+import std.bytes as bytes
+import std.cli as cli
+import std.concurrent as conc
+import std.socket as sock
+
+type ValidPort = int[1..65535]
+type PortNum = int[0..65535]
+type U8 = int[0..255]
+type U16 = int[0..65535]
+type U32 = int[0..4294967295]
+
+# --- Formal concurrency model: ZoneGate + DnsQueryFlow ---
+
+monitor ZoneGate:
+    locked: control int[0..1] = 0
+
+    state Unlocked:
+        invariant: locked == 0
+        on acquire -> Locked:
+            locked = 1
+
+    state Locked:
+        invariant: locked == 1
+        on release -> Unlocked:
+            locked = 0
+
+property ZoneExclusion:
+    state Safe:
+        on acquire -> InCritical
+    state InCritical:
+        on release -> Safe
+
+progress MustReleaseZone = {release}
+
+workflow DnsQueryFlow(valid: bool) -> bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -> parse_hdr:
+        ok = valid
+
+    choice after parse_hdr:
+        when ok -> lookup_zone
+        when not ok -> formerr_reply
+
+    fork lookup_zone:
+        branch zone_read:
+            sync ZoneGate.acquire
+            sync ZoneGate.release
+        branch query_budget:
+            acquire slot
+            release slot
+    join lookup_done
+
+    step send_answer after lookup_done -> done:
+        return True
+    step formerr_reply -> done:
+        return False
+
+system DnsServerModel:
+    compose:
+        worker1: DnsQueryFlow
+        worker2: DnsQueryFlow
+        gate:    ZoneGate
+    check:
+        deadlock_free
+        satisfies ZoneExclusion
+        satisfies MustReleaseZone
+
+# --- DNS constants & entities ---
+
+# QTYPE values (RFC 1035 / RFC 3596)
+# A=1, NS=2, CNAME=5, TXT=16, AAAA=28, ANY=255
+# RCODE values: NOERROR=0, FORMERR=1, NXDOMAIN=3, NOTIMP=4
+
+entity DnsHeader:
+    ok: bool
+    id: U16
+    flags: U16
+    qdcount: U16
+    ancount: U16
+    nscount: U16
+    arcount: U16
+
+entity NameResult:
+    ok: bool
+    name: str
+    next: int[0..65535]
+    err: str
+
+entity QuestionResult:
+    ok: bool
+    qname: str
+    qtype: U16
+    qclass: U16
+    next: int[0..65535]
+    err: str
+
+entity RR:
+    name: str
+    rtype: U16
+    rclass: U16
+    ttl: U32
+    rdata: bytes.ByteView
+
+entity Zone:
+    a_records: map[str, bytes.ByteView]
+    aaaa_records: map[str, bytes.ByteView]
+    cname_records: map[str, str]
+    txt_records: map[str, str]
+    ns_records: map[str, str]
+    known_names: map[str, bool]
+
+# --- Verified DNS wire parsing ---
+
+def decode_lower_label(bv: bytes.ByteView) -> Result[str, str]:
+    n = bv.len()
+    if n < 1 or n > 63:
+        return Err("invalid label length")
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b == 0:
+            return Err("nul byte in dns label")
+        if b >= 65 and b <= 90:
+            out = out.concat(bytes.u8(b + 32))
+        else:
+            out = out.concat(bytes.u8(b))
+        i += 1
+    return out.to_str()
+
+def parse_header(pkt: bytes.ByteView) -> DnsHeader:
+    if pkt.len() < 12:
+        return DnsHeader(ok=False, id=0, flags=0, qdcount=0, ancount=0, nscount=0, arcount=0)
+    return DnsHeader(
+        ok=True,
+        id=pkt.read_u16_be(0),
+        flags=pkt.read_u16_be(2),
+        qdcount=pkt.read_u16_be(4),
+        ancount=pkt.read_u16_be(6),
+        nscount=pkt.read_u16_be(8),
+        arcount=pkt.read_u16_be(10)
+    )
+
+# RFC 1035 §4.1.4 name parser with statically proved termination and bounds:
+# - Every byte read / slice is proved within [0, pkt.len()).
+# - Compression pointers must point strictly backward (ptr < pos), making cycles
+#   structurally impossible; `steps_left` also decreases on every iteration.
+def parse_dns_name(pkt: bytes.ByteView, start: int) -> NameResult:
+    requires: start >= 0 and start <= pkt.len() and pkt.len() <= 65535
+    n = pkt.len()
+    pos = start
+    end_pos = start
+    jumped = False
+    jumps = 0
+    wire_len = 0
+    steps_left = 128
+    out = ""
+
+    while steps_left > 0:
+        invariant: steps_left >= 0 and steps_left <= 128 and pos >= 0 and pos <= n and end_pos >= 0 and end_pos <= n and jumps >= 0 and jumps <= 16 and wire_len >= 0 and wire_len <= 255
+        decreases: steps_left
+        steps_left -= 1
+        if pos >= n:
+            return NameResult(ok=False, name="", next=0, err="truncated name")
+        b = pkt.read_u8(pos)
+        if b == 0:
+            if not jumped:
+                end_pos = pos + 1
+            return NameResult(ok=True, name=out, next=end_pos, err="")
+        tag = b & 192
+        if tag == 192:
+            if pos + 1 >= n:
+                return NameResult(ok=False, name="", next=0, err="truncated compression pointer")
+            if jumps >= 16:
+                return NameResult(ok=False, name="", next=0, err="too many compression jumps")
+            lo = pkt.read_u8(pos + 1)
+            hi = b & 63
+            ptr = (hi << 8) | lo
+            if ptr < 12 or ptr >= pos or ptr >= n:
+                return NameResult(ok=False, name="", next=0, err="invalid or cyclic compression pointer")
+            if not jumped:
+                end_pos = pos + 2
+                jumped = True
+            pos = ptr
+            jumps += 1
+        elif tag != 0:
+            return NameResult(ok=False, name="", next=0, err="reserved label type")
+        else:
+            if b > 63:
+                return NameResult(ok=False, name="", next=0, err="label exceeds 63 octets")
+            if pos + 1 + b > n:
+                return NameResult(ok=False, name="", next=0, err="truncated label")
+            if wire_len + 1 + b > 254:
+                return NameResult(ok=False, name="", next=0, err="name exceeds 255 octets")
+            lbl_bv = pkt.slice(pos + 1, pos + 1 + b)
+            match decode_lower_label(lbl_bv):
+                Ok(lbl) ->
+                    if out == "":
+                        out = lbl
+                    else:
+                        out = f"{out}.{lbl}"
+                Err(e) ->
+                    return NameResult(ok=False, name="", next=0, err=e)
+            wire_len += 1 + b
+            pos = pos + 1 + b
+    return NameResult(ok=False, name="", next=0, err="name exceeded maximum parse steps")
+
+def parse_question(pkt: bytes.ByteView, offset: int) -> QuestionResult:
+    requires: offset >= 0 and offset <= pkt.len() and pkt.len() <= 65535
+    nr = parse_dns_name(pkt, offset)
+    if not nr.ok:
+        return QuestionResult(ok=False, qname="", qtype=0, qclass=0, next=0, err=nr.err)
+    n = pkt.len()
+    if nr.next + 4 > n:
+        return QuestionResult(ok=False, qname="", qtype=0, qclass=0, next=0, err="truncated question")
+    qt = pkt.read_u16_be(nr.next)
+    qc = pkt.read_u16_be(nr.next + 2)
+    return QuestionResult(ok=True, qname=nr.name, qtype=qt, qclass=qc, next=nr.next + 4, err="")
+
+# --- DNS wire encoding ---
+
+def encode_dns_name(name: str) -> bytes.ByteView:
+    bv = bytes.from_str(name)
+    n = bv.len()
+    if n == 0 or n > 253:
+        return bytes.u8(0)
+    out = bytes.from_str("")
+    start = 0
+    i = 0
+    while i <= n:
+        invariant: i >= 0 and i <= n + 1 and start >= 0 and start <= n
+        decreases: n + 1 - i
+        is_dot = False
+        if i < n:
+            if bv.read_u8(i) == 46:
+                is_dot = True
+        if i == n or is_dot:
+            llen = i - start
+            if llen >= 1 and llen <= 63 and start + llen <= n:
+                out = out.concat(bytes.u8(llen)).concat(bv.slice(start, start + llen))
+            if i < n:
+                start = i + 1
+            else:
+                start = n
+        i += 1
+    return out.concat(bytes.u8(0))
+
+def encode_header(id: U16, flags: U16, qd: U16, an: U16, ns: U16, ar: U16) -> bytes.ByteView:
+    return bytes.u16_be(id).concat(bytes.u16_be(flags)).concat(bytes.u16_be(qd)).concat(bytes.u16_be(an)).concat(bytes.u16_be(ns)).concat(bytes.u16_be(ar))
+
+def encode_rr(rr: RR) -> bytes.ByteView:
+    rdlen = rr.rdata.len()
+    if rdlen > 65535:
+        return bytes.from_str("")
+    rdlen16: U16 = rdlen
+    return encode_dns_name(rr.name).concat(bytes.u16_be(rr.rtype)).concat(bytes.u16_be(rr.rclass)).concat(bytes.u32_be(rr.ttl)).concat(bytes.u16_be(rdlen16)).concat(rr.rdata)
+
+def encode_txt_rdata(text: str) -> bytes.ByteView:
+    bv = bytes.from_str(text)
+    n = bv.len()
+    if n > 255:
+        return bytes.u8(0)
+    return bytes.u8(n).concat(bv)
+
+def ipv4_bytes(a: U8, b: U8, c: U8, d: U8) -> bytes.ByteView:
+    return bytes.u8(a).concat(bytes.u8(b)).concat(bytes.u8(c)).concat(bytes.u8(d))
+
+def ipv6_bytes(w0: U16, w1: U16, w2: U16, w3: U16, w4: U16, w5: U16, w6: U16, w7: U16) -> bytes.ByteView:
+    return bytes.u16_be(w0).concat(bytes.u16_be(w1)).concat(bytes.u16_be(w2)).concat(bytes.u16_be(w3)).concat(bytes.u16_be(w4)).concat(bytes.u16_be(w5)).concat(bytes.u16_be(w6)).concat(bytes.u16_be(w7))
+
+def build_default_zone() -> Zone:
+    a_map: map[str, bytes.ByteView] = {}
+    a_map["example.anima"] = ipv4_bytes(93, 184, 216, 34)
+    a_map["ns1.example.anima"] = ipv4_bytes(192, 0, 2, 1)
+    a_map["db.example.anima"] = ipv4_bytes(198, 51, 100, 10)
+
+    aaaa_map: map[str, bytes.ByteView] = {}
+    aaaa_map["example.anima"] = ipv6_bytes(0x2606, 0x2800, 0x0220, 0x0001, 0x0248, 0x1893, 0x25c8, 0x1946)
+
+    cname_map: map[str, str] = {}
+    cname_map["www.example.anima"] = "example.anima"
+
+    txt_map: map[str, str] = {}
+    txt_map["example.anima"] = "v=anima1 verified=spark,lts,petri"
+
+    ns_map: map[str, str] = {}
+    ns_map["example.anima"] = "ns1.example.anima"
+
+    known: map[str, bool] = {}
+    known["example.anima"] = True
+    known["ns1.example.anima"] = True
+    known["db.example.anima"] = True
+    known["www.example.anima"] = True
+
+    return Zone(
+        a_records=a_map,
+        aaaa_records=aaaa_map,
+        cname_records=cname_map,
+        txt_records=txt_map,
+        ns_records=ns_map,
+        known_names=known
+    )
+
+def make_response_flags(req_flags: U16, rcode: int[0..15]) -> U16:
+    # QR=1 (0x8000), AA=1 (0x0400), preserve RD (0x0100), set RCODE (0..15)
+    rd = req_flags & 256
+    return 33792 | rd | rcode
+
+def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
+    ans: list[RR] = []
+    # CNAME handling: if the queried name is a CNAME, return the CNAME RR and
+    # (when not querying CNAME specifically) also chase one hop to the target RR.
+    if qname in z.cname_records:
+        target = z.cname_records[qname]
+        ans = ans.append(RR(name=qname, rtype=5, rclass=1, ttl=300, rdata=encode_dns_name(target)))
+        if qtype == 5:
+            return ans
+        if (qtype == 1 or qtype == 255) and target in z.a_records:
+            ans = ans.append(RR(name=target, rtype=1, rclass=1, ttl=300, rdata=z.a_records[target]))
+        if (qtype == 28 or qtype == 255) and target in z.aaaa_records:
+            ans = ans.append(RR(name=target, rtype=28, rclass=1, ttl=300, rdata=z.aaaa_records[target]))
+        if (qtype == 16 or qtype == 255) and target in z.txt_records:
+            ans = ans.append(RR(name=target, rtype=16, rclass=1, ttl=300, rdata=encode_txt_rdata(z.txt_records[target])))
+        if (qtype == 2 or qtype == 255) and target in z.ns_records:
+            ans = ans.append(RR(name=target, rtype=2, rclass=1, ttl=300, rdata=encode_dns_name(z.ns_records[target])))
+        return ans
+
+    if (qtype == 1 or qtype == 255) and qname in z.a_records:
+        ans = ans.append(RR(name=qname, rtype=1, rclass=1, ttl=300, rdata=z.a_records[qname]))
+    if (qtype == 28 or qtype == 255) and qname in z.aaaa_records:
+        ans = ans.append(RR(name=qname, rtype=28, rclass=1, ttl=300, rdata=z.aaaa_records[qname]))
+    if (qtype == 16 or qtype == 255) and qname in z.txt_records:
+        ans = ans.append(RR(name=qname, rtype=16, rclass=1, ttl=300, rdata=encode_txt_rdata(z.txt_records[qname])))
+    if (qtype == 2 or qtype == 255) and qname in z.ns_records:
+        ans = ans.append(RR(name=qname, rtype=2, rclass=1, ttl=300, rdata=encode_dns_name(z.ns_records[qname])))
+    return ans
+
+def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:
+    if pkt.len() < 12 or pkt.len() > 65535:
+        return None
+    hdr = parse_header(pkt)
+    if not hdr.ok:
+        return None
+    # Ignore responses (QR == 1)
+    if (hdr.flags & 32768) != 0:
+        return None
+    # OPCODE must be 0 (standard QUERY); otherwise NOTIMP (RCODE=4)
+    opcode = (hdr.flags >> 11) & 15
+    if opcode != 0:
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 4), 0, 0, 0, 0))
+    # Require exactly 1 question; otherwise FORMERR (RCODE=1)
+    if hdr.qdcount != 1:
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 1), 0, 0, 0, 0))
+    qr = parse_question(pkt, 12)
+    if not qr.ok:
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 1), 0, 0, 0, 0))
+    # Build canonical question section (using uncompressed QNAME)
+    q_wire = encode_dns_name(qr.qname).concat(bytes.u16_be(qr.qtype)).concat(bytes.u16_be(qr.qclass))
+    # Only IN (1) or ANY (255) class supported
+    if qr.qclass != 1 and qr.qclass != 255:
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 4), 1, 0, 0, 0).concat(q_wire))
+    if not (qr.qname in z.known_names):
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 3), 1, 0, 0, 0).concat(q_wire))
+    ans = lookup_answers(z, qr.qname, qr.qtype)
+    n_ans = len(ans)
+    if n_ans > 65535:
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 2), 1, 0, 0, 0).concat(q_wire))
+    an16: U16 = n_ans
+    body = encode_header(hdr.id, make_response_flags(hdr.flags, 0), 1, an16, 0, 0).concat(q_wire)
+    for rr in ans:
+        body = body.concat(encode_rr(rr))
+    if body.len() > 512:
+        tc_flags: U16 = make_response_flags(hdr.flags, 0) | 512
+        return Some(encode_header(hdr.id, tc_flags, 1, 0, 0, 0).concat(q_wire))
+    return Some(body)
+
+# --- UDP server loop ---
+
+def serve_dns_loop(own udp: sock.UdpSocket, z: Zone, stop_flag: conc.Mutex[bool]) -> int:
+    handled = 0
+    while not stop_flag.get():
+        match udp.recv_from(65535, timeout_ms=50):
+            Ok(dg) ->
+                if dg.port > 0:
+                    match handle_dns_packet(z, dg.data):
+                        Some(resp) ->
+                            _ = udp.send_to(resp, dg.host, dg.port)
+                            if handled < 1_000_000_000:
+                                handled += 1
+                        None ->
+                            _ = False
+            Err(_) ->
+                _ = False
+    udp.close()
+    return handled
+
+def run_standalone_server(host: str, port: PortNum) -> int:
+    z = build_default_zone()
+    match sock.bind_udp(host, port):
+        Ok(udp) ->
+            bound = udp.port()
+            print(f"dns_server listening on {host}:{bound}")
+            while True:
+                match udp.recv_from(65535, timeout_ms=1000):
+                    Ok(dg) ->
+                        if dg.port > 0:
+                            match handle_dns_packet(z, dg.data):
+                                Some(resp) -> _ = udp.send_to(resp, dg.host, dg.port)
+                                None -> _ = False
+                    Err(_) ->
+                        _ = False
+            udp.close()
+            return 0
+        Err(e) ->
+            print(f"bind error: {e}")
+            return 1
+
+# --- Built-in self-test (records + compression attacks) ---
+
+def make_query(id: U16, qname: str, qtype: U16) -> bytes.ByteView:
+    hdr = encode_header(id, 256, 1, 0, 0, 0)
+    q = encode_dns_name(qname).concat(bytes.u16_be(qtype)).concat(bytes.u16_be(1))
+    return hdr.concat(q)
+
+def udp_query(port: ValidPort, pkt: bytes.ByteView) -> Result[bytes.ByteView, str]:
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(u) ->
+            res: Result[bytes.ByteView, str] = Err("timeout")
+            match u.send_to(pkt, "127.0.0.1", port):
+                Ok(_) ->
+                    match u.recv_from(65535, timeout_ms=2000):
+                        Ok(dg) -> res = Ok(dg.data)
+                        Err(e) -> res = Err(e)
+                Err(e) ->
+                    res = Err(e)
+            u.close()
+            return res
+        Err(e) ->
+            return Err(e)
+
+def check_rcode_and_ancount(resp: bytes.ByteView, want_id: U16, want_rcode: int, want_an: int) -> bool:
+    if resp.len() < 12 or resp.len() > 65535:
+        return False
+    h = parse_header(resp)
+    if not h.ok:
+        return False
+    rcode = h.flags & 15
+    qr = (h.flags >> 15) & 1
+    return h.id == want_id and qr == 1 and rcode == want_rcode and h.ancount == want_an
+
+def run_self_test() -> int:
+    # Exercise both workflow paths
+    wf_ok = run_workflow DnsQueryFlow(True)
+    wf_rej = run_workflow DnsQueryFlow(False)
+    if not wf_ok:
+        print("workflow valid path failed")
+        return 1
+    if wf_rej:
+        print("workflow invalid path failed")
+        return 1
+
+    z = build_default_zone()
+    match sock.bind_udp("127.0.0.1", 0):
+        Ok(srv) ->
+            p = srv.port()
+            if p < 1 or p > 65535:
+                srv.close()
+                print("invalid bound port")
+                return 1
+            port: ValidPort = p
+            sf = conc.Mutex[bool](False)
+            pool = conc.ThreadPool(workers=1, queue_cap=4)
+            fut = pool.submit(() => serve_dns_loop(own srv, z, sf))
+
+            ok = True
+
+            # 1. Mixed-case A record query
+            match udp_query(port, make_query(1001, "Example.ANIMA", 1)):
+                Ok(r) ->
+                    if not check_rcode_and_ancount(r, 1001, 0, 1):
+                        print("A query failed")
+                        ok = False
+                Err(e) ->
+                    print(f"A query err: {e}")
+                    ok = False
+
+            # 2. AAAA record query
+            if ok:
+                match udp_query(port, make_query(1002, "example.anima", 28)):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1002, 0, 1):
+                            print("AAAA query failed")
+                            ok = False
+                    Err(e) ->
+                        print(f"AAAA query err: {e}")
+                        ok = False
+
+            # 3. CNAME + A chain query (www.example.anima -> example.anima)
+            if ok:
+                match udp_query(port, make_query(1003, "www.example.anima", 1)):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1003, 0, 2):
+                            print("CNAME+A chain failed")
+                            ok = False
+                    Err(e) ->
+                        print(f"CNAME+A err: {e}")
+                        ok = False
+
+            # 4. TXT record query
+            if ok:
+                match udp_query(port, make_query(1004, "example.anima", 16)):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1004, 0, 1):
+                            print("TXT query failed")
+                            ok = False
+                    Err(e) ->
+                        print(f"TXT query err: {e}")
+                        ok = False
+
+            # 5. NODATA (existing name, absent RR type) -> NOERROR + 0 answers
+            if ok:
+                match udp_query(port, make_query(1005, "ns1.example.anima", 16)):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1005, 0, 0):
+                            print("NODATA query failed")
+                            ok = False
+                    Err(e) ->
+                        print(f"NODATA err: {e}")
+                        ok = False
+
+            # 6. NXDOMAIN -> RCODE=3
+            if ok:
+                match udp_query(port, make_query(1006, "nope.example.anima", 1)):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1006, 3, 0):
+                            print("NXDOMAIN query failed")
+                            ok = False
+                    Err(e) ->
+                        print(f"NXDOMAIN err: {e}")
+                        ok = False
+
+            # 7. Malicious compression self-loop (0xC0 0x0C at offset 12) -> FORMERR (RCODE=1)
+            if ok:
+                loop_pkt = encode_header(1007, 256, 1, 0, 0, 0).concat(bytes.u8(0xC0)).concat(bytes.u8(0x0C)).concat(bytes.u16_be(1)).concat(bytes.u16_be(1))
+                match udp_query(port, loop_pkt):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1007, 1, 0):
+                            print("self-loop compression attack not rejected")
+                            ok = False
+                    Err(e) ->
+                        print(f"self-loop err: {e}")
+                        ok = False
+
+            # 8. Malicious 2-node compression cycle (offset 12 -> 14, offset 14 -> 12) -> FORMERR
+            if ok:
+                cyc_pkt = encode_header(1008, 256, 1, 0, 0, 0).concat(bytes.u8(0xC0)).concat(bytes.u8(0x0E)).concat(bytes.u8(0xC0)).concat(bytes.u8(0x0C)).concat(bytes.u16_be(1)).concat(bytes.u16_be(1))
+                match udp_query(port, cyc_pkt):
+                    Ok(r) ->
+                        if not check_rcode_and_ancount(r, 1008, 1, 0):
+                            print("2-cycle compression attack not rejected")
+                            ok = False
+                    Err(e) ->
+                        print(f"2-cycle err: {e}")
+                        ok = False
+
+            # 9. Valid backward compression pointer inside parse_dns_name unit check:
+            #    offset 12: "anima\0" (7 bytes -> offset 19)
+            #    offset 19: "example" + ptr(12) -> "example.anima"
+            if ok:
+                comp_pkt = encode_header(1009, 256, 1, 0, 0, 0).concat(encode_dns_name("anima")).concat(bytes.u8(7)).concat(bytes.from_str("example")).concat(bytes.u8(0xC0)).concat(bytes.u8(0x0C))
+                if comp_pkt.len() <= 65535 and 19 <= comp_pkt.len():
+                    nr = parse_dns_name(comp_pkt, 19)
+                    if not nr.ok or nr.name != "example.anima" or nr.next != comp_pkt.len():
+                        print(f"valid compression parse failed: ok={nr.ok} name={nr.name} err={nr.err}")
+                        ok = False
+
+            sf.set(True)
+            _ = fut.await()
+            pool.shutdown()
+
+            if ok:
+                print("dns_server ok")
+                return 0
+            return 1
+        Err(e) ->
+            print(f"bind error: {e}")
+            return 1
+
+def parse_port_str(s: str) -> Result[PortNum, str]:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 5:
+        return Err(f"invalid port: {s}")
+    acc = 0
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 100_000
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b < 48 or b > 57:
+            return Err(f"invalid port: {s}")
+        if acc >= 10_000:
+            return Err(f"invalid port: {s}")
+        acc = acc * 10 + (b - 48)
+        i += 1
+    if acc > 65535:
+        return Err(f"port out of range: {s}")
+    return Ok(acc)
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 4 and args[1] == "server":
+        host = args[2]
+        match parse_port_str(args[3]):
+            Ok(p) -> return run_standalone_server(host, p)
+            Err(e) ->
+                print(e)
+                return 1
+    return run_self_test()
