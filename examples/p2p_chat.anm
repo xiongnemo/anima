@@ -332,20 +332,22 @@ entity WsFrameResult:
     err: str
 
 def build_ws_frame(opcode: int[0..15], payload: bytes.ByteView) -> bytes.ByteView:
-    requires: payload.len() <= 65_535
+    requires: payload.len() <= 4_194_304
     plen = payload.len()
     b0: U8 = (128 | opcode) & 255
     hdr = bytes.u8(b0)
     if plen < 126:
         hdr = hdr.concat(bytes.u8(plen))
-    else:
+    elif plen <= 65_535:
         hdr = hdr.concat(bytes.u8(126)).concat(bytes.u16_be(plen))
+    else:
+        hdr = hdr.concat(bytes.u8(127)).concat(bytes.u32_be(0)).concat(bytes.u32_be(plen))
     return hdr.concat(payload)
 
 def build_ws_text_frame(text: str) -> bytes.ByteView:
     pbv = bytes.from_str(text)
-    if pbv.len() > 65_535:
-        pbv = pbv.slice(0, 65_535)
+    if pbv.len() > 4_194_304:
+        pbv = bytes.from_str("{\"error\":\"snapshot too large\"}")
     return build_ws_frame(1, pbv)
 
 def parse_ws_frame(bv: bytes.ByteView, start: int) -> WsFrameResult:

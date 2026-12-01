@@ -51,4 +51,5 @@ All three verification kernels pass (`660` SPARK VCs, `0` failed, `0` unknown; `
 - **NAT traversal and internet-scale mesh routing**: nodes communicate directly over UDP (`host:p2p_port`) on reachable addresses without STUN/ICE/TURN hole-punching or DHT routing.
 - **Peer authentication and transport encryption**: UDP gossip and HTTP/WebSocket run in plaintext (`ws://` / `http://`) without TLS or cryptographic message signatures.
 - **Unbounded history / UDP packet size**: anti-entropy sync bundles delivered history into a single JSON UDP packet (`<= 60_000` bytes); long-running rooms would require paginated sync or compaction.
-- **WebSocket binary/fragmented frames and payloads > 65,535 bytes**: `parse_ws_frame` handles single-frame text/ping/close frames up to 65,535 bytes and rejects 64-bit extended lengths or embedded NUL bytes.
+- **WebSocket binary/fragmented frames and large client frames**: `parse_ws_frame` handles single-frame text/ping/close client frames up to 65,535 bytes and rejects 64-bit extended client lengths or embedded NUL bytes; server-to-client state snapshots support 7-bit, 16-bit, and 64-bit RFC 6455 frame lengths up to 4 MiB.
+- **No persistence**: message history and vector clocks are in-memory only; restarting a node with the same name clears its local clock until peers sync history.
