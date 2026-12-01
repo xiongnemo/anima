@@ -204,15 +204,18 @@ static void an_cond_broadcast(an_cond_t *c) { WakeAllConditionVariable(c); }
 typedef HANDLE an_thread_t;
 typedef struct { void *(*fn)(void *); void *arg; } AnThreadStart;
 static unsigned __stdcall an_thread_trampoline(void *p) {
-    struct GC_stack_base sb;
-    GC_get_stack_base(&sb);
-    GC_register_my_thread(&sb);
+    int reg = GC_DUPLICATE;
+    if (!GC_thread_is_registered()) {
+        struct GC_stack_base sb;
+        GC_get_stack_base(&sb);
+        reg = GC_register_my_thread(&sb);
+    }
     AnThreadStart *s = (AnThreadStart *)p;
     void *(*fn)(void *) = s->fn;
     void *arg = s->arg;
     GC_FREE(s);
     fn(arg);
-    GC_unregister_my_thread();
+    if (reg == GC_SUCCESS) GC_unregister_my_thread();
     return 0;
 }
 static int an_thread_create(an_thread_t *t, void *(*fn)(void *), void *arg) {
