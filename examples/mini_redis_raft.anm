@@ -518,6 +518,8 @@ def validate_write_cmd(op: str, args: list[str]) -> str:
 
 def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:
     n = len(args)
+    if op == "__NOOP__" and n == 0:
+        return ""
     if op == "PING":
         if n == 1:
             return resp_simple("PONG")
@@ -752,8 +754,15 @@ def handle_rvr(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: Raft
     if nv2:
         vc += 1
     if vc >= 2:
-        log_n = clamp_log_idx(len(cur.log))
-        ni: NextIdx = log_n + 1
+        # Raft §8: append a current-term no-op entry so prior-term committed entries
+        # advance commit_index as soon as a quorum acknowledges the new leader.
+        new_log = cur.log
+        if len(new_log) < 999_999:
+            new_log = new_log.append(LogEntry(term=cur.term, op="__NOOP__", args=[]))
+        log_n = clamp_log_idx(len(new_log))
+        ni: NextIdx = 1
+        if log_n >= 1:
+            ni = log_n
         nm0: LogIdx = 0
         nm1: LogIdx = 0
         nm2: LogIdx = 0
@@ -764,6 +773,7 @@ def handle_rvr(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: Raft
         else:
             nm2 = log_n
         cur = cur with {
+            log: new_log,
             role: 2, leader_id: cfg.node_id,
             n0: ni, n1: ni, n2: ni,
             m0: nm0, m1: nm1, m2: nm2,
