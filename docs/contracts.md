@@ -204,3 +204,12 @@ The prover is pure Go, with no external solver:
 - a CDCL SAT solver (two watched literals, first-UIP learning);
 - an exact rational simplex after Dutertre and de Moura (`math/big.Rat`);
 - integer branch and bound.
+
+## Bounded relational models (`model`)
+
+A top-level `model Name:` block checks Alloy-style structural properties over declared `entity` and `rel` graphs up to a finite atom scope per entity (`scope N` or `scope Entity=N, ...`, `1..8`, default `4`), compiled directly to CNF and solved by Anima's CDCL SAT solver:
+
+- `fact <formula>`: relational constraint assumed for all instances (including built-in predicates `acyclic`, `irreflexive`, `reflexive`, `symmetric`, `antisymmetric`, `transitive`, `injective`, `surjective`, `functional`, `total`, quantifiers `forall` / `exists` / `no`, navigation `.r` / `.~r` / `.^r` / `.*r`, set ops `|` / `&` / `-`, and `in` / `not in` / `subset` / `empty` / `nonempty`).
+- Non-vacuity: every `model` is automatically checked for at least one non-empty witness satisfying its `rel` multiplicities and `fact`s.
+- `assert Name: <formula>`: proved within scope (UNSAT for negation) or rejected with a concrete finite counterexample graph.
+- `run Name: <formula>`: verified to admit at least one concrete witness instance within scope.

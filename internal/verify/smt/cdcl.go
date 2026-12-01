@@ -331,3 +331,27 @@ func (s *cdclSolver) solveSAT() bool {
 		}
 	}
 }
+
+// SolveCNF solves a propositional CNF formula over 1-indexed variables 1..numVars.
+// Each clause is a slice of non-zero signed literals (+v or -v).
+// Returns (true, model) with len(model) == numVars+1 (1-indexed) if satisfiable,
+// or (false, nil) if unsatisfiable.
+func SolveCNF(numVars int, clauses [][]int) (bool, []bool) {
+	if numVars < 0 {
+		numVars = 0
+	}
+	s := newCDCL(numVars)
+	for _, cl := range clauses {
+		if !s.addClause(cl) {
+			return false, nil
+		}
+	}
+	if !s.solveSAT() {
+		return false, nil
+	}
+	model := make([]bool, numVars+1)
+	for v := 1; v <= numVars; v++ {
+		model[v] = s.assigns[v] == 1
+	}
+	return true, model
+}
