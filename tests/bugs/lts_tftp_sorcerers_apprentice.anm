@@ -1,0 +1,70 @@
+# Classic RFC 1350 Sorcerer's Apprentice bug: an RRQ sender that transitions
+# back to Sending (retransmitting DATA) upon receiving a duplicate ACK violates
+# the RFC 1123 §4.2.3.1 safety property `NoSorcererApprentice`.
+
+monitor BuggyRrqSender:
+    block: control int[1..3] = 1
+    retries: control int[0..2] = 0
+
+    state Sending:
+        invariant: block >= 1 and block <= 3 and retries >= 0 and retries <= 2
+        on send_data -> WaitAck:
+            retries = 0
+
+    state WaitAck:
+        invariant: block >= 1 and block <= 3 and retries >= 0 and retries <= 2
+        on recv_ack_cur when block < 3 -> Sending:
+            block = block + 1
+            retries = 0
+        on recv_ack_cur when block == 3 -> Done:
+            retries = 0
+        # BUG: RFC 1350 naive retransmit on duplicate ACK -> Sorcerer's Apprentice!
+        on recv_dup_ack -> Sending:
+            retries = retries
+        on timeout_retransmit when retries < 2 -> WaitAck:
+            retries = retries + 1
+        on timeout_abort when retries == 2 -> Done:
+            retries = 0
+
+    state Done:
+        invariant: block >= 1 and block <= 3 and retries == 0
+        on reset -> Sending:
+            block = 1
+            retries = 0
+
+machine LossyDupNet:
+    state Active:
+        on sender.send_data -> Active
+        on sender.recv_ack_cur -> Active
+        on sender.recv_dup_ack -> Active
+        on sender.timeout_retransmit -> Active
+        on sender.timeout_abort -> Active
+        on sender.reset -> Active
+
+property NoSorcererApprentice:
+    state Ready:
+        on send_data -> Waiting
+        on reset -> Ready
+    state Waiting:
+        on recv_dup_ack -> AfterDupAck
+        on recv_ack_cur -> Ready
+        on timeout_retransmit -> Waiting
+        on timeout_abort -> Finished
+    state AfterDupAck:
+        on recv_dup_ack -> AfterDupAck
+        on recv_ack_cur -> Ready
+        on timeout_retransmit -> Waiting
+        on timeout_abort -> Finished
+    state Finished:
+        on reset -> Ready
+
+system SorcererApprenticeBug:
+    compose:
+        net: LossyDupNet
+        sender: BuggyRrqSender
+    check:
+        deadlock_free
+        satisfies NoSorcererApprentice
+
+def main() -> int:
+    return 0

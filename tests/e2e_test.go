@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,8 +37,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 10 {
-		t.Fatalf("expected 10 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 11 {
+		t.Fatalf("expected 11 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -289,6 +290,7 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/lts_step_before_its_choice.anm", `PROPERTY NeverProbes VIOLATED (ERROR=-1): action "probe"`},
 		{"../tests/bugs/lts_choice_after_merge.anm", `PROPERTY NeverEnds VIOLATED (ERROR=-1): action "fin"`},
 		{"../tests/bugs/lts_stun_filter_test_after_mapping_test.anm", `PROPERTY FilterFirst VIOLATED (ERROR=-1): action "change_both" illegal in property state "Mapping"`},
+		{"../tests/bugs/lts_tftp_sorcerers_apprentice.anm", `PROPERTY NoSorcererApprentice VIOLATED (ERROR=-1): action "send_data" illegal in property state "AfterDupAck"`},
 		{"../tests/bugs/lts_join_before_its_choice.anm", `PROPERTY NeverJoins VIOLATED (ERROR=-1): action "join_both"`},
 		{"../tests/bugs/lts_part_named_in_action_runs_alone.anm", "DEADLOCK at state 4 [f0=Taken, f1=Taken, a=H, b=H]"},
 		{"../tests/bugs/sema_monitor_guard_calls_function.anm", "is not worked out in a model"},
@@ -3655,6 +3657,360 @@ func TestE2EDnsServer(t *testing.T) {
 	t.Run("vm", func(t *testing.T) {
 		p := pickUDPPort()
 		runAgainst(t, "vm", exec.Command(animaBin, "run", "../examples/dns_server.anm", "--", "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
+	t.Run("native", func(t *testing.T) {
+		p := pickUDPPort()
+		runAgainst(t, "native", exec.Command(nativeBin, "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
+	})
+}
+
+func TestE2ETftpServer(t *testing.T) {
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+	nativeBin := filepath.Join(tmp, "tftp_server_native")
+
+	buildCmd := exec.Command(animaBin, "build", "-o", nativeBin, "../examples/tftp_server.anm")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("native build tftp_server failed: %v\n%s", err, string(out))
+	}
+
+	pickUDPPort := func() int {
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen udp: %v", err)
+		}
+		port := pc.LocalAddr().(*net.UDPAddr).Port
+		pc.Close()
+		return port
+	}
+
+	makeReq := func(op uint16, name, mode string) []byte {
+		var buf bytes.Buffer
+		_ = binary.Write(&buf, binary.BigEndian, op)
+		buf.WriteString(name)
+		buf.WriteByte(0)
+		buf.WriteString(mode)
+		buf.WriteByte(0)
+		return buf.Bytes()
+	}
+	makeAck := func(blk uint16) []byte {
+		b := make([]byte, 4)
+		binary.BigEndian.PutUint16(b[0:2], 4)
+		binary.BigEndian.PutUint16(b[2:4], blk)
+		return b
+	}
+	makeData := func(blk uint16, payload []byte) []byte {
+		b := make([]byte, 4+len(payload))
+		binary.BigEndian.PutUint16(b[0:2], 3)
+		binary.BigEndian.PutUint16(b[2:4], blk)
+		copy(b[4:], payload)
+		return b
+	}
+	pattern := func(n int) []byte {
+		out := make([]byte, n)
+		for i := 0; i < n; i++ {
+			out[i] = byte(i & 0xFF)
+		}
+		return out
+	}
+
+	tftpRRQ := func(port int, name, mode string) ([]byte, uint16, int, error) {
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		defer conn.Close()
+		srvAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+		if _, err := conn.WriteTo(makeReq(1, name, mode), srvAddr); err != nil {
+			return nil, 0, 0, err
+		}
+		var out bytes.Buffer
+		expected := uint16(1)
+		blocks := 0
+		buf := make([]byte, 2048)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				return nil, 0, blocks, err
+			}
+			if n < 4 {
+				return nil, 0, blocks, fmt.Errorf("short packet len=%d", n)
+			}
+			op := binary.BigEndian.Uint16(buf[0:2])
+			if op == 5 {
+				return nil, binary.BigEndian.Uint16(buf[2:4]), blocks, nil
+			}
+			if op != 3 {
+				return nil, 0, blocks, fmt.Errorf("unexpected opcode %d", op)
+			}
+			blk := binary.BigEndian.Uint16(buf[2:4])
+			if blk != expected {
+				return nil, 0, blocks, fmt.Errorf("got block %d want %d", blk, expected)
+			}
+			payload := buf[4:n]
+			out.Write(payload)
+			blocks++
+			if _, err := conn.WriteTo(makeAck(blk), from); err != nil {
+				return nil, 0, blocks, err
+			}
+			if len(payload) < 512 {
+				return out.Bytes(), 0, blocks, nil
+			}
+			expected++
+		}
+	}
+
+	tftpWRQ := func(port int, name, mode string, data []byte, dupBlock1 bool) (uint16, error) {
+		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+		defer conn.Close()
+		srvAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+		if _, err := conn.WriteTo(makeReq(2, name, mode), srvAddr); err != nil {
+			return 0, err
+		}
+		buf := make([]byte, 2048)
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		n, tidAddr, err := conn.ReadFrom(buf)
+		if err != nil {
+			return 0, err
+		}
+		if n < 4 {
+			return 0, fmt.Errorf("short ack0 len=%d", n)
+		}
+		op := binary.BigEndian.Uint16(buf[0:2])
+		if op == 5 {
+			return binary.BigEndian.Uint16(buf[2:4]), nil
+		}
+		if op != 4 || binary.BigEndian.Uint16(buf[2:4]) != 0 {
+			return 0, fmt.Errorf("expected ACK(0), got op=%d blk=%d", op, binary.BigEndian.Uint16(buf[2:4]))
+		}
+		block := uint16(1)
+		offset := 0
+		for {
+			end := offset + 512
+			if end > len(data) {
+				end = len(data)
+			}
+			chunk := data[offset:end]
+			if _, err := conn.WriteTo(makeData(block, chunk), tidAddr); err != nil {
+				return 0, err
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			n, _, err := conn.ReadFrom(buf)
+			if err != nil {
+				return 0, err
+			}
+			if n < 4 {
+				return 0, fmt.Errorf("short ack len=%d", n)
+			}
+			op := binary.BigEndian.Uint16(buf[0:2])
+			if op == 5 {
+				return binary.BigEndian.Uint16(buf[2:4]), nil
+			}
+			if op != 4 || binary.BigEndian.Uint16(buf[2:4]) != block {
+				return 0, fmt.Errorf("expected ACK(%d), got op=%d blk=%d", block, op, binary.BigEndian.Uint16(buf[2:4]))
+			}
+			// Optionally resend duplicate DATA(1) and verify server re-ACKs ACK(1)
+			if dupBlock1 && block == 1 {
+				if _, err := conn.WriteTo(makeData(1, chunk), tidAddr); err != nil {
+					return 0, err
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+				n2, _, err := conn.ReadFrom(buf)
+				if err != nil {
+					return 0, fmt.Errorf("duplicate DATA(1) re-ACK failed: %w", err)
+				}
+				if n2 < 4 || binary.BigEndian.Uint16(buf[0:2]) != 4 || binary.BigEndian.Uint16(buf[2:4]) != 1 {
+					return 0, fmt.Errorf("duplicate DATA(1) expected ACK(1), got %x", buf[:n2])
+				}
+			}
+			if len(chunk) < 512 {
+				return 0, nil
+			}
+			offset = end
+			block++
+		}
+	}
+
+	runAgainst := func(t *testing.T, backend string, cmd *exec.Cmd, port int) {
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("%s stdout pipe: %v", backend, err)
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("%s start failed: %v", backend, err)
+		}
+		defer func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}()
+
+		ready := make(chan string, 1)
+		go func() {
+			sc := bufio.NewScanner(stdout)
+			if sc.Scan() {
+				ready <- sc.Text()
+			}
+		}()
+		select {
+		case line := <-ready:
+			if !strings.Contains(line, "tftp_server listening") {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+				t.Fatalf("%s unexpected banner: %q (stderr=%s)", backend, line, stderr.String())
+			}
+		case <-time.After(30 * time.Second):
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("%s server did not start in time (stderr=%s)", backend, stderr.String())
+		}
+
+		// 1. RRQ hello.txt (octet & netascii)
+		got, errCode, blocks, err := tftpRRQ(port, "hello.txt", "octet")
+		if err != nil || errCode != 0 || blocks != 1 || string(got) != "hello from anima tftp\nsecond line\n" {
+			t.Fatalf("%s RRQ hello.txt octet = (%q, errCode=%d, blocks=%d, err=%v)", backend, string(got), errCode, blocks, err)
+		}
+		got, errCode, blocks, err = tftpRRQ(port, "hello.txt", "netascii")
+		if err != nil || errCode != 0 || blocks != 1 || string(got) != "hello from anima tftp\r\nsecond line\r\n" {
+			t.Fatalf("%s RRQ hello.txt netascii = (%q, errCode=%d, blocks=%d, err=%v)", backend, string(got), errCode, blocks, err)
+		}
+
+		// 2. RRQ empty.bin (0B -> 1 block), exact512.bin (512B -> 2 blocks with 0B terminator), multi.bin (1300B -> 3 blocks)
+		got, errCode, blocks, err = tftpRRQ(port, "empty.bin", "octet")
+		if err != nil || errCode != 0 || blocks != 1 || len(got) != 0 {
+			t.Fatalf("%s RRQ empty.bin = (len=%d, errCode=%d, blocks=%d, err=%v)", backend, len(got), errCode, blocks, err)
+		}
+		got, errCode, blocks, err = tftpRRQ(port, "exact512.bin", "octet")
+		if err != nil || errCode != 0 || blocks != 2 || !bytes.Equal(got, pattern(512)) {
+			t.Fatalf("%s RRQ exact512.bin = (len=%d, errCode=%d, blocks=%d, err=%v)", backend, len(got), errCode, blocks, err)
+		}
+		got, errCode, blocks, err = tftpRRQ(port, "multi.bin", "octet")
+		if err != nil || errCode != 0 || blocks != 3 || !bytes.Equal(got, pattern(1300)) {
+			t.Fatalf("%s RRQ multi.bin = (len=%d, errCode=%d, blocks=%d, err=%v)", backend, len(got), errCode, blocks, err)
+		}
+
+		// 3. Sorcerer's Apprentice duplicate-ACK + unknown TID + timeout retransmit test
+		func() {
+			conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("%s dup-ack socket: %v", backend, err)
+			}
+			defer conn.Close()
+			srvAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+			_, _ = conn.WriteTo(makeReq(1, "multi.bin", "octet"), srvAddr)
+			buf := make([]byte, 2048)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, tidAddr, err := conn.ReadFrom(buf)
+			if err != nil || n != 516 || binary.BigEndian.Uint16(buf[2:4]) != 1 {
+				t.Fatalf("%s dup-ack DATA(1): n=%d err=%v", backend, n, err)
+			}
+			_, _ = conn.WriteTo(makeAck(1), tidAddr)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, _, err = conn.ReadFrom(buf)
+			if err != nil || n != 516 || binary.BigEndian.Uint16(buf[2:4]) != 2 {
+				t.Fatalf("%s dup-ack DATA(2): n=%d err=%v", backend, n, err)
+			}
+			// Send 3 duplicate ACK(1) packets: server MUST NOT retransmit DATA(2)
+			for i := 0; i < 3; i++ {
+				_, _ = conn.WriteTo(makeAck(1), tidAddr)
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+			if nExtra, _, err := conn.ReadFrom(buf); err == nil {
+				t.Fatalf("%s Sorcerer's Apprentice violation: got unprompted packet (len=%d, op=%d, blk=%d) after dup ACK(1)",
+					backend, nExtra, binary.BigEndian.Uint16(buf[0:2]), binary.BigEndian.Uint16(buf[2:4]))
+			}
+			// Intruder from wrong TID must get ERROR(5) without killing transfer
+			bad, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("%s intruder socket: %v", backend, err)
+			}
+			defer bad.Close()
+			_, _ = bad.WriteTo(makeAck(2), tidAddr)
+			_ = bad.SetReadDeadline(time.Now().Add(2 * time.Second))
+			nErr, _, err := bad.ReadFrom(buf)
+			if err != nil || nErr < 5 || binary.BigEndian.Uint16(buf[0:2]) != 5 || binary.BigEndian.Uint16(buf[2:4]) != 5 {
+				t.Fatalf("%s unknown TID expected ERROR(5), got (n=%d, err=%v)", backend, nErr, err)
+			}
+			// Wait for timeout retransmission of DATA(2)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, _, err = conn.ReadFrom(buf)
+			if err != nil || n != 516 || binary.BigEndian.Uint16(buf[0:2]) != 3 || binary.BigEndian.Uint16(buf[2:4]) != 2 {
+				t.Fatalf("%s expected timeout retransmit DATA(2), got (n=%d, err=%v)", backend, n, err)
+			}
+			// ACK(2) -> DATA(3) -> ACK(3)
+			_, _ = conn.WriteTo(makeAck(2), tidAddr)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, _, err = conn.ReadFrom(buf)
+			if err != nil || n != 4+276 || binary.BigEndian.Uint16(buf[2:4]) != 3 {
+				t.Fatalf("%s expected DATA(3) len 280, got (n=%d, err=%v)", backend, n, err)
+			}
+			_, _ = conn.WriteTo(makeAck(3), tidAddr)
+		}()
+
+		// 4. WRQ exact 1024B (2 full blocks + 0B terminator) with duplicate DATA(1) + RRQ read-back
+		up1024 := pattern(1024)
+		if ec, err := tftpWRQ(port, "go_upload.bin", "octet", up1024, true); err != nil || ec != 0 {
+			t.Fatalf("%s WRQ go_upload.bin = (errCode=%d, err=%v)", backend, ec, err)
+		}
+		got, errCode, blocks, err = tftpRRQ(port, "go_upload.bin", "octet")
+		if err != nil || errCode != 0 || blocks != 3 || !bytes.Equal(got, up1024) {
+			t.Fatalf("%s RRQ go_upload.bin = (len=%d, errCode=%d, blocks=%d, err=%v)", backend, len(got), errCode, blocks, err)
+		}
+
+		// 5. WRQ netascii (CRLF -> LF) + RRQ octet read-back
+		if ec, err := tftpWRQ(port, "go_netascii.txt", "netascii", []byte("alpha\r\nbeta\r\n"), false); err != nil || ec != 0 {
+			t.Fatalf("%s WRQ go_netascii.txt = (errCode=%d, err=%v)", backend, ec, err)
+		}
+		got, errCode, _, err = tftpRRQ(port, "go_netascii.txt", "octet")
+		if err != nil || errCode != 0 || string(got) != "alpha\nbeta\n" {
+			t.Fatalf("%s RRQ go_netascii.txt = (%q, errCode=%d, err=%v)", backend, string(got), errCode, err)
+		}
+
+		// 6. Error codes: 1 (not found), 2 (access violation), 4 (illegal mode), 6 (file exists)
+		if _, ec, _, err := tftpRRQ(port, "missing.txt", "octet"); err != nil || ec != 1 {
+			t.Fatalf("%s missing file want ERROR 1, got (%d, %v)", backend, ec, err)
+		}
+		if _, ec, _, err := tftpRRQ(port, "../etc/passwd", "octet"); err != nil || ec != 2 {
+			t.Fatalf("%s traversal want ERROR 2, got (%d, %v)", backend, ec, err)
+		}
+		if _, ec, _, err := tftpRRQ(port, "/etc/passwd", "octet"); err != nil || ec != 2 {
+			t.Fatalf("%s abs path want ERROR 2, got (%d, %v)", backend, ec, err)
+		}
+		if _, ec, _, err := tftpRRQ(port, "hello.txt", "mail"); err != nil || ec != 4 {
+			t.Fatalf("%s mail mode want ERROR 4, got (%d, %v)", backend, ec, err)
+		}
+		if ec, err := tftpWRQ(port, "hello.txt", "octet", []byte("overwrite"), false); err != nil || ec != 6 {
+			t.Fatalf("%s existing WRQ want ERROR 6, got (%d, %v)", backend, ec, err)
+		}
+
+		// 7. Concurrent RRQs from 4 goroutines
+		var wg sync.WaitGroup
+		errCh := make(chan error, 4)
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				b, ec, _, e := tftpRRQ(port, "multi.bin", "octet")
+				if e != nil || ec != 0 || !bytes.Equal(b, pattern(1300)) {
+					errCh <- fmt.Errorf("concurrent RRQ failed: len=%d ec=%d err=%v", len(b), ec, e)
+				}
+			}()
+		}
+		wg.Wait()
+		close(errCh)
+		for e := range errCh {
+			t.Fatalf("%s %v", backend, e)
+		}
+	}
+
+	t.Run("vm", func(t *testing.T) {
+		p := pickUDPPort()
+		runAgainst(t, "vm", exec.Command(animaBin, "run", "../examples/tftp_server.anm", "--", "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
 	})
 	t.Run("native", func(t *testing.T) {
 		p := pickUDPPort()
