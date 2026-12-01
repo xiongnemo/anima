@@ -185,6 +185,39 @@ func sockRecv(h *HandleValue, maxBytes int64) Value {
 	return textRead(buf[:n])
 }
 
+func sockSendBytes(h *HandleValue, data Value) Value {
+	if h.Closed {
+		return VErr("socket closed")
+	}
+	var raw []byte
+	if data.Handle != nil {
+		raw = data.Handle.Bytes
+	}
+	_ = h.Conn.SetWriteDeadline(time.Now().Add(sockIOTime))
+	n, err := h.Conn.Write(raw)
+	if err != nil {
+		return VErr(err.Error())
+	}
+	return VOk(VInt(int64(n)))
+}
+
+func sockRecvBytes(h *HandleValue, maxBytes int64, timeoutMs int) Value {
+	if h.Closed {
+		return VErr("socket closed")
+	}
+	maxBytes = sema.Within(maxBytes, 1, sema.MaxRecvText)
+	if timeoutMs < 1 {
+		timeoutMs = 1
+	}
+	_ = h.Conn.SetReadDeadline(time.Now().Add(time.Duration(timeoutMs) * time.Millisecond))
+	buf := make([]byte, maxBytes)
+	n, err := h.Conn.Read(buf)
+	if err != nil && n == 0 {
+		return VErr(err.Error())
+	}
+	return VOk(viewOf(append([]byte(nil), buf[:n]...)))
+}
+
 // A UDP socket is of the family of the address it is bound at, and sends
 // to and hears from that family alone.
 

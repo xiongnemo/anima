@@ -559,6 +559,11 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 				maxB = args[0].Int
 			}
 			return sockRecv(h, maxB), nil
+		case "send_bytes":
+			return sockSendBytes(h, args[0]), nil
+		case "recv_bytes":
+			ms := extractTimeoutMsFromMethod(cm, args, 1, 5000)
+			return sockRecvBytes(h, args[0].Int, ms), nil
 		case "close":
 			h.Close()
 			return VVoid(), nil

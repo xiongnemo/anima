@@ -123,9 +123,11 @@ var stdSigs = map[string]stdSig{
 	"sock.TcpListener.accept": sig().withTimeout(),
 	"sock.TcpListener.close":  sig(),
 
-	"sock.TcpStream.send_text": sig(strP("text")),
-	"sock.TcpStream.recv_text": sig(intP("max_bytes").within(1, MaxRecvText).maybe()),
-	"sock.TcpStream.close":     sig(),
+	"sock.TcpStream.send_text":  sig(strP("text")),
+	"sock.TcpStream.recv_text":  sig(intP("max_bytes").within(1, MaxRecvText).maybe()),
+	"sock.TcpStream.send_bytes": sig(viewP("data")),
+	"sock.TcpStream.recv_bytes": sig(intP("max_bytes").within(1, MaxRecvText)).withTimeout(),
+	"sock.TcpStream.close":      sig(),
 
 	"sock.UdpSocket.port":      sig(),
 	"sock.UdpSocket.send_to":   sig(viewP("data"), strP("host"), intP("port").within(1, 65535)),

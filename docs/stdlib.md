@@ -57,6 +57,8 @@ A channel, a mutex and a future hold one type: [language.md](language.md#handles
 | `listener.accept` | `timeout_ms=` |
 | `stream.send_text` | `text` |
 | `stream.recv_text` | `max_bytes?` |
+| `stream.send_bytes` | `data` |
+| `stream.recv_bytes` | `max_bytes`, `timeout_ms=` |
 | `stream.close` | |
 | `sock.bind_udp` | `host`, `port` |
 | `udp.port`, `udp.close` | |
@@ -71,6 +73,7 @@ Every socket has one owner that closes it on every path; none is used after it i
 - `connect_tcp` tries each address of a name as the HTTP client does, for five seconds in all (`dial tcp 10.255.255.1:80: i/o timeout`); `::` is tried as `::1` and then as `0.0.0.0`.
 - `send_text` sends the whole text or is an `Err`; it and `recv_text` each wait five seconds at most (`read tcp 127.0.0.1:40000->127.0.0.1:8080: i/o timeout`). `accept` waits `timeout_ms`.
 - `recv_text` gives what has arrived, `max_bytes` of it at most: an `int[1..1_048_576]` the kernel proves in range (`max_bytes_bounds`), 4096 when left out. A peer that closed is `Err("EOF")`. What was received and holds a NUL byte is an `Err`, and is gone ([a `str` holds no NUL](#a-str-holds-no-nul)). It is cut by bytes, so a text may end in the middle of a character.
+- `send_bytes` sends the whole `ByteView` (including NUL bytes) within five seconds or is an `Err`. `recv_bytes` waits `timeout_ms` (`1..300_000`, `timeout_bounds`) for up to `max_bytes` (`1..1_048_576`, `max_bytes_bounds`) raw bytes as a `ByteView`, returning `Err("EOF")` when the peer closed.
 - An `Err` is in Go's words on both backends: `listen tcp4 127.0.0.1:8080: bind: address already in use`, `accept tcp4 127.0.0.1:8080: i/o timeout`, `dial tcp 127.0.0.1:1: connect: connection refused`, `write tcp 127.0.0.1:40000->127.0.0.1:8080: write: broken pipe`, `read tcp ...: read: connection reset by peer`.
 
 ### UDP

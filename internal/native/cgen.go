@@ -1675,7 +1675,7 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 	if timeoutArg == "" && len(args) >= 1 && method == "accept" {
 		timeoutArg = args[0]
 	}
-	if timeoutArg == "" && len(args) >= 2 && (method == "get" || method == "get_async" || method == "recv_from") {
+	if timeoutArg == "" && len(args) >= 2 && (method == "get" || method == "get_async" || method == "recv_from" || method == "recv_bytes") {
 		timeoutArg = args[1]
 	}
 	if timeoutArg == "" && len(args) >= 3 && method == "post" {
@@ -1704,6 +1704,10 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 			maxb = args[0]
 		}
 		return fmt.Sprintf("hdl_stream_recv(%s, (%s).u.i)", recv, maxb)
+	case "send_bytes":
+		return fmt.Sprintf("hdl_stream_send_bytes(%s, %s)", recv, args[0])
+	case "recv_bytes":
+		return fmt.Sprintf("hdl_stream_recv_bytes(%s, (%s).u.i, (%s).u.i)", recv, args[0], timeoutArg)
 	case "close", "shutdown":
 		g.line("hdl_close(%s);", recv)
 		return "v_void()"

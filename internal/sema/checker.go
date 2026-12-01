@@ -134,9 +134,11 @@ func defaultStdHandles() map[string]*TypestateSpec {
 			AcceptStates: []string{"Closed"},
 			Transitions: map[string]map[string]string{
 				"Open": {
-					"send_text": "Open",
-					"recv_text": "Open",
-					"close":     "Closed",
+					"send_text":  "Open",
+					"recv_text":  "Open",
+					"send_bytes": "Open",
+					"recv_bytes": "Open",
+					"close":      "Closed",
 				},
 			},
 		},
@@ -2498,8 +2500,8 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				}
 			}
 		}
-		if ht, ok := objTy.(*HandleType); ok && (ht.Name == "req.Session" || ht.Name == "sock.TcpListener" || ht.Name == "sock.UdpSocket") {
-			if fe.Field == "get" || fe.Field == "post" || fe.Field == "get_async" || fe.Field == "accept" || fe.Field == "recv_from" {
+		if ht, ok := objTy.(*HandleType); ok && (ht.Name == "req.Session" || ht.Name == "sock.TcpListener" || ht.Name == "sock.TcpStream" || ht.Name == "sock.UdpSocket") {
+			if fe.Field == "get" || fe.Field == "post" || fe.Field == "get_async" || fe.Field == "accept" || fe.Field == "recv_from" || fe.Field == "recv_bytes" {
 				if err := c.checkRequestsTimeout(e, fe.Field, sc); err != nil {
 					return nil, err
 				}
@@ -2742,7 +2744,7 @@ func (c *checker) checkRequestsTimeout(call *ast.CallExpr, method string, sc *sc
 	}
 	if timeoutExpr == nil {
 		// Check positional index for get(url, timeout_ms) or post(url, body, timeout_ms)
-		if (method == "get" || method == "get_async" || method == "recv_from") && len(args) >= 2 && args[1].Name == "" {
+		if (method == "get" || method == "get_async" || method == "recv_from" || method == "recv_bytes") && len(args) >= 2 && args[1].Name == "" {
 			timeoutExpr = args[1].Value
 		} else if method == "post" && len(args) >= 3 && args[2].Name == "" {
 			timeoutExpr = args[2].Value
@@ -3745,10 +3747,12 @@ func (c *checker) lookupHandleMethod(ht *HandleType, method string, span ast.Spa
 		}
 	case "sock.TcpStream":
 		switch method {
-		case "send_text":
+		case "send_text", "send_bytes":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{NewUnboundedInt(), StrType{}})}, nil
 		case "recv_text":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
+		case "recv_bytes":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&HandleType{Name: "bytes.ByteView"}, StrType{}})}, nil
 		case "close":
 			return &FuncType{Return: VoidType{}}, nil
 		}
