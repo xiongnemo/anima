@@ -327,6 +327,30 @@ func TestSemaWorkflowMergeAfters(t *testing.T) {
     step fin -> done:
         return r
 `, ""},
+		{"named attached choice with branch to merge", `
+    step a:
+        r = 1
+    choice c after a:
+        when ok -> m
+        else -> no
+    step no -> m:
+        r = 2
+    merge m after c, no -> fin
+    step fin -> done:
+        return r
+`, ""},
+		{"named attached choice that does not reach merge", `
+    step a:
+        r = 1
+    choice c after a:
+        when ok -> yes
+        else -> no
+    step yes -> done:
+        return r
+    step no -> done:
+        return r
+    merge m after c -> done
+`, `merge m is after choice "c", which does not go to "m"`},
 		{"wires join and chained merge", choice + `
     step yes -> f:
         r = 1

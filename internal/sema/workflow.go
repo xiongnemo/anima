@@ -28,6 +28,12 @@ type wfAssigned struct {
 // itself, and actually lead to m in the workflow's control flow.
 func checkWorkflowMerges(wf *ast.WorkflowDecl) error {
 	flow := ast.NewFlow(wf)
+	choiceByName := map[string]*ast.ChoiceNode{}
+	for _, n := range wf.Nodes {
+		if ch, ok := n.(*ast.ChoiceNode); ok && ch.Name != "" {
+			choiceByName[ch.Name] = ch
+		}
+	}
 	choiceReaches := func(ch *ast.ChoiceNode, target string) bool {
 		for _, br := range ch.Branches {
 			if br.Target == target {
@@ -63,8 +69,12 @@ func checkWorkflowMerges(wf *ast.WorkflowDecl) error {
 					}
 					return fmt.Errorf("%s: merge %s is after step %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
 				}
-			case flow.Choice(af) != nil:
-				if !choiceReaches(flow.Choice(af), mn.Name) {
+			case flow.Choice(af) != nil || choiceByName[af] != nil:
+				ch := flow.Choice(af)
+				if ch == nil {
+					ch = choiceByName[af]
+				}
+				if !choiceReaches(ch, mn.Name) {
 					return fmt.Errorf("%s: merge %s is after choice %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
 				}
 			case flow.Fork(af) != nil:
