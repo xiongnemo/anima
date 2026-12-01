@@ -94,6 +94,7 @@ entity Store:
     invariant: ops >= 0
 
 entity Command:
+    is_stop: bool
     op: str
     arg1: str
     arg2: str
@@ -351,7 +352,7 @@ def store_actor(ch: conc.Channel[Command]) -> int:
     while not done:
         match ch.recv():
             Some(cmd) ->
-                if cmd.op == "__STOP__":
+                if cmd.is_stop:
                     _ = cmd.reply_ch.send(resp_int(st.ops))
                     done = True
                 else:
@@ -376,7 +377,7 @@ def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
         a2 = args[2]
         has2 = True
     reply_ch = conc.Channel[str](cap=1)
-    cmd = Command(op=op, arg1=a1, arg2=a2, has_arg1=has1, has_arg2=has2, reply_ch=reply_ch)
+    cmd = Command(is_stop=False, op=op, arg1=a1, arg2=a2, has_arg1=has1, has_arg2=has2, reply_ch=reply_ch)
     if not store_ch.send(cmd):
         reply_ch.close()
         return resp_err("store unavailable")
@@ -613,7 +614,7 @@ def self_test() -> int:
             clients.shutdown()
             workers.shutdown()
             stop_reply = conc.Channel[str](cap=1)
-            sent_stop = store_ch.send(Command(op="__STOP__", arg1="", arg2="", has_arg1=False, has_arg2=False, reply_ch=stop_reply))
+            sent_stop = store_ch.send(Command(is_stop=True, op="", arg1="", arg2="", has_arg1=False, has_arg2=False, reply_ch=stop_reply))
             ack_stop = stop_reply.recv()
             stop_reply.close()
             store_ch.close()

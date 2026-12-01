@@ -3184,6 +3184,8 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"*2\r\n$4\r\nINCR\r\n$1\r\na\r\n" +
 			"*1\r\n$7\r\nFLUSHDB\r\n" +
 			"*1\r\n$6\r\nDBSIZE\r\n" +
+			"*1\r\n$8\r\n__STOP__\r\n" +
+			"*1\r\n$4\r\nPING\r\n" +
 			"*1\r\n$4\r\nNOPE\r\n"
 		if _, err := conn.Write([]byte(pipeline)); err != nil {
 			t.Fatalf("%s write pipeline: %v", name, err)
@@ -3197,6 +3199,8 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"-ERR value is not an integer or out of range\r\n" +
 			"+OK\r\n" +
 			":0\r\n" +
+			"-ERR unknown command '__STOP__'\r\n" +
+			"+PONG\r\n" +
 			"-ERR unknown command 'NOPE'\r\n"
 		readExact(want)
 	}
