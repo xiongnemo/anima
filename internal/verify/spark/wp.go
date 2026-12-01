@@ -49,7 +49,7 @@ func (r *Report) Errors() []string {
 			if len(vc.Counterexample) > 0 {
 				var parts []string
 				for k, v := range vc.Counterexample {
-					if !strings.HasPrefix(k, "__") {
+					if !strings.HasPrefix(k, "#") && !strings.HasPrefix(k, "__") {
 						parts = append(parts, fmt.Sprintf("%s=%d", k, v))
 					}
 				}
@@ -167,7 +167,7 @@ func (e *symEnv) clone() *symEnv {
 
 func (e *symEnv) freshVar(prefix string) string {
 	*e.fresh++
-	return fmt.Sprintf("__%s_%d", prefix, *e.fresh)
+	return fmt.Sprintf("#%s_%d", prefix, *e.fresh)
 }
 
 // unbind drops every binding of name, so a callee parameter cannot resolve to a caller variable of the same name.
@@ -2558,6 +2558,15 @@ func (v *verifier) tryEvalInt(expr ast.Expr, env *symEnv) *smt.LinearTerm {
 	return &t
 }
 
+// nameTerm binds a representable LinearTerm to a fresh solver variable so a
+// subsequent Add/Sub/Scale whose constant part alone would overflow int64 can
+// still be formed without losing precision.
+func nameTerm(t smt.LinearTerm, env *symEnv) smt.LinearTerm {
+	w := smt.Var(env.freshVar("term"))
+	env.assume(smt.Eq(w, t))
+	return w
+}
+
 func (v *verifier) evalInt(expr ast.Expr, env *symEnv, scope string, emitVCs bool) smt.LinearTerm {
 	switch e := expr.(type) {
 	case *ast.IntLit:
@@ -2593,7 +2602,12 @@ func (v *verifier) evalInt(expr ast.Expr, env *symEnv, scope string, emitVCs boo
 		}
 	case *ast.UnaryExpr:
 		if e.Op == "-" {
-			return v.evalInt(e.Expr, env, scope, emitVCs).Scale(-1)
+			t := v.evalInt(e.Expr, env, scope, emitVCs)
+			res := t.Scale(-1)
+			if res.Overflow && !t.Overflow && len(t.Coeffs) > 0 {
+				res = nameTerm(t, env).Scale(-1)
+			}
+			return res
 		}
 		if e.Op == "~" {
 			return complement(v.evalInt(e.Expr, env, scope, emitVCs))
@@ -2609,15 +2623,39 @@ func (v *verifier) evalInt(expr ast.Expr, env *symEnv, scope string, emitVCs boo
 		}
 		switch e.Op {
 		case "+":
-			return l.Add(r)
+			res := l.Add(r)
+			if res.Overflow && !l.Overflow && !r.Overflow && (len(l.Coeffs) > 0 || len(r.Coeffs) > 0) {
+				if len(l.Coeffs) == 0 {
+					res = l.Add(nameTerm(r, env))
+				} else {
+					res = nameTerm(l, env).Add(r)
+				}
+			}
+			return res
 		case "-":
-			return l.Sub(r)
+			res := l.Sub(r)
+			if res.Overflow && !l.Overflow && !r.Overflow && (len(l.Coeffs) > 0 || len(r.Coeffs) > 0) {
+				// Naming r sets its constant to 0, so l.Sub(w) cannot overflow even if l.Const == MinInt64.
+				res = l.Sub(nameTerm(r, env))
+			}
+			return res
 		case "*":
+			if l.Overflow || r.Overflow {
+				return smt.LinearTerm{Overflow: true}
+			}
 			if len(r.Coeffs) == 0 {
-				return l.Scale(r.Const)
+				res := l.Scale(r.Const)
+				if res.Overflow && len(l.Coeffs) > 0 && r.Const != math.MinInt64 {
+					res = nameTerm(l, env).Scale(r.Const)
+				}
+				return res
 			}
 			if len(l.Coeffs) == 0 {
-				return r.Scale(l.Const)
+				res := r.Scale(l.Const)
+				if res.Overflow && len(r.Coeffs) > 0 && l.Const != math.MinInt64 {
+					res = nameTerm(r, env).Scale(l.Const)
+				}
+				return res
 			}
 			// Bounded nonlinear multiplication approximation via Interval arithmetic
 			ivL := v.termInterval(l, env)
