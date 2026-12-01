@@ -183,10 +183,15 @@ function renderBadges() {
   const spOk = (m.spark_failed || 0) === 0;
   const ltsOk = (m.lts_errors || []).length === 0;
   const pnOk = (m.petri_errors || []).length === 0;
+  const relOk = (m.rel_errors || []).length === 0;
+  const relBadge = ((m.rel_models || []).length > 0 || !relOk)
+    ? `<span class="badge ${relOk?'ok':'fail'}">Relational: ${relOk?'VERIFIED':'VIOLATED'}</span>`
+    : '';
   b.innerHTML = `
     <span class="badge ${spOk?'ok':'fail'}">SPARK/SMT: ${m.spark_proved||0} proved / ${m.spark_failed||0} failed</span>
     <span class="badge ${ltsOk?'ok':'fail'}">LTS/Typestate: ${ltsOk?'VERIFIED':'VIOLATED'}</span>
     <span class="badge ${pnOk?'ok':'fail'}">Petri Soundness: ${pnOk?'SOUND':'UNSOUND'}</span>
+    ${relBadge}
   `;
 }
 
@@ -213,7 +218,7 @@ function renderCanvas() {
   if (m.parse_error) {
     c.innerHTML = `<div class="err-box">${esc(m.parse_error)}</div>`; return;
   }
-  const allErrs = [...(m.spark_errors||[]), ...(m.lts_errors||[]), ...(m.petri_errors||[])];
+  const allErrs = [...(m.spark_errors||[]), ...(m.lts_errors||[]), ...(m.petri_errors||[]), ...(m.rel_errors||[])];
   if (allErrs.length > 0) {
     errHtml = `<div class="err-box">${esc(allErrs.join('\n'))}</div>`;
   }
