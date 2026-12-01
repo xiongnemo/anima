@@ -96,9 +96,10 @@ func TestBuildCommandArgs(t *testing.T) {
 		if !strings.Contains(joined, "/std:c11") || !strings.Contains(joined, "/Fe:prog.exe") || !strings.Contains(joined, "ws2_32.lib") || !strings.Contains(joined, "bcrypt.lib") {
 			t.Fatalf("unexpected MSVC args: %s", joined)
 		}
-		if len(cleanup) != 1 || cleanup[0] != "prog.obj" {
-			t.Fatalf("expected prog.obj cleanup, got %v", cleanup)
+		if len(cleanup) != 1 || !strings.HasSuffix(cleanup[0], ".obj") || cleanup[0] == "prog.obj" {
+			t.Fatalf("expected temp .obj cleanup distinct from prog.obj, got %v", cleanup)
 		}
+		_ = os.Remove(cleanup[0])
 	})
 
 	t.Run("windows MinGW command", func(t *testing.T) {

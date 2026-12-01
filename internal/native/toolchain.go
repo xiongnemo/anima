@@ -255,7 +255,7 @@ func buildMinGWCommand(tc Toolchain, cFile, absOut string) *exec.Cmd {
 	if extraLib := os.Getenv("ANIMA_LIB_DIR"); extraLib != "" {
 		args = append(args, "-L"+extraLib)
 	}
-	args = append(args, cFile, "-lgc", "-lssl", "-lcrypto", "-lws2_32", "-lbcrypt", "-liphlpapi", "-o", absOut)
+	args = append(args, cFile, "-lgc", "-lssl", "-lcrypto", "-lws2_32", "-lbcrypt", "-liphlpapi", "-lcrypt32", "-lshell32", "-o", absOut)
 	return exec.Command(tc.Path, args...)
 }
 
@@ -279,7 +279,7 @@ func buildWindowsClangMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd
 		cFile,
 		"-l"+strings.TrimSuffix(gcLib, ".lib"),
 		"-llibssl", "-llibcrypto",
-		"-lws2_32", "-lbcrypt", "-liphlpapi", "-lcrypt32", "-ladvapi32", "-luser32",
+		"-lws2_32", "-lbcrypt", "-liphlpapi", "-lcrypt32", "-lshell32", "-ladvapi32", "-luser32",
 		"-o", absOut,
 	)
 	return exec.Command(tc.Path, args...), nil
@@ -287,7 +287,11 @@ func buildWindowsClangMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd
 
 func buildMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd, []string) {
 	incDirs, libDirs := discoverWindowsMSVCLibs()
-	objFile := strings.TrimSuffix(cFile, filepath.Ext(cFile)) + ".obj"
+	objFile := filepath.Join(os.TempDir(), fmt.Sprintf("anima-msvc-%d.obj", os.Getpid()))
+	if f, err := os.CreateTemp("", "anima-msvc-*.obj"); err == nil {
+		objFile = f.Name()
+		_ = f.Close()
+	}
 	args := []string{
 		"/nologo", "/std:c11", "/O2", "/MD", "/W2",
 		"/wd4101", "/wd4102", "/wd4189", "/wd4996",
@@ -302,7 +306,7 @@ func buildMSVCCommand(tc Toolchain, cFile, absOut string) (*exec.Cmd, []string) 
 	gcLib := pickWindowsGCLib(libDirs)
 	args = append(args,
 		gcLib, "libssl.lib", "libcrypto.lib",
-		"ws2_32.lib", "bcrypt.lib", "iphlpapi.lib", "crypt32.lib", "advapi32.lib", "user32.lib",
+		"ws2_32.lib", "bcrypt.lib", "iphlpapi.lib", "crypt32.lib", "shell32.lib", "advapi32.lib", "user32.lib",
 	)
 	return exec.Command(tc.Path, args...), []string{objFile}
 }
