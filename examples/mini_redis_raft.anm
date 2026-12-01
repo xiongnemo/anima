@@ -317,6 +317,15 @@ def find_lf(bv: bytes.ByteView, start: int) -> int:
         i += 1
     return -1
 
+def hex_nibble(b: int[0..255]) -> int[-1..15]:
+    if b >= 48 and b <= 57:
+        return b - 48
+    if b >= 65 and b <= 70:
+        return b - 55
+    if b >= 97 and b <= 102:
+        return b - 87
+    return -1
+
 def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -338,38 +347,69 @@ def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
             q = b
             pos += 1
             tok_start = pos
+            seg_start = pos
             tok_bv = bytes.from_str("")
+            has_esc = False
             closed = False
             while pos < end and not closed:
-                invariant: pos >= tok_start and pos <= end
+                invariant: pos >= tok_start and pos <= end and seg_start >= tok_start and seg_start <= pos
                 decreases: end - pos
                 ch = bv.read_u8(pos)
                 if ch == q:
+                    if has_esc and pos > seg_start:
+                        tok_bv = tok_bv.concat(bv.slice(seg_start, pos))
                     closed = True
                     pos += 1
                 elif ch == 92 and pos + 1 < end and (q == 34 or bv.read_u8(pos + 1) == 39):
+                    if pos > seg_start:
+                        tok_bv = tok_bv.concat(bv.slice(seg_start, pos))
+                    has_esc = True
                     nxt = bv.read_u8(pos + 1)
-                    if q == 34 and nxt == 110:
+                    if q == 34 and nxt == 120 and pos + 3 < end:
+                        h1 = hex_nibble(bv.read_u8(pos + 2))
+                        h2 = hex_nibble(bv.read_u8(pos + 3))
+                        if h1 >= 0 and h2 >= 0:
+                            tok_bv = tok_bv.concat(bytes.u8(h1 * 16 + h2))
+                            pos += 4
+                            seg_start = pos
+                        else:
+                            tok_bv = tok_bv.concat(bytes.u8(nxt))
+                            pos += 2
+                            seg_start = pos
+                    elif q == 34 and nxt == 110:
                         tok_bv = tok_bv.concat(bytes.u8(10))
+                        pos += 2
+                        seg_start = pos
                     elif q == 34 and nxt == 114:
                         tok_bv = tok_bv.concat(bytes.u8(13))
+                        pos += 2
+                        seg_start = pos
                     elif q == 34 and nxt == 116:
                         tok_bv = tok_bv.concat(bytes.u8(9))
+                        pos += 2
+                        seg_start = pos
                     elif q == 34 and nxt == 97:
                         tok_bv = tok_bv.concat(bytes.u8(7))
+                        pos += 2
+                        seg_start = pos
                     elif q == 34 and nxt == 98:
                         tok_bv = tok_bv.concat(bytes.u8(8))
+                        pos += 2
+                        seg_start = pos
                     else:
                         tok_bv = tok_bv.concat(bytes.u8(nxt))
-                    pos += 2
+                        pos += 2
+                        seg_start = pos
                 else:
-                    tok_bv = tok_bv.concat(bytes.u8(ch))
                     pos += 1
             if not closed:
                 return ParseResult(ok=False, args=[], next=0, err="unbalanced quotes in request")
             if len(items) >= 64:
                 return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
-            match tok_bv.to_str():
+            final_bv = tok_bv
+            if not has_esc and pos > tok_start:
+                final_bv = bv.slice(tok_start, pos - 1)
+            match final_bv.to_str():
                 Ok(tok) -> items = items.append(tok)
                 Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
         else:

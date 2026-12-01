@@ -3228,7 +3228,7 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 		// INCRBY, DECRBY, MSET, MGET, CLIENT, HELLO, COMMAND, QUIT.
 		compat := "\r\n" +
 			"PING\r\n" +
-			"MSET k1 10 k2 \"hello world\" esc \"a\\\"b\\nc\"\r\n" +
+			"MSET k1 10 k2 \"hello world\" esc \"a\\\"b\\nc\\x3a1\"\r\n" +
 			"*2\r\n$4\r\nECHO\r\n$5\r\na\x00b\xffc\r\n" +
 			"*3\r\n$6\r\nINCRBY\r\n$2\r\nk1\r\n$1\r\n5\r\n" +
 			"*3\r\n$6\r\nDECRBY\r\n$2\r\nk1\r\n$1\r\n3\r\n" +
@@ -3246,7 +3246,7 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"$5\r\na\x00b\xffc\r\n" +
 			":15\r\n" +
 			":12\r\n" +
-			"*4\r\n$2\r\n12\r\n$11\r\nhello world\r\n$5\r\na\"b\nc\r\n$-1\r\n" +
+			"*4\r\n$2\r\n12\r\n$11\r\nhello world\r\n$7\r\na\"b\nc:1\r\n$-1\r\n" +
 			"+OK\r\n" +
 			"*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n" +
 			"-NOPROTO unsupported protocol version\r\n" +
