@@ -447,6 +447,31 @@ def main() -> int:
 	}
 }
 
+func TestProtocolIffOperator(t *testing.T) {
+	src := `
+protocol IffCheck:
+    role Node(1):
+        state a: bool = False
+        state b: bool = False
+    network: async
+    bound: 3
+    action Node.flip(self):
+        when not self.a
+        self.a = True
+        self.b = True
+    invariant BiImplication:
+        forall n in Node: n.a <=> n.b
+    reachable Flipped:
+        exists n in Node: n.a <=> True
+def main() -> int:
+    return 0
+`
+	rep := checkProto(t, src)
+	if !rep.OK() {
+		t.Fatalf("expected IffCheck to pass, got: %v", rep.Errors())
+	}
+}
+
 func TestProtocolSemaErrors(t *testing.T) {
 	cases := []struct {
 		name string

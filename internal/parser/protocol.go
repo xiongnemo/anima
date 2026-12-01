@@ -801,9 +801,35 @@ func (p *Parser) parseProtocolAtom() (ast.ProtocolFormula, error) {
 	}
 
 	startSpan := p.cur().Span
-	e, err := p.parseCompare()
+	e, err := p.parseProtocolCompare()
 	if err != nil {
 		return nil, err
 	}
 	return &ast.ProtocolExprFormula{Span: startSpan, Expr: e}, nil
+}
+
+// parseProtocolCompare matches parseCompare but stops before `<=>` (TokLe + TokGt)
+// so parseProtocolIff can parse bi-implication on arbitrary scalar/boolean expressions.
+func (p *Parser) parseProtocolCompare() (ast.Expr, error) {
+	left, err := p.parseRange()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		t := p.cur()
+		if t.Kind == lexer.TokLe && p.peek(1).Kind == lexer.TokGt {
+			return left, nil
+		}
+		switch t.Kind {
+		case lexer.TokEq, lexer.TokNeq, lexer.TokLt, lexer.TokLe, lexer.TokGt, lexer.TokGe, lexer.TokIn:
+			p.advance()
+			right, err := p.parseRange()
+			if err != nil {
+				return nil, err
+			}
+			left = &ast.BinaryExpr{Span: t.Span, Op: t.Text, Left: left, Right: right}
+		default:
+			return left, nil
+		}
+	}
 }
