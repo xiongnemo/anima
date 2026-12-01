@@ -1651,6 +1651,41 @@ func TestSemaListAppendAndByteViewToStr(t *testing.T) {
 			want: "takes 0 arguments, got 1",
 		},
 		{
+			name: "empty list append widens int literal",
+			src: `def f() -> list[int]:
+    xs = [].append(1)
+    ys = xs.append(2)
+    return ys
+`,
+			want: "",
+		},
+		{
+			name: "unknown-elem list append does not retype existing elements",
+			src: `import std.json as json
+def f(s: str) -> int:
+    match json.decode(s):
+        Ok(v) ->
+            xs = [v]
+            ys = xs.append(1)
+            return 10 / ys[0]
+        Err(_) -> return 0
+`,
+			want: "and unknown",
+		},
+		{
+			name: "empty list appended with unknown then int stays unknown",
+			src: `import std.json as json
+def f(s: str) -> int:
+    match json.decode(s):
+        Ok(v) ->
+            xs = [].append(v)
+            ys = xs.append(1)
+            return 10 / ys[0]
+        Err(_) -> return 0
+`,
+			want: "and unknown",
+		},
+		{
 			name: "valid append and to_str",
 			src: `import std.bytes as bytes
 def f(xs: list[int]) -> str:

@@ -2430,8 +2430,12 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				return nil, fmt.Errorf("%s: list.append expects %s, got %s", args[0].Span, lt.Elem, argTy)
 			}
 			elem := lt.Elem
-			if !knownType(elem) && knownType(argTy) {
-				elem = argTy
+			if vacuous(elem) {
+				if knownType(argTy) {
+					elem = widenInt(argTy)
+				} else {
+					elem = UnknownType{Generic: generic(argTy)}
+				}
 			}
 			ret := &ListType{Elem: elem}
 			c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
