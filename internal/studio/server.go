@@ -11,6 +11,7 @@ import (
 
 	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/rel"
@@ -79,16 +80,17 @@ func (s *Server) evaluateSource(src string) {
 	ltsRep := lts.Verify(info)
 	petriRep := petri.Verify(info)
 	relRep := rel.Verify(info)
+	distRep := dist.Verify(info)
 
 	disasm := ""
-	if cp, err := vm.Compile(info, src, sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK()); err == nil {
+	if cp, err := vm.Compile(info, src, sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK() && distRep.OK()); err == nil {
 		disasm = cp.Module.Disassemble()
 	}
 
 	s.info = info
 	s.ltsRep = ltsRep
 	s.petriRep = petriRep
-	s.model = BuildStudioModel(info, sparkRep, ltsRep, petriRep, relRep, disasm)
+	s.model = BuildStudioModel(info, sparkRep, ltsRep, petriRep, relRep, distRep, disasm)
 	s.resetAnimLocked()
 }
 

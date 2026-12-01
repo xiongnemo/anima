@@ -156,6 +156,8 @@ func (p *Parser) parseTopDecl() (ast.Decl, error) {
 		return p.parseSystemDecl()
 	case p.atWord("model"):
 		return p.parseModelDecl()
+	case p.atWord("protocol"):
+		return p.parseProtocolDecl()
 	default:
 		return nil, p.errAt(t, "unexpected top-level token %s", t)
 	}

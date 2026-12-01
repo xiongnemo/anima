@@ -14,6 +14,7 @@ import (
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 	"github.com/xiongnemo/anima/internal/studio"
+	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/rel"
@@ -88,6 +89,7 @@ type pipelineResult struct {
 	ltsRep   *lts.Report
 	petriRep *petri.Report
 	relRep   *rel.Report
+	distRep  *dist.Report
 }
 
 func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
@@ -108,6 +110,7 @@ func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
 	lr := lts.Verify(info)
 	pr := petri.Verify(info)
 	rr := rel.Verify(info)
+	dr := dist.Verify(info)
 	return &pipelineResult{
 		src:      src,
 		info:     info,
@@ -115,11 +118,12 @@ func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
 		ltsRep:   lr,
 		petriRep: pr,
 		relRep:   rr,
+		distRep:  dr,
 	}, nil
 }
 
 func (p *pipelineResult) AllOK() bool {
-	return p.sparkRep.OK() && p.ltsRep.OK() && p.petriRep.OK() && p.relRep.OK()
+	return p.sparkRep.OK() && p.ltsRep.OK() && p.petriRep.OK() && p.relRep.OK() && p.distRep.OK()
 }
 
 func cmdCheck(args []string) int {
@@ -167,7 +171,7 @@ func cmdCheck(args []string) int {
 	}
 
 	if *jsonOut {
-		_ = json.NewEncoder(os.Stdout).Encode(studio.BuildStudioModel(res.info, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, ""))
+		_ = json.NewEncoder(os.Stdout).Encode(studio.BuildStudioModel(res.info, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep, ""))
 		if !res.AllOK() {
 			return 1
 		}
@@ -239,15 +243,43 @@ func cmdCheck(args []string) int {
 		}
 	}
 
+	if res.distRep != nil && len(res.distRep.Protocols) > 0 {
+		fmt.Printf("[5/5] Distributed Protocol BMC: %d protocol(s), %d proved, %d failed, %d unknown\n",
+			len(res.distRep.Protocols), res.distRep.Proved, res.distRep.Failed, res.distRep.Unknown)
+		for _, pr := range res.distRep.Protocols {
+			fmt.Printf("      - Protocol %-16s states=%-6d depth=%d/%d exhaustive=%v\n",
+				pr.Name, pr.StatesExplored, pr.MaxDepth, pr.Bound, pr.Exhaustive)
+			for _, chk := range pr.Checks {
+				if *explain || chk.Status != dist.StatusProved {
+					line := fmt.Sprintf("        [%s] %s (%s): %s", chk.Status, chk.Name, chk.Span, chk.Explain)
+					if chk.Status != dist.StatusProved {
+						fmt.Fprintln(os.Stderr, line)
+						if chk.Trace != nil {
+							fmt.Fprintln(os.Stderr, dist.FormatTraceMermaid(chk.Trace))
+						}
+					} else {
+						fmt.Println(line)
+						if *explain && chk.Trace != nil {
+							fmt.Println(dist.FormatTraceMermaid(chk.Trace))
+						}
+					}
+				}
+			}
+		}
+	}
+
 	if !res.AllOK() {
 		fmt.Fprintln(os.Stderr, "\n[RESULT] VERIFICATION FAILED")
 		return 1
 	}
+	kernels := 3
 	if res.relRep != nil && len(res.relRep.Models) > 0 {
-		fmt.Println("\n[RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED")
-	} else {
-		fmt.Println("\n[RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED")
+		kernels++
 	}
+	if res.distRep != nil && len(res.distRep.Protocols) > 0 {
+		kernels++
+	}
+	fmt.Printf("\n[RESULT] ALL %d FORMAL VERIFICATION KERNELS PASSED\n", kernels)
 	return 0
 }
 
@@ -306,7 +338,8 @@ func cmdRun(args []string) int {
 		lr := lts.Verify(info)
 		pr := petri.Verify(info)
 		rr := rel.Verify(info)
-		if !sp.OK() || !lr.OK() || !pr.OK() || !rr.OK() {
+		dr := dist.Verify(info)
+		if !sp.OK() || !lr.OK() || !pr.OK() || !rr.OK() || !dr.OK() {
 			verified = false
 			for _, e := range sp.Errors() {
 				fmt.Fprintln(os.Stderr, e)
@@ -318,6 +351,9 @@ func cmdRun(args []string) int {
 				fmt.Fprintln(os.Stderr, e)
 			}
 			for _, e := range rr.Errors() {
+				fmt.Fprintln(os.Stderr, e)
+			}
+			for _, e := range dr.Errors() {
 				fmt.Fprintln(os.Stderr, e)
 			}
 			fmt.Fprintln(os.Stderr, "refusing to run unverified program (run `anima check` for full diagnostics)")
@@ -380,6 +416,9 @@ func cmdBuild(args []string) int {
 			fmt.Fprintln(os.Stderr, e)
 		}
 		for _, e := range res.relRep.Errors() {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		for _, e := range res.distRep.Errors() {
 			fmt.Fprintln(os.Stderr, e)
 		}
 		fmt.Fprintln(os.Stderr, "native build aborted: formal verification failed")
@@ -445,7 +484,11 @@ func cmdUML(args []string) int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
-	fmt.Print(studio.FormatUML(res.info, res.sparkRep, res.ltsRep, res.petriRep, *format))
+	out := studio.FormatUML(res.info, res.sparkRep, res.ltsRep, res.petriRep, *format)
+	if !strings.EqualFold(*format, "dot") {
+		out += studio.FormatProtocolUML(res.distRep)
+	}
+	fmt.Print(out)
 	return 0
 }
 
