@@ -7,15 +7,16 @@ import (
 )
 
 const (
-	MaxProtocolRoleCount   = 6
-	MaxProtocolTotalNodes  = 8
+	MaxProtocolRoleCount    = 6
+	MaxProtocolTotalNodes   = 8
 	DefaultProtocolInflight = 4
-	MaxProtocolInflight    = 16
-	DefaultProtocolBound   = 12
-	MaxProtocolBound       = 64
-	DefaultProtocolStates  = 100000
-	MinProtocolStates      = 100
-	MaxProtocolStates      = 500000
+	MaxProtocolInflight     = 16
+	DefaultProtocolBound    = 12
+	MaxProtocolBound        = 64
+	DefaultProtocolStates   = 100000
+	MinProtocolStates       = 100
+	MaxProtocolStates       = 500000
+	MaxProtocolQuantDepth   = 4
 )
 
 type protoScalarKind int
@@ -192,7 +193,7 @@ func (c *checker) checkProtocol(p *ast.ProtocolDecl) error {
 			return fmt.Errorf("%s: duplicate invariant %q in protocol %s", inv.Span, inv.Name, p.Name)
 		}
 		seenInv[inv.Name] = true
-		if err := c.checkProtocolFormula(inv.Formula, map[string]string{}, roles, roleFields); err != nil {
+		if err := c.checkProtocolFormula(inv.Formula, map[string]string{}, roles, roleFields, 0); err != nil {
 			return fmt.Errorf("%s: invariant %s: %w", inv.Span, inv.Name, err)
 		}
 	}
@@ -202,7 +203,7 @@ func (c *checker) checkProtocol(p *ast.ProtocolDecl) error {
 			return fmt.Errorf("%s: duplicate reachable %q in protocol %s", rc.Span, rc.Name, p.Name)
 		}
 		seenReach[rc.Name] = true
-		if err := c.checkProtocolFormula(rc.Formula, map[string]string{}, roles, roleFields); err != nil {
+		if err := c.checkProtocolFormula(rc.Formula, map[string]string{}, roles, roleFields, 0); err != nil {
 			return fmt.Errorf("%s: reachable %s: %w", rc.Span, rc.Name, err)
 		}
 	}
@@ -321,9 +322,14 @@ func (c *checker) checkProtocolFormula(
 	nodeEnv map[string]string,
 	roles map[string]*ast.ProtocolRole,
 	roleFields map[string]map[string]protoScalarKind,
+	quantDepth int,
 ) error {
 	switch x := f.(type) {
 	case *ast.ProtocolQuantFormula:
+		newDepth := quantDepth + len(x.Bindings)
+		if newDepth > MaxProtocolQuantDepth {
+			return fmt.Errorf("%s: quantifier nesting depth %d exceeds max %d", x.Span, newDepth, MaxProtocolQuantDepth)
+		}
 		next := make(map[string]string, len(nodeEnv)+len(x.Bindings))
 		for k, v := range nodeEnv {
 			next[k] = v
@@ -334,14 +340,14 @@ func (c *checker) checkProtocolFormula(
 			}
 			next[b.Var] = b.Role
 		}
-		return c.checkProtocolFormula(x.Body, next, roles, roleFields)
+		return c.checkProtocolFormula(x.Body, next, roles, roleFields, newDepth)
 	case *ast.ProtocolBinFormula:
-		if err := c.checkProtocolFormula(x.Left, nodeEnv, roles, roleFields); err != nil {
+		if err := c.checkProtocolFormula(x.Left, nodeEnv, roles, roleFields, quantDepth); err != nil {
 			return err
 		}
-		return c.checkProtocolFormula(x.Right, nodeEnv, roles, roleFields)
+		return c.checkProtocolFormula(x.Right, nodeEnv, roles, roleFields, quantDepth)
 	case *ast.ProtocolNotFormula:
-		return c.checkProtocolFormula(x.Inner, nodeEnv, roles, roleFields)
+		return c.checkProtocolFormula(x.Inner, nodeEnv, roles, roleFields, quantDepth)
 	case *ast.ProtocolExprFormula:
 		k, err := c.checkProtocolExpr(x.Expr, nodeEnv, map[string]protoScalarKind{}, roleFields, false)
 		if err != nil {

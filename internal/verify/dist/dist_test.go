@@ -635,6 +635,22 @@ def main() -> int:
 `,
 			want: "expects 2 field(s), got 1",
 		},
+		{
+			name: "deep_quantifier_nesting",
+			src: `
+protocol DeepQuant:
+    role N(4):
+        state x: int[0..1] = 0
+    network: async
+    action N.step(self):
+        self.x = 1
+    invariant TooDeep:
+        forall a in N: forall b in N: forall c in N: forall d in N: forall e in N: a.x == 0
+def main() -> int:
+    return 0
+`,
+			want: "quantifier nesting depth",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
