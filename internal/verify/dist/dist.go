@@ -758,11 +758,12 @@ func (cp *compiledProto) successors(s *state) ([]succItem, bool, error) {
 			}
 			next := cp.cloneState(*s)
 			sent, scapped, err := cp.execStmts(&next, act.Body, gNode, nodeEnv, nil)
-			if scapped {
-				capped = true
-			}
 			if err != nil {
 				return nil, capped, err
+			}
+			if scapped {
+				capped = true
+				continue
 			}
 			ev := TraceStep{
 				Kind:   "action",
@@ -825,43 +826,45 @@ func (cp *compiledProto) successors(s *state) ([]succItem, bool, error) {
 			next := cp.cloneState(*s)
 			next.inflight = append(next.inflight[:pktIdx], next.inflight[pktIdx+1:]...)
 			_, scapped, err := cp.execStmts(&next, act.Body, pkt.dstNode, nodeEnv, varEnv)
-			if scapped {
-				capped = true
-			}
 			if err != nil {
 				return nil, capped, err
 			}
-			out = append(out, succItem{
-				st: next,
-				event: TraceStep{
-					Kind:    "recv",
-					Actor:   cp.nodeName(pkt.dstNode),
-					Target:  cp.nodeName(pkt.srcNode),
-					Action:  act.Name,
-					Message: cp.formatPacket(pkt),
-				},
-			})
-
-			// Duplicate delivery: keep pkt in inflight as well.
-			if cp.duplicate {
-				dupNext := cp.cloneState(*s)
-				_, dcapped, err := cp.execStmts(&dupNext, act.Body, pkt.dstNode, nodeEnv, varEnv)
-				if dcapped {
-					capped = true
-				}
-				if err != nil {
-					return nil, capped, err
-				}
+			if scapped {
+				capped = true
+			} else {
 				out = append(out, succItem{
-					st: dupNext,
+					st: next,
 					event: TraceStep{
-						Kind:    "duplicate",
+						Kind:    "recv",
 						Actor:   cp.nodeName(pkt.dstNode),
 						Target:  cp.nodeName(pkt.srcNode),
 						Action:  act.Name,
 						Message: cp.formatPacket(pkt),
 					},
 				})
+			}
+
+			// Duplicate delivery: keep pkt in inflight as well.
+			if cp.duplicate {
+				dupNext := cp.cloneState(*s)
+				_, dcapped, err := cp.execStmts(&dupNext, act.Body, pkt.dstNode, nodeEnv, varEnv)
+				if err != nil {
+					return nil, capped, err
+				}
+				if dcapped {
+					capped = true
+				} else {
+					out = append(out, succItem{
+						st: dupNext,
+						event: TraceStep{
+							Kind:    "duplicate",
+							Actor:   cp.nodeName(pkt.dstNode),
+							Target:  cp.nodeName(pkt.srcNode),
+							Action:  act.Name,
+							Message: cp.formatPacket(pkt),
+						},
+					})
+				}
 			}
 		}
 	}
@@ -1051,8 +1054,7 @@ func (cp *compiledProto) execStmts(s *state, stmts []ast.ProtocolStmt, selfNode 
 					continue
 				}
 				if len(s.inflight) >= cp.maxInflight {
-					capped = true
-					continue
+					return nil, true, nil
 				}
 				cpArgs := make([]int64, len(args))
 				copy(cpArgs, args)

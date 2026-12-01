@@ -492,6 +492,36 @@ def main() -> int:
 	}
 }
 
+func TestInflightLimitPrunesInsteadOfPartialDrop(t *testing.T) {
+	// Broadcast to 2 nodes with max_inflight=1 must NOT silently drop the 2nd
+	// message and witness a partial-send state.
+	src := `
+protocol NoSilentDrop:
+    role Sender(1):
+        state sent: bool = False
+    role Receiver(2):
+        state got: bool = False
+    message Ping()
+    network: async
+    max_inflight: 1
+    bound: 4
+    action Sender.bcast(self):
+        when not self.sent
+        self.sent = True
+        broadcast Receiver: Ping()
+    action Receiver.on_ping(self) on recv Ping():
+        self.got = True
+    reachable PartialSent:
+        exists r in Receiver: r.got
+def main() -> int:
+    return 0
+`
+	rep := checkProto(t, src)
+	if rep.OK() {
+		t.Fatalf("expected PartialSent to be unreachable when broadcast exceeds max_inflight=1")
+	}
+}
+
 func TestProtocolSemaErrors(t *testing.T) {
 	cases := []struct {
 		name string
