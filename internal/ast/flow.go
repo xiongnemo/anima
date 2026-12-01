@@ -13,6 +13,7 @@ type Flow struct {
 	choiceAfter map[string]*ChoiceNode // a `choice after n:` by n
 	forkAfter   map[string]string
 	stepAfter   map[string]string
+	mergeAfter  map[string]string
 	firstJoin   string
 }
 
@@ -26,6 +27,7 @@ func NewFlow(wf *WorkflowDecl) *Flow {
 		choiceAfter: map[string]*ChoiceNode{},
 		forkAfter:   map[string]string{},
 		stepAfter:   map[string]string{},
+		mergeAfter:  map[string]string{},
 	}
 	first := func(m map[string]string, after, name string) {
 		if _, taken := m[after]; after != "" && !taken {
@@ -56,6 +58,11 @@ func NewFlow(wf *WorkflowDecl) *Flow {
 			}
 		case *MergeNode:
 			f.merges[x.Name] = x
+			for _, af := range x.Afters {
+				if af != x.Name {
+					first(f.mergeAfter, af, x.Name)
+				}
+			}
 		}
 	}
 	return f
@@ -112,8 +119,8 @@ func (f *Flow) Merge(name string) *MergeNode {
 }
 
 // after is where the workflow goes from a step, a join or a merge: to its
-// target, or to the choice, the fork or the step declared after it. With
-// none of them it is over (next is "").
+// target, or to the choice, the fork, the step or the merge declared after it.
+// With none of them it is over (next is "").
 func (f *Flow) after(name, target string, fork bool) (next string, choice *ChoiceNode) {
 	if target != "" {
 		return target, nil
@@ -124,7 +131,10 @@ func (f *Flow) after(name, target string, fork bool) (next string, choice *Choic
 	if fk, ok := f.forkAfter[name]; ok && fork {
 		return fk, nil
 	}
-	return f.stepAfter[name], nil
+	if st, ok := f.stepAfter[name]; ok {
+		return st, nil
+	}
+	return f.mergeAfter[name], nil
 }
 
 // AfterStep is where the workflow goes once the body of a step has run

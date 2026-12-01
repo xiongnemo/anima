@@ -265,6 +265,7 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/petri_fork_after_step_with_choice.anm", `DEAD TRANSITION "t_fork_f"`},
 		{"../tests/bugs/petri_step_after_return.anm", `DEAD TRANSITION "t_c"`},
 		{"../tests/bugs/petri_merge_nothing_goes_to.anm", `DEAD TRANSITION "t_after_merge_m"`},
+		{"../tests/bugs/sema_merge_after_fork.anm", `merge m cannot be after fork "f"`},
 		{"../tests/bugs/petri_two_choices_after_one_step.anm", `DEAD TRANSITION "t_choice_a_1_c"`},
 		{"../tests/bugs/petri_choice_after_fork.anm", `DEAD TRANSITION "t_choice_split_1_a"`},
 		{"../tests/bugs/petri_choice_after_merge_with_target.anm", `DEAD TRANSITION "t_choice_both_1_fin"`},
@@ -2562,6 +2563,48 @@ def main() -> int:
 // stopped there and gave (), the native backend did not build.
 func TestE2EWorkflowMergeParity(t *testing.T) {
 	runOnBothBackends(t, "workflow_merge", workflowMergeSrc, "no\nyes\n3 16\nno\nyes\nend\n")
+}
+
+// `merge m after a, b` wires a and b into m when they have no target of
+// their own, and works after joins and other merges too.
+func TestE2EWorkflowMergeAfterWiresParity(t *testing.T) {
+	src := `workflow W(k: int[0..9]) -> int:
+    verify: sound, 1_safe
+
+    start -> pick:
+        r = 0
+
+    choice after pick:
+        when k < 3 -> low
+        when k >= 3 and k < 6 -> mid
+        else -> split
+
+    step low:
+        r = 10
+    step mid:
+        r = 20
+    merge low_mid after low, mid
+
+    fork split:
+        branch a:
+            x = 30
+        branch b:
+            y = 1
+    join joined
+
+    step from_join after joined:
+        r = x + y
+
+    merge all after low_mid, from_join -> fin
+
+    step fin -> done:
+        return r
+
+def main() -> int:
+    print(run_workflow W(1), run_workflow W(4), run_workflow W(8))
+    return 0
+`
+	runOnBothBackends(t, "workflow_merge_after_wires", src, "10 20 31\n")
 }
 
 const workflowMergeSrc = `workflow W(n: int) -> int:

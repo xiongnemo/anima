@@ -23,9 +23,82 @@ type wfAssigned struct {
 	vars map[string]bool // the variables of the workflow
 }
 
+// checkWorkflowMerges checks every `merge m after a, b`: each name in the
+// list must name a node of the workflow, appear once, not be a fork or m
+// itself, and actually lead to m in the workflow's control flow.
+func checkWorkflowMerges(wf *ast.WorkflowDecl) error {
+	flow := ast.NewFlow(wf)
+	choiceReaches := func(ch *ast.ChoiceNode, target string) bool {
+		for _, br := range ch.Branches {
+			if br.Target == target {
+				return true
+			}
+		}
+		return false
+	}
+	for _, n := range wf.Nodes {
+		mn, ok := n.(*ast.MergeNode)
+		if !ok || len(mn.Afters) == 0 {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, af := range mn.Afters {
+			if seen[af] {
+				return fmt.Errorf("%s: merge %s lists %q more than once", mn.Span, mn.Name, af)
+			}
+			seen[af] = true
+			if af == mn.Name {
+				return fmt.Errorf("%s: merge %s cannot be after itself", mn.Span, mn.Name)
+			}
+			switch {
+			case flow.Step(af) != nil:
+				st := flow.Step(af)
+				if alwaysReturns(st.Body) {
+					return fmt.Errorf("%s: merge %s is after step %q, which returns on every path", mn.Span, mn.Name, af)
+				}
+				next, ch := flow.AfterStep(st)
+				if next != mn.Name && (ch == nil || !choiceReaches(ch, mn.Name)) {
+					if next != "" {
+						return fmt.Errorf("%s: merge %s is after step %q, which goes to %q, not %q", mn.Span, mn.Name, af, next, mn.Name)
+					}
+					return fmt.Errorf("%s: merge %s is after step %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
+				}
+			case flow.Choice(af) != nil:
+				if !choiceReaches(flow.Choice(af), mn.Name) {
+					return fmt.Errorf("%s: merge %s is after choice %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
+				}
+			case flow.Fork(af) != nil:
+				return fmt.Errorf("%s: merge %s cannot be after fork %q: a fork's branches meet at a join", mn.Span, mn.Name, af)
+			case flow.Join(af) != nil:
+				next, ch := flow.AfterJoin(flow.Join(af))
+				if next != mn.Name && (ch == nil || !choiceReaches(ch, mn.Name)) {
+					if next != "" {
+						return fmt.Errorf("%s: merge %s is after join %q, which goes to %q, not %q", mn.Span, mn.Name, af, next, mn.Name)
+					}
+					return fmt.Errorf("%s: merge %s is after join %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
+				}
+			case flow.Merge(af) != nil:
+				next, ch := flow.AfterMerge(flow.Merge(af))
+				if next != mn.Name && (ch == nil || !choiceReaches(ch, mn.Name)) {
+					if next != "" {
+						return fmt.Errorf("%s: merge %s is after merge %q, which goes to %q, not %q", mn.Span, mn.Name, af, next, mn.Name)
+					}
+					return fmt.Errorf("%s: merge %s is after merge %q, which does not go to %q", mn.Span, mn.Name, af, mn.Name)
+				}
+			default:
+				return fmt.Errorf("%s: merge %s names unknown node %q", mn.Span, mn.Name, af)
+			}
+		}
+	}
+	return nil
+}
+
 // checkWorkflowAssigned refuses a read of a workflow variable that some
 // path to it has not assigned.
 func checkWorkflowAssigned(wf *ast.WorkflowDecl) error {
+	if err := checkWorkflowMerges(wf); err != nil {
+		return err
+	}
 	w := &wfAssigned{wf: wf, flow: ast.NewFlow(wf), vars: map[string]bool{}}
 	if w.flow.Start == nil {
 		return nil

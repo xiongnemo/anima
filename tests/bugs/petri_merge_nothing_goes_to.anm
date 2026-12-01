@@ -1,12 +1,11 @@
-# The branches of a fork meet at its join: the merge written after the fork,
-# and the step it goes to, never run.
+# Nothing goes to merge m, so it and the step it goes to never run.
 workflow W(b: bool):
     verify: sound
     start -> f
     fork f:
         branch x:
             call print("x")
-    merge m after f -> c
+    merge m -> c
     step c -> j:
         print("c")
     join j -> done
