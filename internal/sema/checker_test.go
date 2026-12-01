@@ -1290,7 +1290,9 @@ def use(conn: sock.TcpStream, ln: sock.TcpListener, file: fs.File, pool: conc.Th
 		"rs = conc.gather([1])":                "module std.concurrent has no member \"gather\"",
 		"sem.nope()":                           "handle conc.Semaphore has no method \"nope\"",
 		"m.nope()":                             "handle conc.Mutex has no method \"nope\"",
-		"r = conn.send_bytes(\"x\")":           "handle sock.TcpStream has no method \"send_bytes\"",
+		"r = conn.send_nope(\"x\")":            "handle sock.TcpStream has no method \"send_nope\"",
+		"r = conn.send_bytes(\"x\")":           "argument 1 of send_bytes() of a sock.TcpStream is a ByteView, got str",
+		"r = conn.recv_bytes(16)":              "'recv_bytes' requires explicit bounded 'timeout_ms: int[1..300_000]'",
 		"xs = pool.map_parallel(zs, (x) => x)": "handle conc.ThreadPool has no method \"map_parallel\"",
 		"r = req.serve_once(80)":               "module std.requests has no member \"serve_once\"",
 	}

@@ -2584,6 +2584,48 @@ static AnimaVal hdl_stream_recv(AnimaVal hv, int64_t max_b) {
     }
 }
 
+static AnimaVal hdl_stream_send_bytes(AnimaVal hv, AnimaVal bv) {
+    AnimaHandle *h = hv.u.hdl;
+    if (!h || h->closed) return v_err("socket closed");
+    const uint8_t *p = bv.u.hdl ? bv.u.hdl->bytes : NULL;
+    size_t len = bv.u.hdl ? bv.u.hdl->bytes_len : 0, sent = 0;
+    int64_t deadline = mono_ms() + SOCK_IO_MS;
+    for (;;) {
+        ssize_t n = send(h->fd, (p ? p : (const uint8_t *)"") + sent, len - sent, MSG_NOSIGNAL);
+        if (n >= 0) {
+            sent += (size_t)n;
+            if (sent >= len) return v_ok(v_int((int64_t)sent));
+            continue;
+        }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) return sock_err("write", h->where, "write", errno);
+        if (!sock_wait(h->fd, POLLOUT, deadline)) return sock_err("write", h->where, NULL, 0);
+    }
+}
+
+static AnimaVal hdl_stream_recv_bytes(AnimaVal hv, int64_t max_b, int64_t timeout_ms) {
+    AnimaHandle *h = hv.u.hdl;
+    if (!h || h->closed) return v_err("socket closed");
+    if (max_b < 1) max_b = 1;
+    if (max_b > SOCK_MAX_RECV_TEXT) max_b = SOCK_MAX_RECV_TEXT;
+    if (timeout_ms < 1) timeout_ms = 1;
+    int64_t deadline = mono_ms() + timeout_ms;
+    uint8_t *buf = an_bytes((size_t)max_b);
+    for (;;) {
+        if (mono_ms() >= deadline) { free(buf); return sock_err("read", h->where, NULL, 0); }
+        ssize_t n = recv(h->fd, buf, (size_t)max_b, 0);
+        if (n > 0) {
+            AnimaVal r = v_ok(bytes_view(buf, (size_t)n));
+            free(buf);
+            return r;
+        }
+        if (n == 0) { free(buf); return v_err("EOF"); }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) { int e = errno; free(buf); return sock_err("read", h->where, "read", e); }
+        if (!sock_wait(h->fd, POLLIN, deadline)) { free(buf); return sock_err("read", h->where, NULL, 0); }
+    }
+}
+
 // ─── UDP ───
 // A UDP socket is of the family of the address it is bound at, and sends to
 // and hears from that family alone.

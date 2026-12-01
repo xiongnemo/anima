@@ -20,7 +20,7 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.socket",
-		Description:           "TCP listener and stream sockets (listen_tcp, connect_tcp, accept, send_text, recv_text, close) and UDP sockets (bind_udp, send_to, recv_from, close)",
+		Description:           "TCP listener and stream sockets (listen_tcp, connect_tcp, accept, send_text, recv_text, send_bytes, recv_bytes, close) and UDP sockets (bind_udp, send_to, recv_from, close)",
 		VerificationGuarantee: "Ownership and typestate checking: every socket has one owner that closes it on every path; no use after close or move, no sharing of a stream or a UDP socket between threads; ports, receive sizes and waits proved in range",
 	},
 	{

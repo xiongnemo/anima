@@ -4060,3 +4060,90 @@ func TestE2ETftpServer(t *testing.T) {
 		runAgainst(t, "native", exec.Command(nativeBin, "server", "127.0.0.1", fmt.Sprintf("%d", p)), p)
 	})
 }
+
+func TestE2ETcpStreamBytesDualBackendParity(t *testing.T) {
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+	src := filepath.Join(tmp, "tcp_bytes.anm")
+	prog := `import std.bytes as bytes
+import std.concurrent as conc
+import std.socket as sock
+
+def echo_one(own ln: sock.TcpListener) -> int:
+    match ln.accept(timeout_ms=2000):
+        Ok(c) ->
+            match c.recv_bytes(4096, timeout_ms=2000):
+                Ok(bv) ->
+                    _ = c.send_bytes(bv)
+                    match c.recv_bytes(16, timeout_ms=50):
+                        Ok(_) -> print("unexpected")
+                        Err(_) -> print("server_timeout_ok")
+                Err(e) -> print(f"recv_err:{e}")
+            c.close()
+        Err(e) -> print(f"accept_err:{e}")
+    ln.close()
+    return 0
+
+def main() -> int:
+    match sock.listen_tcp("127.0.0.1", 0):
+        Ok(ln) ->
+            p = ln.port()
+            pool = conc.ThreadPool(1, 4)
+            f = pool.submit(() => echo_one(own ln))
+            match sock.connect_tcp("127.0.0.1", p):
+                Ok(c) ->
+                    payload = bytes.u8(0).concat(bytes.u8(129)).concat(bytes.u8(0)).concat(bytes.u8(255)).concat(bytes.from_str("ws"))
+                    match c.send_bytes(payload):
+                        Ok(n) ->
+                            match c.recv_bytes(64, timeout_ms=2000):
+                                Ok(got) ->
+                                    print(f"sent={n} match={got == payload} hex={got.to_hex()}")
+                                Err(e) -> print(f"client_recv_err:{e}")
+                        Err(e) -> print(f"client_send_err:{e}")
+                    c.close()
+                Err(e) -> print(f"dial_err:{e}")
+            _ = f.await()
+            pool.shutdown()
+            return 0
+        Err(e) ->
+            print(f"listen_err:{e}")
+            return 1
+`
+	if err := os.WriteFile(src, []byte(prog), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(animaBin, "check", src).CombinedOutput(); err != nil {
+		t.Fatalf("anima check failed: %v\n%s", err, string(out))
+	}
+	vmOut, err := exec.Command(animaBin, "run", src).CombinedOutput()
+	if err != nil {
+		t.Fatalf("vm run failed: %v\n%s", err, string(vmOut))
+	}
+	natBin := filepath.Join(tmp, "tcp_bytes_native")
+	if out, err := exec.Command(animaBin, "build", "-o", natBin, src).CombinedOutput(); err != nil {
+		t.Fatalf("native build failed: %v\n%s", err, string(out))
+	}
+	natOut, err := exec.Command(natBin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("native run failed: %v\n%s", err, string(natOut))
+	}
+	want := "sent=6 match=True hex=008100ff7773"
+	if !strings.Contains(string(vmOut), want) || strings.TrimSpace(string(vmOut)) != strings.TrimSpace(string(natOut)) {
+		t.Fatalf("VM vs Native mismatch:\nVM:     %q\nNative: %q", string(vmOut), string(natOut))
+	}
+
+	// Verify SPARK rejects unbounded max_bytes and out-of-range timeout_ms on recv_bytes
+	badSrc := filepath.Join(tmp, "tcp_bytes_bad.anm")
+	badProg := `import std.socket as sock
+def bad(own c: sock.TcpStream, n: int) -> int:
+    _ = c.recv_bytes(n, timeout_ms=100)
+    c.close()
+    return 0
+def main() -> int:
+    return 0
+`
+	_ = os.WriteFile(badSrc, []byte(badProg), 0644)
+	if out, err := exec.Command(animaBin, "check", badSrc).CombinedOutput(); err == nil || !strings.Contains(string(out), "max_bytes_bounds") {
+		t.Fatalf("expected max_bytes_bounds failure, got err=%v out=%s", err, string(out))
+	}
+}
