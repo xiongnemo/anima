@@ -1721,10 +1721,12 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 				}
 			}
 		}()
-		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" && len(e.Args) == 1 {
+		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" {
 			if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
 				env.forgetMapKeys(fe.Object)
-				v.keyDeleted(fe.Object, e.Args[0].Value, env)
+				if len(e.Args) == 1 {
+					v.keyDeleted(fe.Object, e.Args[0].Value, env)
+				}
 				modelled = true
 			}
 		}

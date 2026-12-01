@@ -1571,6 +1571,16 @@ func TestSemaMapDeleteAndKeys(t *testing.T) {
 			want: "keys() is only supported on map[str, V]",
 		},
 		{
+			name: "piped delete with extra arg",
+			src:  "def main() -> int:\n    m: map[str, int] = {\"a\": 1}\n    _ = \"a\" |> m.delete(\"b\")\n    return 0\n",
+			want: "map.delete expects 1 argument, got 2",
+		},
+		{
+			name: "piped keys",
+			src:  "def main() -> int:\n    m: map[str, int] = {\"a\": 1}\n    _ = \"a\" |> m.keys()\n    return 0\n",
+			want: "map.keys expects 0 arguments, got 1",
+		},
+		{
 			name: "delete inside fork branch",
 			src: `workflow W():
     start -> f

@@ -2415,20 +2415,21 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 			return nil, err
 		}
 		if mt, ok := objTy.(*MapType); ok {
+			args := c.stdArgs(e)
 			switch fe.Field {
 			case "delete":
-				if len(e.Args) != 1 {
-					return nil, fmt.Errorf("%s: map.delete expects 1 argument, got %d", e.Span, len(e.Args))
+				if len(args) != 1 {
+					return nil, fmt.Errorf("%s: map.delete expects 1 argument, got %d", e.Span, len(args))
 				}
-				if e.Args[0].Name != "" || e.Args[0].Mut || e.Args[0].Own {
-					return nil, fmt.Errorf("%s: map.delete takes the key as a positional argument", e.Args[0].Span)
+				if args[0].Name != "" || args[0].Mut || args[0].Own {
+					return nil, fmt.Errorf("%s: map.delete takes the key as a positional argument", args[0].Span)
 				}
-				argTy, err := c.checkExpr(e.Args[0].Value, sc)
+				argTy, err := c.checkExpr(args[0].Value, sc)
 				if err != nil {
 					return nil, err
 				}
 				if !isAssignable(mt.Key, argTy) || !isMapKeyType(argTy) {
-					return nil, fmt.Errorf("%s: map key expects %s, got %s", e.Args[0].Span, mt.Key, argTy)
+					return nil, fmt.Errorf("%s: map key expects %s, got %s", args[0].Span, mt.Key, argTy)
 				}
 				if root, ok := elementOwnerPath(fe.Object); ok {
 					if err := c.ensureMutableTarget(root, sc, e.Span); err != nil {
@@ -2441,8 +2442,8 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				c.info.ExprTypes[e.Callee] = &FuncType{Return: BoolType{}}
 				return BoolType{}, nil
 			case "keys":
-				if len(e.Args) != 0 {
-					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(e.Args))
+				if len(args) != 0 {
+					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(args))
 				}
 				if knownType(mt.Key) && mt.Key.Kind() != KindStr {
 					return nil, fmt.Errorf("%s: keys() is only supported on map[str, V], got %s", e.Span, mt)

@@ -4371,6 +4371,17 @@ def f(mut m: map[str, int[1..9]]) -> int:
 			want: "key_present",
 		},
 		{
+			name: "piped delete then read",
+			src: `
+def f(mut m: map[str, int[1..9]]) -> int:
+    if "a" in m:
+        _ = "a" |> m.delete()
+        return 10 / m["a"]
+    return 0
+`,
+			want: "key_present",
+		},
+		{
 			name: "pipeline stage delete then read",
 			src: `
 def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
