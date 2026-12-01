@@ -3398,6 +3398,16 @@ func TestE2EMiniRedisRaftCluster(t *testing.T) {
 		waitGet(f1, "k2", "$-1\r\n")
 		waitGet(f2, "k2", "$-1\r\n")
 
+		// 3b. Oversized write (>32KB) must be rejected cleanly without stalling the cluster
+		bigVal := strings.Repeat("x", 40000)
+		if r, err := respCall(tp[lead1], "SET", "big", bigVal); err != nil || !strings.HasPrefix(r, "-ERR ") {
+			t.Fatalf("%s oversized SET got (%q, %v), want -ERR", backend, r, err)
+		}
+		if r, err := respCall(tp[lead1], "SET", "after_big", "ok"); err != nil || r != "+OK\r\n" {
+			t.Fatalf("%s SET after oversized write stalled: (%q, %v)", backend, r, err)
+		}
+		waitGet(f1, "after_big", "$2\r\nok\r\n")
+
 		// 4. Crash the leader process (OS kill) and verify failover election
 		_ = procs[lead1].Process.Kill()
 		_ = procs[lead1].Wait()

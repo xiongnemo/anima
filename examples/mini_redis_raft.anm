@@ -380,10 +380,17 @@ def slice_entries(log: list[LogEntry], from_idx: int, max_batch: int) -> list[Lo
         return out
     i = from_idx - 1
     taken = 0
+    used = 0
     while i < n and taken < max_batch:
-        invariant: i >= 0 and i <= n and taken >= 0 and taken <= max_batch
+        invariant: i >= 0 and i <= n and taken >= 0 and taken <= max_batch and used >= 0 and used <= 65536
         decreases: n - i
-        out = out.append(log[i])
+        e = log[i]
+        elen = bytes.from_str(json.encode(e)).len()
+        if taken > 0 and (elen > 32768 or used + elen > 32768):
+            return out
+        out = out.append(e)
+        if elen <= 32768 and used <= 32768:
+            used += elen
         i += 1
         taken += 1
     return out
@@ -623,7 +630,10 @@ def send_raft_msg(udp: sock.UdpSocket, port: ValidPort, token: str, msg: RaftMsg
         Err(_) -> return False
 
 def send_text_reply(udp: sock.UdpSocket, host: str, port: ValidPort, reply: str) -> bool:
-    match udp.send_to(bytes.from_str(reply), host, port):
+    bv = bytes.from_str(reply)
+    if bv.len() > 60000:
+        bv = bytes.from_str(resp_err("reply too large for UDP transport"))
+    match udp.send_to(bv, host, port):
         Ok(_) -> return True
         Err(_) -> return False
 
@@ -883,7 +893,11 @@ def handle_write_cmd(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg
     if len(rs.log) >= 999_999:
         _ = send_text_reply(udp, host, port, resp_err("raft log full"))
         return rs
-    new_log = rs.log.append(LogEntry(term=rs.term, op=msg.op, args=msg.args))
+    entry = LogEntry(term=rs.term, op=msg.op, args=msg.args)
+    if bytes.from_str(json.encode(entry)).len() > 32768:
+        _ = send_text_reply(udp, host, port, resp_err("write too large for UDP Raft log"))
+        return rs
+    new_log = rs.log.append(entry)
     idx = clamp_log_idx(len(new_log))
     nm0 = rs.m0
     nm1 = rs.m1
@@ -1024,10 +1038,13 @@ def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -
         return resp_err("empty command")
     op = ascii_upper(args[0])
     msg = make_client_msg(client_token, op, args)
+    payload = bytes.from_str(json.encode(msg))
+    if payload.len() > 60000:
+        return resp_err("command too large for UDP transport")
     match sock.bind_udp("127.0.0.1", 0):
         Ok(u) ->
             reply = resp_err("raft timeout")
-            match u.send_to(bytes.from_str(json.encode(msg)), "127.0.0.1", raft_port):
+            match u.send_to(payload, "127.0.0.1", raft_port):
                 Ok(_) ->
                     match u.recv_from(65535, timeout_ms=3000):
                         Ok(dg) ->
