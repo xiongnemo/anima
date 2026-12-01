@@ -688,6 +688,11 @@ def f(b: int) -> int:
 def f() -> int:
     return 0 * (9_000_000_000_000_000_000 + 9_000_000_000_000_000_000)
 `, VCFailed},
+		{"parameter named __term_1 cannot collide with nameTerm fresh variable", `
+def f(__term_1: int, b: int) -> int:
+    requires: __term_1 == 0 and b >= 0
+    return 9223372036854775807 + (1 - b)
+`, VCFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -49,7 +49,7 @@ func (r *Report) Errors() []string {
 			if len(vc.Counterexample) > 0 {
 				var parts []string
 				for k, v := range vc.Counterexample {
-					if !strings.HasPrefix(k, "__") {
+					if !strings.HasPrefix(k, "#") && !strings.HasPrefix(k, "__") {
 						parts = append(parts, fmt.Sprintf("%s=%d", k, v))
 					}
 				}
@@ -167,7 +167,7 @@ func (e *symEnv) clone() *symEnv {
 
 func (e *symEnv) freshVar(prefix string) string {
 	*e.fresh++
-	return fmt.Sprintf("__%s_%d", prefix, *e.fresh)
+	return fmt.Sprintf("#%s_%d", prefix, *e.fresh)
 }
 
 // unbind drops every binding of name, so a callee parameter cannot resolve to a caller variable of the same name.
