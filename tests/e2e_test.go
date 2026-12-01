@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -291,6 +292,7 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/lts_choice_after_merge.anm", `PROPERTY NeverEnds VIOLATED (ERROR=-1): action "fin"`},
 		{"../tests/bugs/lts_stun_filter_test_after_mapping_test.anm", `PROPERTY FilterFirst VIOLATED (ERROR=-1): action "change_both" illegal in property state "Mapping"`},
 		{"../tests/bugs/lts_tftp_sorcerers_apprentice.anm", `PROPERTY NoSorcererApprentice VIOLATED (ERROR=-1): action "send_data" illegal in property state "AfterDupAck"`},
+		{"../tests/bugs/lts_p2p_causal_violation.anm", `PROPERTY CausalOrder VIOLATED (ERROR=-1): action "deliver_m2" illegal in property state "WaitM1"`},
 		{"../tests/bugs/lts_join_before_its_choice.anm", `PROPERTY NeverJoins VIOLATED (ERROR=-1): action "join_both"`},
 		{"../tests/bugs/lts_part_named_in_action_runs_alone.anm", "DEADLOCK at state 4 [f0=Taken, f1=Taken, a=H, b=H]"},
 		{"../tests/bugs/sema_monitor_guard_calls_function.anm", "is not worked out in a model"},
@@ -4205,4 +4207,249 @@ def main() -> int:
 	if out, err := exec.Command(animaBin, "check", badSrc).CombinedOutput(); err == nil || !strings.Contains(string(out), "max_bytes_bounds") {
 		t.Fatalf("expected max_bytes_bounds failure, got err=%v out=%s", err, string(out))
 	}
+}
+
+func TestE2EP2PChatCluster(t *testing.T) {
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+
+	// 1. Verify all 3 formal kernels and built-in self-test on VM and Native
+	if out, err := exec.Command(animaBin, "check", "../examples/p2p_chat.anm").CombinedOutput(); err != nil {
+		t.Fatalf("p2p_chat check failed: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(animaBin, "run", "../examples/p2p_chat.anm").CombinedOutput(); err != nil || !strings.Contains(string(out), "p2p_chat self_test PASS") {
+		t.Fatalf("p2p_chat VM self_test failed: %v\n%s", err, string(out))
+	}
+	nativeBin := filepath.Join(tmp, "p2p_chat_native")
+	if out, err := exec.Command(animaBin, "build", "-o", nativeBin, "../examples/p2p_chat.anm").CombinedOutput(); err != nil {
+		t.Fatalf("p2p_chat native build failed: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(nativeBin).CombinedOutput(); err != nil || !strings.Contains(string(out), "p2p_chat self_test PASS") {
+		t.Fatalf("p2p_chat native self_test failed: %v\n%s", err, string(out))
+	}
+
+	freeTCPPort := func(t *testing.T) int {
+		t.Helper()
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return p
+	}
+	freeUDPPort := func(t *testing.T) int {
+		t.Helper()
+		pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := pc.LocalAddr().(*net.UDPAddr).Port
+		_ = pc.Close()
+		return p
+	}
+
+	type p2pState struct {
+		Node          string         `json:"node"`
+		Addr          string         `json:"addr"`
+		Version       int            `json:"version"`
+		VC            map[string]int `json:"vc"`
+		Peers         []struct {
+			Name string `json:"name"`
+			Addr string `json:"addr"`
+		} `json:"peers"`
+		Messages []struct {
+			ID     string         `json:"id"`
+			Sender string         `json:"sender"`
+			Text   string         `json:"text"`
+			VC     map[string]int `json:"vc"`
+		} `json:"messages"`
+		HoldbackCount int `json:"holdback_count"`
+	}
+
+	getState := func(httpPort int) (p2pState, error) {
+		var st p2pState
+		resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/api/state", httpPort))
+		if err != nil {
+			return st, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return st, err
+		}
+		if resp.StatusCode != 200 {
+			return st, fmt.Errorf("status %d: %s", resp.StatusCode, string(b))
+		}
+		err = json.Unmarshal(b, &st)
+		return st, err
+	}
+
+	waitState := func(t *testing.T, httpPort int, timeout time.Duration, pred func(p2pState) bool, desc string) p2pState {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		var last p2pState
+		var lastErr error
+		for time.Now().Before(deadline) {
+			st, err := getState(httpPort)
+			if err == nil && pred(st) {
+				return st
+			}
+			last, lastErr = st, err
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s on port %d (last=%+v err=%v)", desc, httpPort, last, lastErr)
+		return last
+	}
+
+	runCluster := func(t *testing.T, backend string, mkCmd func(name string, httpPort, p2pPort int, seeds ...string) *exec.Cmd) {
+		t.Helper()
+		aHTTP, aP2P := freeTCPPort(t), freeUDPPort(t)
+		bHTTP, bP2P := freeTCPPort(t), freeUDPPort(t)
+		cHTTP, cP2P := freeTCPPort(t), freeUDPPort(t)
+		dHTTP, dP2P := freeTCPPort(t), freeUDPPort(t)
+
+		procs := []*exec.Cmd{
+			mkCmd("alice", aHTTP, aP2P),
+			mkCmd("bob", bHTTP, bP2P, fmt.Sprintf("127.0.0.1:%d", aP2P)),
+			mkCmd("carol", cHTTP, cP2P, fmt.Sprintf("127.0.0.1:%d", bP2P)),
+			mkCmd("dave", dHTTP, dP2P),
+		}
+		for _, p := range procs {
+			if err := p.Start(); err != nil {
+				t.Fatalf("%s start node failed: %v", backend, err)
+			}
+			proc := p
+			t.Cleanup(func() {
+				if proc.Process != nil {
+					_ = proc.Process.Kill()
+				}
+				_ = proc.Wait()
+			})
+		}
+
+		// Wait for transitive 3-node discovery: alice <-> bob <-> carol
+		waitState(t, aHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "alice discovers bob+carol")
+		waitState(t, bHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "bob discovers alice+carol")
+		waitState(t, cHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "carol discovers alice+bob")
+
+		// Verify embedded HTTP UI is served
+		uiResp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", aHTTP))
+		if err != nil {
+			t.Fatalf("%s GET /: %v", backend, err)
+		}
+		uiBody, _ := io.ReadAll(uiResp.Body)
+		_ = uiResp.Body.Close()
+		if uiResp.StatusCode != 200 || !strings.Contains(string(uiBody), "new WebSocket(") {
+			t.Fatalf("%s unexpected UI response: status=%d", backend, uiResp.StatusCode)
+		}
+
+		// Connect real RFC 6455 WebSocket to alice, verify Sec-WebSocket-Accept & send a message
+		wsConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aHTTP), 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s ws dial: %v", backend, err)
+		}
+		defer wsConn.Close()
+		_ = wsConn.SetDeadline(time.Now().Add(4 * time.Second))
+		hsReq := "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+		if _, err := wsConn.Write([]byte(hsReq)); err != nil {
+			t.Fatalf("%s ws write hs: %v", backend, err)
+		}
+		hsBuf := make([]byte, 4096)
+		hn, err := wsConn.Read(hsBuf)
+		if err != nil || !strings.Contains(string(hsBuf[:hn]), "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") {
+			t.Fatalf("%s ws handshake failed: err=%v resp=%q", backend, err, string(hsBuf[:hn]))
+		}
+		// Send masked client text frame
+		msgPayload := []byte(`{"type":"send","text":"hello from alice via ws"}`)
+		mask := [4]byte{0x37, 0xfa, 0x21, 0x3d}
+		frame := make([]byte, 0, 6+len(msgPayload))
+		frame = append(frame, 0x81, byte(0x80|len(msgPayload)), mask[0], mask[1], mask[2], mask[3])
+		for i, b := range msgPayload {
+			frame = append(frame, b^mask[i%4])
+		}
+		if _, err := wsConn.Write(frame); err != nil {
+			t.Fatalf("%s ws send frame: %v", backend, err)
+		}
+
+		// Wait for carol to deliver alice:1, then send causal reply from carol via POST /api/send
+		waitState(t, cHTTP, 5*time.Second, func(s p2pState) bool {
+			return len(s.Messages) == 1 && s.Messages[0].ID == "alice:1"
+		}, "carol delivers alice:1")
+
+		postResp, err := http.Post(
+			fmt.Sprintf("http://127.0.0.1:%d/api/send", cHTTP),
+			"application/json",
+			strings.NewReader(`{"text":"causal reply from carol"}`),
+		)
+		if err != nil || postResp.StatusCode != 200 {
+			t.Fatalf("%s carol POST /api/send failed: err=%v", backend, err)
+		}
+		_ = postResp.Body.Close()
+
+		// All 3 nodes converge with causal order [alice:1, carol:1]
+		for _, port := range []int{aHTTP, bHTTP, cHTTP} {
+			st := waitState(t, port, 5*time.Second, func(s p2pState) bool {
+				return len(s.Messages) == 2 && s.HoldbackCount == 0
+			}, "2 messages converged")
+			if st.Messages[0].ID != "alice:1" || st.Messages[1].ID != "carol:1" {
+				t.Fatalf("%s unexpected causal order on port %d: %+v", backend, port, st.Messages)
+			}
+			if st.VC["alice"] != 1 || st.VC["carol"] != 1 {
+				t.Fatalf("%s unexpected VC on port %d: %+v", backend, port, st.VC)
+			}
+		}
+
+		// Dynamic runtime join: dave joins alice via POST /api/join and catches up on peers + history
+		waitState(t, dHTTP, 5*time.Second, func(s p2pState) bool { return s.Node == "dave" }, "dave ready")
+		joinResp, err := http.Post(
+			fmt.Sprintf("http://127.0.0.1:%d/api/join", dHTTP),
+			"application/json",
+			strings.NewReader(fmt.Sprintf(`{"peer":"127.0.0.1:%d"}`, aP2P)),
+		)
+		if err != nil || joinResp.StatusCode != 200 {
+			t.Fatalf("%s dave POST /api/join failed: err=%v", backend, err)
+		}
+		_ = joinResp.Body.Close()
+
+		dst := waitState(t, dHTTP, 6*time.Second, func(s p2pState) bool {
+			return len(s.Peers) == 3 && len(s.Messages) == 2 && s.HoldbackCount == 0
+		}, "dave dynamic join + anti-entropy catch-up")
+		if dst.Messages[0].ID != "alice:1" || dst.Messages[1].ID != "carol:1" {
+			t.Fatalf("%s dave history order mismatch: %+v", backend, dst.Messages)
+		}
+
+		// Inject out-of-order UDP chat packet whose causal dependency (alice:99) has not arrived;
+		// verify alice buffers it in holdback instead of delivering out of causal order.
+		uconn, err := net.Dial("udp4", fmt.Sprintf("127.0.0.1:%d", aP2P))
+		if err != nil {
+			t.Fatalf("%s dial udp: %v", backend, err)
+		}
+		futurePkt := `{"addr":"127.0.0.1:1","kind":"chat","msg_id":"eve:1","msgs":[],"peers":[],"sender":"eve","text":"future","vc":{"alice":99,"eve":1}}`
+		_, _ = uconn.Write([]byte(futurePkt))
+		_ = uconn.Close()
+
+		ast := waitState(t, aHTTP, 4*time.Second, func(s p2pState) bool {
+			return s.HoldbackCount == 1
+		}, "alice buffers out-of-order eve:1 in holdback")
+		if len(ast.Messages) != 2 {
+			t.Fatalf("%s out-of-order message was delivered prematurely: %+v", backend, ast.Messages)
+		}
+	}
+
+	t.Run("vm", func(t *testing.T) {
+		runCluster(t, "vm", func(name string, httpPort, p2pPort int, seeds ...string) *exec.Cmd {
+			args := []string{"run", "../examples/p2p_chat.anm", "--", "node", name, fmt.Sprintf("%d", httpPort), fmt.Sprintf("%d", p2pPort)}
+			args = append(args, seeds...)
+			return exec.Command(animaBin, args...)
+		})
+	})
+
+	t.Run("native", func(t *testing.T) {
+		runCluster(t, "native", func(name string, httpPort, p2pPort int, seeds ...string) *exec.Cmd {
+			args := []string{"node", name, fmt.Sprintf("%d", httpPort), fmt.Sprintf("%d", p2pPort)}
+			args = append(args, seeds...)
+			return exec.Command(nativeBin, args...)
+		})
+	})
 }
