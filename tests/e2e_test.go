@@ -3223,6 +3223,33 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"+PONG\r\n" +
 			"-ERR unknown command 'NOPE'\r\n"
 		readExact(want)
+
+		// 3. redis-cli / redis-py compatibility: inline commands, blank line, INCRBY, DECRBY, MSET, MGET, CLIENT, HELLO, COMMAND, QUIT.
+		compat := "\r\n" +
+			"PING\r\n" +
+			"MSET k1 10 k2 \"hello world\"\r\n" +
+			"*3\r\n$6\r\nINCRBY\r\n$2\r\nk1\r\n$1\r\n5\r\n" +
+			"*3\r\n$6\r\nDECRBY\r\n$2\r\nk1\r\n$1\r\n3\r\n" +
+			"*4\r\n$4\r\nMGET\r\n$2\r\nk1\r\n$2\r\nk2\r\n$4\r\nmiss\r\n" +
+			"*4\r\n$6\r\nCLIENT\r\n$7\r\nSETINFO\r\n$8\r\nLIB-NAME\r\n$8\r\nredis-py\r\n" +
+			"*2\r\n$5\r\nHELLO\r\n$1\r\n2\r\n" +
+			"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n" +
+			"*1\r\n$7\r\nCOMMAND\r\n" +
+			"QUIT\r\n"
+		if _, err := conn.Write([]byte(compat)); err != nil {
+			t.Fatalf("%s write compat: %v", name, err)
+		}
+		wantCompat := "+PONG\r\n" +
+			"+OK\r\n" +
+			":15\r\n" +
+			":12\r\n" +
+			"*3\r\n$2\r\n12\r\n$11\r\nhello world\r\n$-1\r\n" +
+			"+OK\r\n" +
+			"*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n" +
+			"-NOPROTO unsupported protocol version\r\n" +
+			"*0\r\n" +
+			"+OK\r\n"
+		readExact(wantCompat)
 	}
 
 	t.Run("vm", func(t *testing.T) {

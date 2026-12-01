@@ -305,13 +305,72 @@ def ascii_upper(s: str) -> str:
         Ok(u) -> return u
         Err(_) -> return s
 
+def find_lf(bv: bytes.ByteView, start: int) -> int:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    i = start
+    n = bv.len()
+    while i < n:
+        invariant: i >= start and i <= n
+        decreases: n - i
+        if bv.read_u8(i) == 10:
+            return i
+        i += 1
+    return -1
+
+def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
+    n = bv.len()
+    lf = find_lf(bv, start)
+    if lf < start or lf >= n:
+        return ParseResult(ok=False, args=[], next=0, err="incomplete")
+    end = lf
+    if end > start and bv.read_u8(end - 1) == 13:
+        end = end - 1
+    items: list[str] = []
+    pos = start
+    while pos < end:
+        invariant: pos >= start and pos <= end
+        decreases: end - pos
+        b = bv.read_u8(pos)
+        if b == 32 or b == 9:
+            pos += 1
+        elif b == 34 or b == 39:
+            q = b
+            pos += 1
+            tok_start = pos
+            while pos < end and bv.read_u8(pos) != q:
+                invariant: pos >= tok_start and pos <= end
+                decreases: end - pos
+                pos += 1
+            if pos >= end:
+                return ParseResult(ok=False, args=[], next=0, err="unbalanced quotes in request")
+            if len(items) >= 64:
+                return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
+            match bv.slice(tok_start, pos).to_str():
+                Ok(tok) -> items = items.append(tok)
+                Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
+            pos += 1
+        else:
+            tok_start = pos
+            pos += 1
+            while pos < end and bv.read_u8(pos) != 32 and bv.read_u8(pos) != 9:
+                invariant: pos > tok_start and pos <= end
+                decreases: end - pos
+                pos += 1
+            if len(items) >= 64:
+                return ParseResult(ok=False, args=[], next=0, err="too many inline arguments")
+            match bv.slice(tok_start, pos).to_str():
+                Ok(tok) -> items = items.append(tok)
+                Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
+    return ParseResult(ok=True, args=items, next=lf + 1, err="")
+
 def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
     if start >= n:
         return ParseResult(ok=False, args=[], next=0, err="incomplete")
     if bv.read_u8(start) != 42:
-        return ParseResult(ok=False, args=[], next=0, err="expected array '*'")
+        return parse_inline_command(bv, start)
     hdr = read_line(bv, start + 1)
     if not hdr.ok or hdr.next <= start or hdr.next > n:
         return ParseResult(ok=False, args=[], next=0, err="incomplete")
@@ -497,7 +556,7 @@ def make_stop_msg(token: str) -> RaftMsg:
 # --- KV State Machine (applied in Raft commit order) ---
 
 def is_write_op(op: str) -> bool:
-    return op == "SET" or op == "DEL" or op == "INCR" or op == "DECR" or op == "FLUSHDB"
+    return op == "SET" or op == "DEL" or op == "INCR" or op == "DECR" or op == "INCRBY" or op == "DECRBY" or op == "MSET" or op == "FLUSHDB"
 
 def validate_write_cmd(op: str, args: list[str]) -> str:
     n = len(args)
@@ -516,6 +575,18 @@ def validate_write_cmd(op: str, args: list[str]) -> str:
     if op == "DECR":
         if n != 2:
             return resp_err("wrong number of arguments for 'decr'")
+        return ""
+    if op == "INCRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'incrby'")
+        return ""
+    if op == "DECRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'decrby'")
+        return ""
+    if op == "MSET":
+        if n < 3 or (n - 1) % 2 != 0:
+            return resp_err("wrong number of arguments for 'mset'")
         return ""
     if op == "FLUSHDB":
         if n == 1 or (n == 2 and bytes.from_str(args[1]).len() == 4 and ascii_upper(args[1]) == "SYNC"):
@@ -603,6 +674,92 @@ def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:
         nxt = cur - 1
         kv[k] = str(nxt)
         return resp_int(nxt)
+    if op == "INCRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'incrby'")
+        k = args[1]
+        delta = 0
+        match parse_signed_int(args[2]):
+            Ok(d) -> delta = d
+            Err(e) -> return resp_err(e)
+        cur = 0
+        if k in kv:
+            match parse_signed_int(kv[k]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur < -1_000_000_000_000 or cur > 1_000_000_000_000 or delta < -1_000_000_000_000 or delta > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        nxt = cur + delta
+        if nxt < -1_000_000_000_000 or nxt > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        kv[k] = str(nxt)
+        return resp_int(nxt)
+    if op == "DECRBY":
+        if n != 3:
+            return resp_err("wrong number of arguments for 'decrby'")
+        k = args[1]
+        delta = 0
+        match parse_signed_int(args[2]):
+            Ok(d) -> delta = d
+            Err(e) -> return resp_err(e)
+        cur = 0
+        if k in kv:
+            match parse_signed_int(kv[k]):
+                Ok(v) -> cur = v
+                Err(e) -> return resp_err(e)
+        if cur < -1_000_000_000_000 or cur > 1_000_000_000_000 or delta < -1_000_000_000_000 or delta > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        nxt = cur - delta
+        if nxt < -1_000_000_000_000 or nxt > 1_000_000_000_000:
+            return resp_err("increment or decrement would overflow")
+        kv[k] = str(nxt)
+        return resp_int(nxt)
+    if op == "MGET":
+        if n < 2:
+            return resp_err("wrong number of arguments for 'mget'")
+        res = f"*{n - 1}\r\n"
+        i = 1
+        while i < n:
+            invariant: i >= 1 and i <= n
+            decreases: n - i
+            k = args[i]
+            if k in kv:
+                res = res + resp_bulk(kv[k])
+            else:
+                res = res + resp_nil()
+            i += 1
+        return res
+    if op == "MSET":
+        if n < 3 or (n - 1) % 2 != 0:
+            return resp_err("wrong number of arguments for 'mset'")
+        i = 1
+        while i + 1 < n:
+            invariant: i >= 1 and i <= n
+            decreases: n - i
+            kv[args[i]] = args[i + 1]
+            i += 2
+        return resp_simple("OK")
+    if op == "CLIENT":
+        if n < 2:
+            return resp_err("wrong number of arguments for 'client'")
+        sub = ascii_upper(args[1])
+        if sub == "SETINFO" or sub == "SETNAME":
+            return resp_simple("OK")
+        if sub == "GETNAME":
+            return resp_nil()
+        if sub == "ID":
+            return resp_int(1)
+        return resp_err(f"unknown subcommand '{sub}'")
+    if op == "HELLO":
+        if n == 1 or (n >= 2 and args[1] == "2"):
+            return "*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n"
+        return "-NOPROTO unsupported protocol version\r\n"
+    if op == "COMMAND":
+        if n >= 2 and ascii_upper(args[1]) == "COUNT":
+            return resp_int(17)
+        return "*0\r\n"
+    if op == "QUIT":
+        return resp_simple("OK")
     if op == "KEYS":
         if n == 1 or (n == 2 and args[1] == "*"):
             return resp_array(kv.keys())
@@ -1037,6 +1194,38 @@ def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -
     if len(args) == 0:
         return resp_err("empty command")
     op = ascii_upper(args[0])
+    n = len(args)
+    if op == "PING":
+        if n == 1:
+            return resp_simple("PONG")
+        if n == 2:
+            return resp_bulk(args[1])
+        return resp_err("wrong number of arguments for 'ping'")
+    if op == "ECHO":
+        if n != 2:
+            return resp_err("wrong number of arguments for 'echo'")
+        return resp_bulk(args[1])
+    if op == "CLIENT":
+        if n < 2:
+            return resp_err("wrong number of arguments for 'client'")
+        sub = ascii_upper(args[1])
+        if sub == "SETINFO" or sub == "SETNAME":
+            return resp_simple("OK")
+        if sub == "GETNAME":
+            return resp_nil()
+        if sub == "ID":
+            return resp_int(1)
+        return resp_err(f"unknown subcommand '{sub}'")
+    if op == "HELLO":
+        if n == 1 or (n >= 2 and args[1] == "2"):
+            return "*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n"
+        return "-NOPROTO unsupported protocol version\r\n"
+    if op == "COMMAND":
+        if n >= 2 and ascii_upper(args[1]) == "COUNT":
+            return resp_int(17)
+        return "*0\r\n"
+    if op == "QUIT":
+        return resp_simple("OK")
     msg = make_client_msg(client_token, op, args)
     payload = bytes.from_str(json.encode(msg))
     if payload.len() > 60000:
@@ -1075,14 +1264,17 @@ def drain_buffer(conn: sock.TcpStream, raft_port: ValidPort, client_token: str, 
         decreases: n - pos
         pr = parse_resp_array(bv, pos)
         if pr.ok and pr.next > pos and pr.next <= n:
-            reply = dispatch_to_raft(raft_port, client_token, pr.args)
-            match conn.send_text(reply):
-                Ok(_) ->
-                    pos = pr.next
-                    if done < 1_000_000:
-                        done += 1
-                Err(_) ->
-                    return DrainResult(ok=False, rem="", count=done)
+            if len(pr.args) == 0:
+                pos = pr.next
+            else:
+                reply = dispatch_to_raft(raft_port, client_token, pr.args)
+                match conn.send_text(reply):
+                    Ok(_) ->
+                        pos = pr.next
+                        if done < 1_000_000:
+                            done += 1
+                    Err(_) ->
+                        return DrainResult(ok=False, rem="", count=done)
         elif pr.err == "incomplete":
             match bv.slice(pos, n).to_str():
                 Ok(tail) -> return DrainResult(ok=True, rem=tail, count=done)
