@@ -26,6 +26,7 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 			Progresses:     map[string]*ast.ProgressDecl{},
 			Workflows:      map[string]*WorkflowInfo{},
 			Systems:        map[string]*ast.SystemDecl{},
+			Models:         map[string]*ast.ModelDecl{},
 			Funcs:          map[string]*FuncInfo{},
 			ExprTypes:      map[ast.Expr]Type{},
 			LiteralTargets: map[ast.Expr]Type{},
@@ -43,6 +44,9 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 	}
 	c.callAllPiped()
 	if err := c.checkModels(); err != nil {
+		return c.info, err
+	}
+	if err := c.checkRelModels(); err != nil {
 		return c.info, err
 	}
 	return c.info, nil
@@ -558,6 +562,11 @@ func (c *checker) checkProgram() error {
 			c.info.Workflows[node.Name] = &WorkflowInfo{Decl: node}
 		case *ast.SystemDecl:
 			c.info.Systems[node.Name] = node
+		case *ast.ModelDecl:
+			if _, dup := c.info.Models[node.Name]; dup {
+				return fmt.Errorf("%s: duplicate model %q", node.Span, node.Name)
+			}
+			c.info.Models[node.Name] = node
 		}
 	}
 

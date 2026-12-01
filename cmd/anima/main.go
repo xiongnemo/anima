@@ -15,6 +15,7 @@ import (
 	"github.com/xiongnemo/anima/internal/studio"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
+	"github.com/xiongnemo/anima/internal/verify/rel"
 	"github.com/xiongnemo/anima/internal/verify/spark"
 	"github.com/xiongnemo/anima/internal/vm"
 )
@@ -85,6 +86,7 @@ type pipelineResult struct {
 	sparkRep *spark.Report
 	ltsRep   *lts.Report
 	petriRep *petri.Report
+	relRep   *rel.Report
 }
 
 func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
@@ -104,17 +106,19 @@ func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
 	sp := spark.Verify(info)
 	lr := lts.Verify(info)
 	pr := petri.Verify(info)
+	rr := rel.Verify(info)
 	return &pipelineResult{
 		src:      src,
 		info:     info,
 		sparkRep: sp,
 		ltsRep:   lr,
 		petriRep: pr,
+		relRep:   rr,
 	}, nil
 }
 
 func (p *pipelineResult) AllOK() bool {
-	return p.sparkRep.OK() && p.ltsRep.OK() && p.petriRep.OK()
+	return p.sparkRep.OK() && p.ltsRep.OK() && p.petriRep.OK() && p.relRep.OK()
 }
 
 func cmdCheck(args []string) int {
@@ -214,11 +218,35 @@ func cmdCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "      PETRI RESOURCE ERROR: %s\n", ce)
 	}
 
+	if res.relRep != nil && len(res.relRep.Models) > 0 {
+		fmt.Printf("[4/4] Bounded Relational (Alloy/Kodkod CDCL): %d model(s), %d proved, %d failed\n",
+			len(res.relRep.Models), res.relRep.Proved, res.relRep.Failed)
+		for _, mr := range res.relRep.Models {
+			for _, chk := range mr.Checks {
+				if *explain || chk.Status == rel.StatusFailed {
+					line := fmt.Sprintf("      - [%s] %s (%s): %s", chk.Status, chk.Name, chk.Span, chk.Explain)
+					if chk.Witness != "" {
+						line += " | " + chk.Witness
+					}
+					if chk.Status == rel.StatusFailed {
+						fmt.Fprintln(os.Stderr, line)
+					} else {
+						fmt.Println(line)
+					}
+				}
+			}
+		}
+	}
+
 	if !res.AllOK() {
 		fmt.Fprintln(os.Stderr, "\n[RESULT] VERIFICATION FAILED")
 		return 1
 	}
-	fmt.Println("\n[RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED")
+	if res.relRep != nil && len(res.relRep.Models) > 0 {
+		fmt.Println("\n[RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED")
+	} else {
+		fmt.Println("\n[RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED")
+	}
 	return 0
 }
 
@@ -276,7 +304,8 @@ func cmdRun(args []string) int {
 		sp := spark.Verify(info)
 		lr := lts.Verify(info)
 		pr := petri.Verify(info)
-		if !sp.OK() || !lr.OK() || !pr.OK() {
+		rr := rel.Verify(info)
+		if !sp.OK() || !lr.OK() || !pr.OK() || !rr.OK() {
 			verified = false
 			for _, e := range sp.Errors() {
 				fmt.Fprintln(os.Stderr, e)
@@ -285,6 +314,9 @@ func cmdRun(args []string) int {
 				fmt.Fprintln(os.Stderr, e)
 			}
 			for _, e := range pr.Errors() {
+				fmt.Fprintln(os.Stderr, e)
+			}
+			for _, e := range rr.Errors() {
 				fmt.Fprintln(os.Stderr, e)
 			}
 			fmt.Fprintln(os.Stderr, "refusing to run unverified program (run `anima check` for full diagnostics)")
@@ -344,6 +376,9 @@ func cmdBuild(args []string) int {
 			fmt.Fprintln(os.Stderr, e)
 		}
 		for _, e := range res.petriRep.Errors() {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		for _, e := range res.relRep.Errors() {
 			fmt.Fprintln(os.Stderr, e)
 		}
 		fmt.Fprintln(os.Stderr, "native build aborted: formal verification failed")

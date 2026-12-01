@@ -363,6 +363,7 @@ type ProgramInfo struct {
 	Progresses map[string]*ast.ProgressDecl
 	Workflows  map[string]*WorkflowInfo
 	Systems    map[string]*ast.SystemDecl
+	Models     map[string]*ast.ModelDecl
 	Funcs      map[string]*FuncInfo
 	ExprTypes  map[ast.Expr]Type
 	// LiteralTargets: the declared type a list or map literal was given to.

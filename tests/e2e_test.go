@@ -4528,3 +4528,23 @@ def main() -> int:
 `
 	runOnBothBackends(t, "rel_multiplicity", src, "err\nok:1:42\nok:2:10\nerr\n")
 }
+
+func TestE2EBoundedRelationalModel(t *testing.T) {
+	src := `
+entity User:
+    name: str
+    rel manager -> 0..1 User
+
+model OrgModel:
+    scope 4
+    fact acyclic(User.manager)
+    assert NoSelfManage: forall u: User => u not in u.manager
+    run TwoLevel: exists a: User => exists b: User => b in a.manager
+
+def main() -> int:
+    u = User(name="alice", manager=None)
+    print(u.name)
+    return 0
+`
+	runOnBothBackends(t, "bounded_rel_model", src, "alice\n")
+}
