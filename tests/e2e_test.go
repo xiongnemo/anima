@@ -38,8 +38,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 11 {
-		t.Fatalf("expected 11 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 12 {
+		t.Fatalf("expected 12 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -4435,6 +4435,53 @@ func TestE2EP2PChatCluster(t *testing.T) {
 		if len(ast.Messages) != 2 {
 			t.Fatalf("%s out-of-order message was delivered prematurely: %+v", backend, ast.Messages)
 		}
+
+		// Cross-origin WebSocket upgrade must be rejected with 403 Forbidden.
+		evilConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aHTTP), 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s dial evil ws: %v", backend, err)
+		}
+		evilHS := fmt.Sprintf("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nOrigin: https://evil.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n", aHTTP)
+		_, _ = evilConn.Write([]byte(evilHS))
+		_ = evilConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		evilBuf := make([]byte, 512)
+		en, _ := evilConn.Read(evilBuf)
+		_ = evilConn.Close()
+		if !strings.Contains(string(evilBuf[:en]), "403 Forbidden") {
+			t.Fatalf("%s expected 403 for cross-origin WS, got: %q", backend, string(evilBuf[:en]))
+		}
+
+		// Oversized message must be rejected with 400 without advancing alice's vector clock.
+		hugeBody := fmt.Sprintf(`{"text":"%s"}`, strings.Repeat("x", 5000))
+		hugeResp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/api/send", aHTTP), "application/json", strings.NewReader(hugeBody))
+		if err != nil {
+			t.Fatalf("%s oversized POST failed: %v", backend, err)
+		}
+		_ = hugeResp.Body.Close()
+		if hugeResp.StatusCode != 400 {
+			t.Fatalf("%s expected 400 for oversized message, got %d", backend, hugeResp.StatusCode)
+		}
+
+		// Split-TCP HTTP POST (headers and JSON body in separate writes) must succeed and advance alice to alice:2.
+		splitConn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aHTTP), 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s dial split http: %v", backend, err)
+		}
+		splitBody := `{"text":"split-ok"}`
+		splitHdr := fmt.Sprintf("POST /api/send HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", aHTTP, len(splitBody))
+		_, _ = splitConn.Write([]byte(splitHdr))
+		time.Sleep(25 * time.Millisecond)
+		_, _ = splitConn.Write([]byte(splitBody))
+		_ = splitConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+		splitBuf := make([]byte, 2048)
+		sn, _ := splitConn.Read(splitBuf)
+		_ = splitConn.Close()
+		if !strings.Contains(string(splitBuf[:sn]), "200 OK") {
+			t.Fatalf("%s expected 200 OK for split-TCP POST, got: %q", backend, string(splitBuf[:sn]))
+		}
+		waitState(t, cHTTP, 4*time.Second, func(s p2pState) bool {
+			return len(s.Messages) == 3 && s.Messages[2].ID == "alice:2"
+		}, "carol receives alice:2 after rejected oversized send + split-TCP send")
 	}
 
 	t.Run("vm", func(t *testing.T) {
