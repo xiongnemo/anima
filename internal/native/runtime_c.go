@@ -3034,6 +3034,7 @@ static AnimaVal hdl_udp_recv_from(AnimaVal hv, int64_t max_b, int64_t timeout_ms
         socklen_t sl = sizeof(ss);
 #ifdef _WIN32
         ssize_t n = recvfrom(h->sock, (char *)buf, (int)max_b, 0, (struct sockaddr *)&ss, &sl);
+        if (n < 0 && WSAGetLastError() == WSAEMSGSIZE) n = (ssize_t)max_b;
 #else
         ssize_t n = recvfrom(h->sock, buf, (size_t)max_b, 0, (struct sockaddr *)&ss, &sl);
 #endif
