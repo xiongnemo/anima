@@ -3174,14 +3174,21 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 		}
 		readExact("$5\r\nanima\r\n")
 
-		// 2. Pipelined batch covering SET, DECR, DBSIZE, KEYS, INCR error, FLUSHDB, unknown cmd.
+		// 2. Pipelined batch covering SET, strict arity (SET NX rejected without overwrite),
+		// multi-key EXISTS/DEL, DECR, DBSIZE, KEYS, INCR error, FLUSHDB, __STOP__, unknown cmd.
 		pipeline := "" +
 			"*3\r\n$3\r\nSET\r\n$1\r\na\r\n$2\r\nhi\r\n" +
+			"*4\r\n$3\r\nSET\r\n$1\r\na\r\n$3\r\nbad\r\n$2\r\nNX\r\n" +
+			"*2\r\n$3\r\nGET\r\n$1\r\na\r\n" +
 			"*2\r\n$4\r\nDECR\r\n$1\r\nc\r\n" +
 			"*2\r\n$4\r\nDECR\r\n$1\r\nc\r\n" +
+			"*4\r\n$6\r\nEXISTS\r\n$1\r\na\r\n$1\r\nc\r\n$7\r\nmissing\r\n" +
 			"*1\r\n$6\r\nDBSIZE\r\n" +
 			"*1\r\n$4\r\nKEYS\r\n" +
 			"*2\r\n$4\r\nINCR\r\n$1\r\na\r\n" +
+			"*4\r\n$3\r\nDEL\r\n$1\r\na\r\n$7\r\nmissing\r\n$1\r\nc\r\n" +
+			"*1\r\n$6\r\nDBSIZE\r\n" +
+			"*3\r\n$3\r\nSET\r\n$1\r\nz\r\n$1\r\n1\r\n" +
 			"*1\r\n$7\r\nFLUSHDB\r\n" +
 			"*1\r\n$6\r\nDBSIZE\r\n" +
 			"*1\r\n$8\r\n__STOP__\r\n" +
@@ -3192,11 +3199,17 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 		}
 		want := "" +
 			"+OK\r\n" +
+			"-ERR wrong number of arguments for 'set'\r\n" +
+			"$2\r\nhi\r\n" +
 			":-1\r\n" +
 			":-2\r\n" +
 			":2\r\n" +
+			":2\r\n" +
 			"*2\r\n$1\r\na\r\n$1\r\nc\r\n" +
 			"-ERR value is not an integer or out of range\r\n" +
+			":2\r\n" +
+			":0\r\n" +
+			"+OK\r\n" +
 			"+OK\r\n" +
 			":0\r\n" +
 			"-ERR unknown command '__STOP__'\r\n" +

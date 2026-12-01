@@ -86,20 +86,12 @@ system MiniRedisModel:
         satisfies MustReleaseGate
         ltl: always (worker1.acquire -> eventually worker1.release)
 
-# --- Store state ---
-
-entity Store:
-    kv: map[str, str]
-    ops: int[0..1_000_000_000]
-    invariant: ops >= 0
+# --- Store command message ---
 
 entity Command:
     is_stop: bool
     op: str
-    arg1: str
-    arg2: str
-    has_arg1: bool
-    has_arg2: bool
+    args: list[str]
     reply_ch: conc.Channel[str]
 
 # --- RESP2 encoding ---
@@ -274,110 +266,126 @@ def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
 
 # --- Command execution (single-owner store actor) ---
 
-def apply_command(mut st: Store, op: str, arg1: str, arg2: str, has_arg1: bool, has_arg2: bool) -> str:
-    if st.ops < 1_000_000_000:
-        st.ops += 1
+def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:
+    n = len(args)
     if op == "PING":
-        if has_arg1:
-            return resp_bulk(arg1)
-        return resp_simple("PONG")
+        if n == 1:
+            return resp_simple("PONG")
+        if n == 2:
+            return resp_bulk(args[1])
+        return resp_err("wrong number of arguments for 'ping'")
     if op == "ECHO":
-        if not has_arg1:
+        if n != 2:
             return resp_err("wrong number of arguments for 'echo'")
-        return resp_bulk(arg1)
+        return resp_bulk(args[1])
     if op == "GET":
-        if not has_arg1:
+        if n != 2:
             return resp_err("wrong number of arguments for 'get'")
-        if arg1 in st.kv:
-            return resp_bulk(st.kv[arg1])
+        k = args[1]
+        if k in kv:
+            return resp_bulk(kv[k])
         return resp_nil()
     if op == "SET":
-        if not has_arg1 or not has_arg2:
+        if n != 3:
             return resp_err("wrong number of arguments for 'set'")
-        st.kv[arg1] = arg2
+        kv[args[1]] = args[2]
         return resp_simple("OK")
     if op == "DEL":
-        if not has_arg1:
+        if n < 2:
             return resp_err("wrong number of arguments for 'del'")
-        if st.kv.delete(arg1):
-            return resp_int(1)
-        return resp_int(0)
+        removed = 0
+        i = 1
+        while i < n:
+            invariant: i >= 1 and i <= n and removed >= 0 and removed <= 1_000_000
+            decreases: n - i
+            if kv.delete(args[i]):
+                if removed < 1_000_000:
+                    removed += 1
+            i += 1
+        return resp_int(removed)
     if op == "EXISTS":
-        if not has_arg1:
+        if n < 2:
             return resp_err("wrong number of arguments for 'exists'")
-        if arg1 in st.kv:
-            return resp_int(1)
-        return resp_int(0)
+        found = 0
+        i = 1
+        while i < n:
+            invariant: i >= 1 and i <= n and found >= 0 and found <= 1_000_000
+            decreases: n - i
+            if args[i] in kv:
+                if found < 1_000_000:
+                    found += 1
+            i += 1
+        return resp_int(found)
     if op == "INCR":
-        if not has_arg1:
+        if n != 2:
             return resp_err("wrong number of arguments for 'incr'")
+        k = args[1]
         cur = 0
-        if arg1 in st.kv:
-            match parse_signed_int(st.kv[arg1]):
+        if k in kv:
+            match parse_signed_int(kv[k]):
                 Ok(v) -> cur = v
                 Err(e) -> return resp_err(e)
         if cur >= 1_000_000_000_000:
             return resp_err("increment overflow")
         nxt = cur + 1
-        st.kv[arg1] = str(nxt)
+        kv[k] = str(nxt)
         return resp_int(nxt)
     if op == "DECR":
-        if not has_arg1:
+        if n != 2:
             return resp_err("wrong number of arguments for 'decr'")
+        k = args[1]
         cur = 0
-        if arg1 in st.kv:
-            match parse_signed_int(st.kv[arg1]):
+        if k in kv:
+            match parse_signed_int(kv[k]):
                 Ok(v) -> cur = v
                 Err(e) -> return resp_err(e)
         if cur <= -1_000_000_000_000:
             return resp_err("decrement overflow")
         nxt = cur - 1
-        st.kv[arg1] = str(nxt)
+        kv[k] = str(nxt)
         return resp_int(nxt)
     if op == "KEYS":
-        return resp_array(st.kv.keys())
+        if n == 1 or (n == 2 and args[1] == "*"):
+            return resp_array(kv.keys())
+        return resp_err("wrong number of arguments for 'keys'")
     if op == "DBSIZE":
-        return resp_int(len(st.kv))
+        if n != 1:
+            return resp_err("wrong number of arguments for 'dbsize'")
+        return resp_int(len(kv))
     if op == "FLUSHDB":
-        ks = st.kv.keys()
+        if n != 1:
+            return resp_err("wrong number of arguments for 'flushdb'")
+        ks = kv.keys()
         for k in ks:
-            _ = st.kv.delete(k)
+            _ = kv.delete(k)
         return resp_simple("OK")
     return resp_err(f"unknown command '{op}'")
 
 def store_actor(ch: conc.Channel[Command]) -> int:
-    empty: map[str, str] = {}
-    st = Store(kv=empty, ops=0)
+    kv: map[str, str] = {}
+    ops: int[0..1_000_000_000] = 0
     done = False
     while not done:
         match ch.recv():
             Some(cmd) ->
                 if cmd.is_stop:
-                    _ = cmd.reply_ch.send(resp_int(st.ops))
+                    _ = cmd.reply_ch.send(resp_int(ops))
                     done = True
                 else:
-                    reply = apply_command(mut st, cmd.op, cmd.arg1, cmd.arg2, cmd.has_arg1, cmd.has_arg2)
+                    if ops < 1_000_000_000:
+                        ops += 1
+                    reply = apply_command(mut kv, cmd.op, cmd.args)
                     _ = cmd.reply_ch.send(reply)
             None ->
                 done = True
-    return st.ops
+    return ops
 
 def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
     if len(args) == 0:
         return resp_err("empty command")
     op = ascii_upper(args[0])
-    a1 = ""
-    has1 = False
-    if len(args) >= 2:
-        a1 = args[1]
-        has1 = True
-    a2 = ""
-    has2 = False
-    if len(args) >= 3:
-        a2 = args[2]
-        has2 = True
     reply_ch = conc.Channel[str](cap=1)
-    cmd = Command(is_stop=False, op=op, arg1=a1, arg2=a2, has_arg1=has1, has_arg2=has2, reply_ch=reply_ch)
+    cmd = Command(is_stop=False, op=op, args=args, reply_ch=reply_ch)
     if not store_ch.send(cmd):
         reply_ch.close()
         return resp_err("store unavailable")
@@ -614,7 +622,7 @@ def self_test() -> int:
             clients.shutdown()
             workers.shutdown()
             stop_reply = conc.Channel[str](cap=1)
-            sent_stop = store_ch.send(Command(is_stop=True, op="", arg1="", arg2="", has_arg1=False, has_arg2=False, reply_ch=stop_reply))
+            sent_stop = store_ch.send(Command(is_stop=True, op="", args=[], reply_ch=stop_reply))
             ack_stop = stop_reply.recv()
             stop_reply.close()
             store_ch.close()
