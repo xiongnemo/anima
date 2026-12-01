@@ -1181,7 +1181,7 @@ func (f *fnCompiler) compileCallExpr(e *ast.CallExpr) error {
 	// 4. Direct named function call OR dynamic closure variable call
 	if id, ok := e.Callee.(*ast.Ident); ok {
 		isL, isU, _ := f.resolveVar(id.Name)
-		if isL || isU {
+		if (isL || isU) && !f.root.info.SyntheticLenCalls[e] {
 			if err := f.compileExpr(id); err != nil {
 				return err
 			}

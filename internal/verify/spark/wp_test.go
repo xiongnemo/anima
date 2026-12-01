@@ -4756,3 +4756,124 @@ def ok(a: Account, delta: int[1..5]) -> int:
 		})
 	}
 }
+
+func TestSPARKRelationMultiplicityObligations(t *testing.T) {
+	proved := `
+entity Item:
+    price: int[1..100]
+
+entity Order:
+    len: int[0..100]
+    rel items -> 1..* Item
+    rel signers -> 2..3 Item
+    rel pair -> 2 Item
+    rel tags -> 0..2 Item
+    rel extra -> * Item
+
+def make_valid(a: Item, b: Item) -> Order:
+    return Order(len=2, items=[a], signers=[a, b], pair=[a, b], tags=[], extra=[])
+
+def first_price(o: Order) -> int:
+    ensures: result >= 1
+    # Multiplicity 1..* proves items[0] is in bounds; 2..3 proves signers[1] is in bounds
+    x = o.items[0].price
+    y = o.signers[1].price
+    return x
+
+def update_ok(o: Order, a: Item, b: Item, c: Item) -> Order:
+    return o with {signers: [a, b, c], tags: [a, b]}
+`
+	if rep := verifySrc(t, proved); !rep.OK() {
+		t.Fatalf("expected all relation multiplicity VCs proved, got: %v", rep.Errors())
+	}
+
+	failCases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "1..* rejects empty list at construction",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Order:
+    rel items -> 1..* Item
+
+def bad() -> Order:
+    return Order(items=[])
+`,
+		},
+		{
+			name: "2..3 rejects too few items",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Group:
+    rel members -> 2..3 Item
+
+def bad(a: Item) -> Group:
+    return Group(members=[a])
+`,
+		},
+		{
+			name: "2..3 rejects too many items",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Group:
+    rel members -> 2..3 Item
+
+def bad(a: Item) -> Group:
+    return Group(members=[a, a, a, a])
+`,
+		},
+		{
+			name: "exact multiplicity 2 rejects 1 item",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Pair:
+    rel items -> 2 Item
+
+def bad(a: Item) -> Pair:
+    return Pair(items=[a])
+`,
+		},
+		{
+			name: "0..2 rejects 3 items on with-update",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Box:
+    rel tags -> 0..2 Item
+
+def bad(b: Box, a: Item) -> Box:
+    return b with {tags: [a, a, a]}
+`,
+		},
+		{
+			name: "vacuous invariant contradicting relation multiplicity",
+			src: `
+entity Item:
+    x: int[0..10]
+
+entity Bad:
+    rel items -> 2..3 Item
+    invariant: len(items) < 2
+`,
+		},
+	}
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := verifySrc(t, tc.src)
+			if rep.OK() {
+				t.Fatalf("expected verification failure for %s", tc.name)
+			}
+		})
+	}
+}
