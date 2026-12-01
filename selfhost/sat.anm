@@ -108,7 +108,7 @@ def skip_ws_and_comments(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0.
         c = bv.read_u8(i)
         if is_ws(c):
             i = i + 1
-        elif c == 99:
+        elif c == 99 and (i == 0 or bv.read_u8(i - 1) == 10):
             next_start = i + 1
             i = next_start
             while i < n and bv.read_u8(i) != 10:

@@ -366,6 +366,7 @@ func TestSelfhostSatVerificationAndDifferentialParity(t *testing.T) {
 		{"unterminated_clause", "p cnf 2 1\n1 2\n"},
 		{"truncated_clauses", "p cnf 2 2\n1 0\n"},
 		{"extra_clauses", "p cnf 2 1\n1 0\n2 0\n"},
+		{"midline_c_token", "p cnf 2 1\n1 0 cgarbage\n"},
 		{"non_int_token", "p cnf 2 1\n1 foo 0\n"},
 	}
 	for _, tc := range badInputs {
