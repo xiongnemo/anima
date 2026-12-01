@@ -679,18 +679,22 @@ def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filenam
                                                         done = True
                                                     else:
                                                         _ = u.send_to(encode_ack(last_ack), client_host, client_port)
-                                                        # Brief dally: if final ACK is lost, re-ACK duplicate final DATA
-                                                        dally = 2
+                                                        # RFC 1350 §6 dally: wait past a full retransmit interval (> timeout_ms)
+                                                        # so a lost final ACK can be re-ACKed on duplicate final DATA
+                                                        dally_wait: TimeoutMs = min(timeout_ms + 100, 60000)
+                                                        dally = 3
                                                         while dally > 0:
-                                                            invariant: dally >= 0 and dally <= 2 and last_ack >= 0 and last_ack <= 257
+                                                            invariant: dally >= 0 and dally <= 3 and last_ack >= 0 and last_ack <= 257
                                                             decreases: dally
                                                             dally -= 1
-                                                            match u.recv_from(65535, timeout_ms=50):
+                                                            match u.recv_from(65535, timeout_ms=dally_wait):
                                                                 Ok(dg2) ->
                                                                     if dg2.host == client_host and dg2.port == client_port:
                                                                         dp2 = parse_data(dg2.data)
                                                                         if dp2.ok and dp2.block == last_ack:
                                                                             _ = u.send_to(encode_ack(last_ack), client_host, client_port)
+                                                                    elif dg2.port > 0:
+                                                                        _ = u.send_to(encode_error(5, "Unknown transfer ID"), dg2.host, dg2.port)
                                                                 Err(_) ->
                                                                     dally = 0
                                                         success = True

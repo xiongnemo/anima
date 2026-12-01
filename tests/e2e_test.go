@@ -4007,8 +4007,41 @@ func TestE2ETftpServer(t *testing.T) {
 			t.Fatalf("%s %v", backend, e)
 		}
 
-		// 8. Total store capacity quota: initial 4 + 2 uploaded = 6 files; fill remaining 26 slots, then 33rd must fail with ERROR 3
-		for i := 0; i < 26; i++ {
+		// 8. Lost final ACK dally test: client ignores first final ACK, waits 220ms (>200ms), retransmits final DATA, must get re-ACK
+		func() {
+			conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("%s dally socket: %v", backend, err)
+			}
+			defer conn.Close()
+			srvAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
+			_, _ = conn.WriteTo(makeReq(2, "dally_test.bin", "octet"), srvAddr)
+			buf := make([]byte, 2048)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, tidAddr, err := conn.ReadFrom(buf)
+			if err != nil || n < 4 || binary.BigEndian.Uint16(buf[0:2]) != 4 || binary.BigEndian.Uint16(buf[2:4]) != 0 {
+				t.Fatalf("%s dally expected ACK(0), got (n=%d, err=%v)", backend, n, err)
+			}
+			finalData := makeData(1, []byte("final-ack-dally"))
+			_, _ = conn.WriteTo(finalData, tidAddr)
+			// Read and discard first ACK(1) to simulate network drop
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, _, err = conn.ReadFrom(buf)
+			if err != nil || n < 4 || binary.BigEndian.Uint16(buf[0:2]) != 4 || binary.BigEndian.Uint16(buf[2:4]) != 1 {
+				t.Fatalf("%s dally expected first ACK(1), got (n=%d, err=%v)", backend, n, err)
+			}
+			// Wait past client's 200ms retransmit timer, then retransmit final DATA(1)
+			time.Sleep(220 * time.Millisecond)
+			_, _ = conn.WriteTo(finalData, tidAddr)
+			_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			n, _, err = conn.ReadFrom(buf)
+			if err != nil || n < 4 || binary.BigEndian.Uint16(buf[0:2]) != 4 || binary.BigEndian.Uint16(buf[2:4]) != 1 {
+				t.Fatalf("%s dally expected retransmitted ACK(1) after 220ms, got (n=%d, err=%v)", backend, n, err)
+			}
+		}()
+
+		// 9. Total store capacity quota: initial 4 + 3 uploaded = 7 files; fill remaining 25 slots, then 33rd must fail with ERROR 3
+		for i := 0; i < 25; i++ {
 			if ec, err := tftpWRQ(port, fmt.Sprintf("quota_%02d.bin", i), "octet", []byte("ok"), false); err != nil || ec != 0 {
 				t.Fatalf("%s WRQ quota_%02d.bin = (errCode=%d, err=%v)", backend, i, ec, err)
 			}
