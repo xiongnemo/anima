@@ -4585,6 +4585,19 @@ def f(xs: list[Box]) -> int:
 	proved := `
 import std.bytes as bytes
 
+entity Box:
+    x: int
+
+def ok_append_copy_write(xs: list[int], bs: list[Box]) -> int:
+    ys = xs.append(1)
+    ys[0] = 2
+    ys2 = 3 |> xs.append()
+    if len(ys2) > 0:
+        ys2[0] = 4
+    bs2 = bs.append(Box(x=1))
+    bs2[0] = Box(x=2)
+    return 0
+
 def ok_append(xs: list[int], rs: list[int[1..9]], x: int) -> int:
     requires: len(xs) < 1000
     ys = xs.append(42)

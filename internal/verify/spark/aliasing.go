@@ -229,6 +229,19 @@ func (v *verifier) readonlyNames(params []sema.FuncParamInfo, body any) map[stri
 			}
 			return roBelow
 		case *ast.PipeExpr:
+			if c, ok := x.Right.(*ast.CallExpr); ok {
+				if fe, ok := c.Callee.(*ast.FieldExpr); ok && fe.Field == "append" {
+					if lt, ok := v.info.ExprTypes[fe.Object].(*sema.ListType); ok {
+						if isScalar(lt.Elem) {
+							return roNone
+						}
+						if derived(fe.Object) != roNone || derived(x.Left) != roNone {
+							return roBelow
+						}
+						return roNone
+					}
+				}
+			}
 			return anyDerived(x.Left, x.Right)
 		case *ast.MatchExpr:
 			level := roNone
@@ -247,8 +260,26 @@ func (v *verifier) readonlyNames(params []sema.FuncParamInfo, body any) map[stri
 		default:
 			// A call may hand back what it was given (or part of its receiver).
 			if c, ok := e.(*ast.CallExpr); ok {
-				if fe, ok := c.Callee.(*ast.FieldExpr); ok && derived(fe.Object) != roNone {
-					return roAll
+				if fe, ok := c.Callee.(*ast.FieldExpr); ok {
+					if fe.Field == "append" {
+						if lt, ok := v.info.ExprTypes[fe.Object].(*sema.ListType); ok {
+							if isScalar(lt.Elem) {
+								return roNone
+							}
+							if derived(fe.Object) != roNone {
+								return roBelow
+							}
+							for _, a := range c.Args {
+								if derived(a.Value) != roNone {
+									return roBelow
+								}
+							}
+							return roNone
+						}
+					}
+					if derived(fe.Object) != roNone {
+						return roAll
+					}
 				}
 			}
 			args, _ := callArgs(e)
