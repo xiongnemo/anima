@@ -94,6 +94,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | `examples/mini_redis_raft.anm` | [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md) | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
 | `examples/dns_server.anm` | [docs/example/dns_server.md](docs/example/dns_server.md) | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS/SOA records, zone gate monitor and sound query workflow |
 | `examples/tftp_server.anm` | [docs/example/tftp_server.md](docs/example/tftp_server.md) | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
+| `examples/p2p_chat.anm` | [docs/example/p2p_chat.md](docs/example/p2p_chat.md) | a leaderless P2P chat node: vector-clock causal delivery, dynamic UDP mesh discovery, per-node HTTP + RFC 6455 WebSocket UI (verified SHA-1/Base64 & framing), model-checked causal ordering and sound event workflow |
 
 ## Status
 
@@ -106,7 +107,7 @@ The six programs the language is being built towards:
 | Mini Redis, then Raft replication | done (`examples/mini_redis.anm`, [docs/example/mini_redis.md](docs/example/mini_redis.md); `examples/mini_redis_raft.anm`, [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md)) |
 | DNS server | done (`examples/dns_server.anm`, [docs/example/dns_server.md](docs/example/dns_server.md)) |
 | TFTP server | done (`examples/tftp_server.anm`, [docs/example/tftp_server.md](docs/example/tftp_server.md)) |
-| Peer-to-peer chat node | not started |
+| Peer-to-peer chat node | done (`examples/p2p_chat.anm`, [docs/example/p2p_chat.md](docs/example/p2p_chat.md)) |
 
 ## Repository
 
@@ -120,7 +121,7 @@ internal/vm        bytecode compiler and virtual machine
 internal/native    C11 generator and its runtime
 internal/stdlib    catalog of the standard modules
 internal/studio    web studio
-examples           eleven verified programs
+examples           twelve verified programs
 tests              end-to-end tests; tests/bugs holds programs that must be refused
 ```
 

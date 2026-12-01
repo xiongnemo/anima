@@ -1,0 +1,68 @@
+# Negative model for P2P causal broadcast: a naive node that delivers m2
+# immediately on recv_m2 without checking del_m1 == 1 violates `CausalOrder`.
+
+monitor NaiveBuffer:
+    got_m1: control int[0..1] = 0
+    got_m2: control int[0..1] = 0
+    del_m1: control int[0..1] = 0
+    del_m2: control int[0..1] = 0
+
+    state Idle:
+        invariant: del_m1 <= got_m1 and del_m2 <= got_m2
+        on recv_m1 when got_m1 == 0 -> Active:
+            got_m1 = 1
+        on recv_m2 when got_m2 == 0 -> Active:
+            got_m2 = 1
+
+    state Active:
+        invariant: del_m1 <= got_m1 and del_m2 <= got_m2
+        on recv_m1 when got_m1 == 0 -> Active:
+            got_m1 = 1
+        on recv_m2 when got_m2 == 0 -> Active:
+            got_m2 = 1
+        on deliver_m1 when got_m1 == 1 and del_m1 == 0 -> Active:
+            del_m1 = 1
+        # BUG: delivers m2 without requiring del_m1 == 1
+        on deliver_m2 when got_m2 == 1 and del_m2 == 0 -> Done:
+            del_m2 = 1
+
+    state Done:
+        invariant: del_m2 == 1
+        on reset_round -> Idle:
+            got_m1 = 0
+            got_m2 = 0
+            del_m1 = 0
+            del_m2 = 0
+
+machine CausalNet:
+    state Run:
+        on recv_m1 -> Run
+        on recv_m2 -> Run
+        on deliver_m1 -> Run
+        on deliver_m2 -> Run
+        on reset_round -> Run
+
+property CausalOrder:
+    state WaitM1:
+        on recv_m1 -> WaitM1
+        on recv_m2 -> WaitM1
+        on deliver_m1 -> M1Delivered
+        on reset_round -> WaitM1
+    state M1Delivered:
+        on recv_m1 -> M1Delivered
+        on recv_m2 -> M1Delivered
+        on deliver_m2 -> BothDone
+        on reset_round -> WaitM1
+    state BothDone:
+        on reset_round -> WaitM1
+
+system CausalViolationBug:
+    compose:
+        net: CausalNet
+        buf: NaiveBuffer
+    check:
+        deadlock_free
+        satisfies CausalOrder
+
+def main() -> int:
+    return 0

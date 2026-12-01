@@ -1,0 +1,1716 @@
+# p2p_chat.anm — Verified Leaderless P2P Chat Node with Vector Clocks & HTTP/WebSocket UI
+#
+# Demonstrates all three Anima verification kernels on a real distributed system:
+#   1. SPARK + AnimaSMT:
+#      - Pure verified SHA-1 + Base64 for RFC 6455 WebSocket handshake
+#      - Verified RFC 6455 WebSocket frame parser & builder (bounds + termination)
+#      - Verified vector-clock causal readiness & holdback drain termination
+#      - Verified HTTP header & UDP packet parsing bounds
+#   2. FSP / LTS & Ownership:
+#      - CausalDeliveryModel: proves a causally dependent message m2 (m1 -> m2) is
+#        NEVER delivered before m1, even when the network delivers m2 first
+#      - NodeStateModel: proves mutual exclusion & liveness on shared node state
+#      - Typestate ownership: every TcpListener, TcpStream, UdpSocket, ThreadPool
+#        is uniquely owned and closed/shut down on every path
+#   3. Petri / WF-Net:
+#      - P2pEventFlow: bounded, 1-safe, sound, short-circuit L4-live
+#
+# Usage:
+#   anima run examples/p2p_chat.anm                                        # self-test
+#   anima run examples/p2p_chat.anm -- node <name> <http_port> <p2p_port> [seed_host:seed_p2p_port ...]
+
+import std.socket as sock
+import std.concurrent as conc
+import std.bytes as bytes
+import std.json as json
+import std.cli as cli
+import std.time as time
+
+type PortNum   = int[0..65535]
+type ValidPort = int[1..65535]
+type U8        = int[0..255]
+type U32       = int[0..4_294_967_295]
+
+# =============================================================================
+# 1. Formal Concurrency & Workflow Models (LTS + Petri WF-Net)
+# =============================================================================
+
+# Models two messages with causal dependency m1 -> m2 arriving over an
+# out-of-order network (m2 may arrive before m1). CausalBuffer holds back m2
+# until m1 has been delivered.
+monitor CausalBuffer:
+    got_m1: control int[0..1] = 0
+    got_m2: control int[0..1] = 0
+    del_m1: control int[0..1] = 0
+    del_m2: control int[0..1] = 0
+
+    state Idle:
+        invariant: del_m2 <= del_m1 and del_m1 <= got_m1 and del_m2 <= got_m2
+        on recv_m1 when got_m1 == 0 -> Active:
+            got_m1 = 1
+        on recv_m2 when got_m2 == 0 -> Active:
+            got_m2 = 1
+
+    state Active:
+        invariant: del_m2 <= del_m1 and del_m1 <= got_m1 and del_m2 <= got_m2
+        on recv_m1 when got_m1 == 0 -> Active:
+            got_m1 = 1
+        on recv_m2 when got_m2 == 0 -> Active:
+            got_m2 = 1
+        on deliver_m1 when got_m1 == 1 and del_m1 == 0 -> Active:
+            del_m1 = 1
+        on deliver_m2 when got_m2 == 1 and del_m1 == 1 and del_m2 == 0 -> Done:
+            del_m2 = 1
+
+    state Done:
+        invariant: del_m1 == 1 and del_m2 == 1
+        on reset_round -> Idle:
+            got_m1 = 0
+            got_m2 = 0
+            del_m1 = 0
+            del_m2 = 0
+
+machine CausalNet:
+    state Run:
+        on recv_m1 -> Run
+        on recv_m2 -> Run
+        on deliver_m1 -> Run
+        on deliver_m2 -> Run
+        on reset_round -> Run
+
+property CausalOrder:
+    state WaitM1:
+        on recv_m1 -> WaitM1
+        on recv_m2 -> WaitM1
+        on deliver_m1 -> M1Delivered
+        on reset_round -> WaitM1
+    state M1Delivered:
+        on recv_m1 -> M1Delivered
+        on recv_m2 -> M1Delivered
+        on deliver_m2 -> BothDone
+        on reset_round -> WaitM1
+    state BothDone:
+        on reset_round -> WaitM1
+
+progress BothDelivered = {deliver_m2}
+
+system CausalDeliveryModel:
+    compose:
+        net: CausalNet
+        buf: CausalBuffer
+    check:
+        deadlock_free
+        satisfies CausalOrder
+        satisfies BothDelivered
+        ltl: always (recv_m2 -> eventually deliver_m2)
+
+monitor StateGate:
+    holders: control int[0..1] = 0
+
+    state Unlocked:
+        invariant: holders == 0
+        on acquire -> Locked:
+            holders = 1
+
+    state Locked:
+        invariant: holders == 1
+        on release -> Unlocked:
+            holders = 0
+
+property StateExclusion:
+    state Free:
+        on acquire -> Held
+    state Held:
+        on release -> Free
+
+progress MustReleaseState = {release}
+
+workflow P2pEventFlow(valid: bool) -> bool:
+    verify: sound, 1_safe
+    pool net_slot: int[0..2] = 2
+
+    start -> decode_event:
+        ok = valid
+
+    choice after decode_event:
+        when ok -> process_event
+        when not ok -> drop_event
+
+    fork process_event:
+        branch update_state:
+            sync StateGate.acquire
+            sync StateGate.release
+        branch gossip_peer:
+            acquire net_slot
+            step forward_udp
+            release net_slot
+    join event_done
+
+    step finish_ok after event_done -> done:
+        return True
+    step drop_event -> done:
+        return False
+
+system NodeStateModel:
+    compose:
+        worker_a: P2pEventFlow
+        worker_b: P2pEventFlow
+        gate:     StateGate
+    check:
+        deadlock_free
+        satisfies StateExclusion
+        satisfies MustReleaseState
+        ltl: always (worker_a.acquire -> eventually worker_a.release)
+
+# =============================================================================
+# 2. Pure Verified SHA-1 & Base64 (RFC 6455 WebSocket Handshake)
+# =============================================================================
+
+def rotl1(x: U32) -> U32:
+    return ((x << 1) | (x >> 31)) & 4_294_967_295
+
+def rotl5(x: U32) -> U32:
+    return ((x << 5) | (x >> 27)) & 4_294_967_295
+
+def rotl30(x: U32) -> U32:
+    return ((x << 30) | (x >> 2)) & 4_294_967_295
+
+def sha1_bytes(data: bytes.ByteView) -> bytes.ByteView:
+    requires: data.len() <= 65_536
+    orig_len = data.len()
+    bit_len: int[0..524_288] = orig_len * 8
+
+    # Pad: 0x80, then 0x00 bytes until (len % 64) == 56, then 64-bit big-endian bit_len.
+    pad_bv = data.concat(bytes.u8(128))
+    rem: int[0..63] = (orig_len + 1) & 63
+    zeros: int[0..63] = 0
+    if rem <= 56:
+        zeros = 56 - rem
+    else:
+        zeros = 120 - rem
+    zi = 0
+    while zi < zeros:
+        invariant: zi >= 0 and zi <= zeros
+        decreases: zeros - zi
+        pad_bv = pad_bv.concat(bytes.u8(0))
+        zi += 1
+    pad_bv = pad_bv.concat(bytes.u32_be(0)).concat(bytes.u32_be(bit_len))
+
+    h0: U32 = 1_732_584_193
+    h1: U32 = 4_023_233_417
+    h2: U32 = 2_562_383_102
+    h3: U32 = 271_733_878
+    h4: U32 = 3_285_377_520
+
+    total_len = pad_bv.len()
+    off = 0
+    while off + 64 <= total_len:
+        invariant: off >= 0 and off <= total_len
+        decreases: total_len - off
+
+        w: list[U32] = []
+        wi = 0
+        while wi < 16:
+            invariant: wi >= 0 and wi <= 16 and len(w) == wi
+            decreases: 16 - wi
+            w = w.append(pad_bv.read_u32_be(off + wi * 4))
+            wi += 1
+
+        while wi < 80:
+            invariant: wi >= 16 and wi <= 80 and len(w) == wi
+            decreases: 80 - wi
+            xv: U32 = (w[wi - 3] ^ w[wi - 8] ^ w[wi - 14] ^ w[wi - 16]) & 4_294_967_295
+            w = w.append(rotl1(xv))
+            wi += 1
+
+        a: U32 = h0
+        b: U32 = h1
+        c: U32 = h2
+        d: U32 = h3
+        e: U32 = h4
+
+        ri = 0
+        while ri < 80:
+            invariant: ri >= 0 and ri <= 80
+            decreases: 80 - ri
+            f: U32 = 0
+            k: U32 = 0
+            if ri < 20:
+                not_b: U32 = 4_294_967_295 - b
+                f = ((b & c) | (not_b & d)) & 4_294_967_295
+                k = 1_518_500_249
+            elif ri < 40:
+                f = (b ^ c ^ d) & 4_294_967_295
+                k = 1_859_775_393
+            elif ri < 60:
+                f = ((b & c) | (b & d) | (c & d)) & 4_294_967_295
+                k = 2_400_959_708
+            else:
+                f = (b ^ c ^ d) & 4_294_967_295
+                k = 3_395_469_782
+            temp: U32 = (rotl5(a) + f + e + k + w[ri]) & 4_294_967_295
+            e = d
+            d = c
+            c = rotl30(b)
+            b = a
+            a = temp
+            ri += 1
+
+        h0 = (h0 + a) & 4_294_967_295
+        h1 = (h1 + b) & 4_294_967_295
+        h2 = (h2 + c) & 4_294_967_295
+        h3 = (h3 + d) & 4_294_967_295
+        h4 = (h4 + e) & 4_294_967_295
+        off += 64
+
+    return bytes.u32_be(h0).concat(bytes.u32_be(h1)).concat(bytes.u32_be(h2)).concat(bytes.u32_be(h3)).concat(bytes.u32_be(h4))
+
+def base64_char(idx: int[0..63]) -> U8:
+    if idx < 26:
+        return 65 + idx
+    if idx < 52:
+        return 97 + (idx - 26)
+    if idx < 62:
+        return 48 + (idx - 52)
+    if idx == 62:
+        return 43
+    return 47
+
+def base64_encode(data: bytes.ByteView) -> str:
+    requires: data.len() <= 1024
+    n = data.len()
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b0 = data.read_u8(i)
+        if i + 2 < n:
+            b1 = data.read_u8(i + 1)
+            b2 = data.read_u8(i + 2)
+            c0: int[0..63] = (b0 >> 2) & 63
+            c1: int[0..63] = (((b0 & 3) << 4) | (b1 >> 4)) & 63
+            c2: int[0..63] = (((b1 & 15) << 2) | (b2 >> 6)) & 63
+            c3: int[0..63] = b2 & 63
+            out = out.concat(bytes.u8(base64_char(c0))).concat(bytes.u8(base64_char(c1))).concat(bytes.u8(base64_char(c2))).concat(bytes.u8(base64_char(c3)))
+            i += 3
+        elif i + 1 < n:
+            b1 = data.read_u8(i + 1)
+            c0: int[0..63] = (b0 >> 2) & 63
+            c1: int[0..63] = (((b0 & 3) << 4) | (b1 >> 4)) & 63
+            c2: int[0..63] = ((b1 & 15) << 2) & 63
+            out = out.concat(bytes.u8(base64_char(c0))).concat(bytes.u8(base64_char(c1))).concat(bytes.u8(base64_char(c2))).concat(bytes.u8(61))
+            i += 2
+        else:
+            c0: int[0..63] = (b0 >> 2) & 63
+            c1: int[0..63] = ((b0 & 3) << 4) & 63
+            out = out.concat(bytes.u8(base64_char(c0))).concat(bytes.u8(base64_char(c1))).concat(bytes.u8(61)).concat(bytes.u8(61))
+            i += 1
+    match out.to_str():
+        Ok(s) -> return s
+        Err(_) -> return ""
+
+def ws_accept_key(client_key: str) -> str:
+    combined = bytes.from_str(client_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    if combined.len() > 65_536:
+        return ""
+    digest = sha1_bytes(combined)
+    if digest.len() > 1024:
+        return ""
+    return base64_encode(digest)
+
+# =============================================================================
+# 3. Pure Verified RFC 6455 WebSocket Frame Parser & Builder
+# =============================================================================
+
+entity WsFrameResult:
+    ok: bool
+    incomplete: bool
+    opcode: int[0..15]
+    payload: str
+    next: int[0..262_144]
+    err: str
+
+def build_ws_frame(opcode: int[0..15], payload: bytes.ByteView) -> bytes.ByteView:
+    requires: payload.len() <= 4_194_304
+    plen = payload.len()
+    b0: U8 = (128 | opcode) & 255
+    hdr = bytes.u8(b0)
+    if plen < 126:
+        hdr = hdr.concat(bytes.u8(plen))
+    elif plen <= 65_535:
+        hdr = hdr.concat(bytes.u8(126)).concat(bytes.u16_be(plen))
+    else:
+        hdr = hdr.concat(bytes.u8(127)).concat(bytes.u32_be(0)).concat(bytes.u32_be(plen))
+    return hdr.concat(payload)
+
+def build_ws_text_frame(text: str) -> bytes.ByteView:
+    pbv = bytes.from_str(text)
+    if pbv.len() > 4_194_304:
+        pbv = bytes.from_str("{\"error\":\"snapshot too large\"}")
+    return build_ws_frame(1, pbv)
+
+def parse_ws_frame(bv: bytes.ByteView, start: int) -> WsFrameResult:
+    requires: start >= 0 and start <= bv.len() and bv.len() <= 131_072
+    n = bv.len()
+    if start + 2 > n:
+        return WsFrameResult(ok=False, incomplete=True, opcode=0, payload="", next=start, err="")
+    b0 = bv.read_u8(start)
+    b1 = bv.read_u8(start + 1)
+    op: int[0..15] = b0 & 15
+    masked = (b1 & 128) != 0
+    len7 = b1 & 127
+    pos = start + 2
+    plen = len7
+    if len7 == 126:
+        if pos + 2 > n:
+            return WsFrameResult(ok=False, incomplete=True, opcode=0, payload="", next=start, err="")
+        plen = bv.read_u16_be(pos)
+        pos += 2
+    elif len7 == 127:
+        return WsFrameResult(ok=False, incomplete=False, opcode=0, payload="", next=start, err="frame too large")
+
+    if plen > 65_535:
+        return WsFrameResult(ok=False, incomplete=False, opcode=0, payload="", next=start, err="frame too large")
+
+    mask0: U8 = 0
+    mask1: U8 = 0
+    mask2: U8 = 0
+    mask3: U8 = 0
+    if masked:
+        if pos + 4 > n:
+            return WsFrameResult(ok=False, incomplete=True, opcode=0, payload="", next=start, err="")
+        mask0 = bv.read_u8(pos)
+        mask1 = bv.read_u8(pos + 1)
+        mask2 = bv.read_u8(pos + 2)
+        mask3 = bv.read_u8(pos + 3)
+        pos += 4
+
+    if pos + plen > n:
+        return WsFrameResult(ok=False, incomplete=True, opcode=0, payload="", next=start, err="")
+
+    out_bv = bytes.from_str("")
+    if masked:
+        i = 0
+        while i < plen:
+            invariant: i >= 0 and i <= plen
+            decreases: plen - i
+            raw = bv.read_u8(pos + i)
+            m: U8 = mask0
+            r = i % 4
+            if r == 1:
+                m = mask1
+            elif r == 2:
+                m = mask2
+            elif r == 3:
+                m = mask3
+            unm: U8 = (raw ^ m) & 255
+            out_bv = out_bv.concat(bytes.u8(unm))
+            i += 1
+    else:
+        out_bv = bv.slice(pos, pos + plen)
+
+    nxt = pos + plen
+    match out_bv.to_str():
+        Ok(text) -> return WsFrameResult(ok=True, incomplete=False, opcode=op, payload=text, next=nxt, err="")
+        Err(_) -> return WsFrameResult(ok=False, incomplete=False, opcode=op, payload="", next=nxt, err="binary NUL in frame")
+
+# =============================================================================
+# 4. Pure Helpers: Byte/String Parsing & Integer Parsing
+# =============================================================================
+
+entity IntResult:
+    ok: bool
+    val: int
+
+def parse_nonneg_int(s: str) -> IntResult:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 12:
+        return IntResult(ok=False, val=0)
+    acc: int[0..999_999_999_999] = 0
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b < 48 or b > 57:
+            return IntResult(ok=False, val=0)
+        d = b - 48
+        if acc > 99_999_999_999:
+            return IntResult(ok=False, val=0)
+        acc = acc * 10 + d
+        i += 1
+    return IntResult(ok=True, val=acc)
+
+def parse_port_str(s: str) -> Result[ValidPort, str]:
+    r = parse_nonneg_int(s)
+    if not r.ok or r.val < 1 or r.val > 65535:
+        return Err(f"invalid port: {s}")
+    return Ok(r.val)
+
+def ascii_lower(s: str) -> str:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n > 4096:
+        return s
+    out = bytes.from_str("")
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b = bv.read_u8(i)
+        if b >= 65 and b <= 90:
+            b = b + 32
+        out = out.concat(bytes.u8(b))
+        i += 1
+    match out.to_str():
+        Ok(res) -> return res
+        Err(_) -> return s
+
+def trim_ascii(s: str) -> str:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    lo = 0
+    scan_lo = 0
+    while scan_lo < n:
+        invariant: lo >= 0 and lo <= n and scan_lo >= 0 and scan_lo <= n
+        decreases: n - scan_lo
+        b = bv.read_u8(scan_lo)
+        if b == 32 or b == 9 or b == 13 or b == 10:
+            lo = scan_lo + 1
+            scan_lo += 1
+        else:
+            scan_lo = n
+    hi = n
+    scan_hi = n
+    while scan_hi > lo:
+        invariant: hi >= lo and hi <= n and scan_hi >= lo and scan_hi <= n
+        decreases: scan_hi - lo
+        b = bv.read_u8(scan_hi - 1)
+        if b == 32 or b == 9 or b == 13 or b == 10:
+            hi = scan_hi - 1
+            scan_hi -= 1
+        else:
+            scan_hi = lo
+    match bv.slice(lo, hi).to_str():
+        Ok(res) -> return res
+        Err(_) -> return ""
+
+entity HostPort:
+    ok: bool
+    host: str
+    port: PortNum
+
+def split_host_port(addr: str) -> HostPort:
+    bv = bytes.from_str(addr)
+    n = bv.len()
+    if n == 0 or n > 256:
+        return HostPort(ok=False, host="", port=0)
+    colon = -1
+    i = n - 1
+    while i >= 0 and colon < 0:
+        invariant: i >= -1 and i < n and colon >= -1 and colon < n
+        decreases: i + 1
+        if bv.read_u8(i) == 58:
+            colon = i
+        i -= 1
+    if colon <= 0 or colon + 1 >= n:
+        return HostPort(ok=False, host="", port=0)
+    match bv.slice(0, colon).to_str():
+        Ok(h) ->
+            match bv.slice(colon + 1, n).to_str():
+                Ok(ps) ->
+                    pr = parse_nonneg_int(ps)
+                    if pr.ok and pr.val >= 1 and pr.val <= 65535:
+                        return HostPort(ok=True, host=h, port=pr.val)
+                    return HostPort(ok=False, host="", port=0)
+                Err(_) -> return HostPort(ok=False, host="", port=0)
+        Err(_) -> return HostPort(ok=False, host="", port=0)
+
+def find_subseq(bv: bytes.ByteView, start: int, needle: bytes.ByteView) -> int:
+    requires: start >= 0 and start <= bv.len() and needle.len() >= 1 and needle.len() <= 32
+    ensures: result >= -1 and result <= bv.len()
+    n = bv.len()
+    m = needle.len()
+    if n < m or start + m > n:
+        return -1
+    i = start
+    while i + m <= n:
+        invariant: i >= start and i <= n
+        decreases: n - i
+        j = 0
+        matched = True
+        while j < m and matched:
+            invariant: j >= 0 and j <= m
+            decreases: m - j
+            if bv.read_u8(i + j) != needle.read_u8(j):
+                matched = False
+            j += 1
+        if matched:
+            return i
+        i += 1
+    return -1
+
+# =============================================================================
+# 5. Vector Clock & Causal Delivery Engine
+# =============================================================================
+
+entity ChatMsg:
+    id: str
+    sender: str
+    text: str
+    vc: map[str, int]
+
+entity PeerInfo:
+    name: str
+    addr: str
+
+entity UdpPacket:
+    kind: str
+    sender: str
+    addr: str
+    msg_id: str
+    text: str
+    vc: map[str, int]
+    peers: list[PeerInfo]
+    msgs: list[ChatMsg]
+
+def vc_get(vc: map[str, int], node: str) -> int:
+    if node in vc:
+        return vc[node]
+    return 0
+
+def vc_clone(vc: map[str, int]) -> map[str, int]:
+    out: map[str, int] = {}
+    ks = vc.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        if k in vc:
+            out[k] = vc[k]
+        i += 1
+    return out
+
+def vc_is_ready(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> bool:
+    sender_seq = vc_get(msg_vc, sender)
+    local_sender = vc_get(local_vc, sender)
+    if sender_seq <= 0:
+        return False
+    if local_sender > 9_000_000_000 or sender_seq != local_sender + 1:
+        return False
+    ks = msg_vc.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        if k != sender:
+            mv = vc_get(msg_vc, k)
+            lv = vc_get(local_vc, k)
+            if mv > lv:
+                return False
+        i += 1
+    return True
+
+def vc_advance(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> map[str, int]:
+    out: map[str, int] = {}
+    lks = local_vc.keys()
+    ln = len(lks)
+    li = 0
+    while li < ln:
+        invariant: li >= 0 and li <= ln
+        decreases: ln - li
+        lk = lks[li]
+        if lk in local_vc:
+            out[lk] = local_vc[lk]
+        li += 1
+    ks = msg_vc.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        mv = vc_get(msg_vc, k)
+        lv = vc_get(out, k)
+        if mv > lv:
+            out[k] = mv
+        i += 1
+    sseq = vc_get(msg_vc, sender)
+    if sseq > vc_get(out, sender):
+        out[sender] = sseq
+    return out
+
+entity CausalState:
+    local_vc: map[str, int]
+    seen: map[str, bool]
+    delivered: list[ChatMsg]
+    holdback: list[ChatMsg]
+
+def causal_receive(st: CausalState, msg: ChatMsg) -> CausalState:
+    if msg.id in st.seen:
+        return st
+    if msg.sender == "" or msg.id == "":
+        return st
+    sseq = vc_get(msg.vc, msg.sender)
+    if sseq <= 0:
+        return st
+
+    ready = vc_is_ready(st.local_vc, msg.sender, msg.vc)
+    can_buffer = (not ready) and sseq > vc_get(st.local_vc, msg.sender) and len(st.holdback) < 256
+    if not ready and not can_buffer:
+        return st
+
+    new_seen: map[str, bool] = {}
+    sks = st.seen.keys()
+    sn = len(sks)
+    si = 0
+    while si < sn:
+        invariant: si >= 0 and si <= sn
+        decreases: sn - si
+        sk = sks[si]
+        if sk in st.seen:
+            new_seen[sk] = st.seen[sk]
+        si += 1
+    new_seen[msg.id] = True
+    new_vc = st.local_vc
+    new_del = st.delivered
+    new_hb = st.holdback
+
+    if ready:
+        new_vc = vc_advance(new_vc, msg.sender, msg.vc)
+        new_del = new_del.append(msg)
+    elif can_buffer:
+        new_hb = new_hb.append(msg)
+
+    # Repeatedly drain holdback buffer until fixed point (bounded by initial holdback size).
+    hb_limit = len(new_hb)
+    pass_i = 0
+    keep_draining = True
+    while pass_i < hb_limit and keep_draining:
+        invariant: pass_i >= 0 and pass_i <= hb_limit
+        decreases: hb_limit - pass_i
+        progressed = False
+        rem: list[ChatMsg] = []
+        hn = len(new_hb)
+        j = 0
+        while j < hn:
+            invariant: j >= 0 and j <= hn
+            decreases: hn - j
+            hm = new_hb[j]
+            if vc_is_ready(new_vc, hm.sender, hm.vc):
+                new_vc = vc_advance(new_vc, hm.sender, hm.vc)
+                new_del = new_del.append(hm)
+                progressed = True
+            else:
+                rem = rem.append(hm)
+            j += 1
+        new_hb = rem
+        if not progressed:
+            keep_draining = False
+        pass_i += 1
+
+    return CausalState(local_vc=new_vc, seen=new_seen, delivered=new_del, holdback=new_hb)
+
+# =============================================================================
+# 6. Embedded Web UI & HTTP Parser
+# =============================================================================
+
+def ui_html(node_name: str, p2p_addr: str) -> str:
+    h = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Anima P2P Chat - " + node_name + "</title>"
+    h = h + "<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#0f172a;color:#e2e8f0}"
+    h = h + "h1{font-size:20px;margin-bottom:4px}.meta{color:#94a3b8;font-size:13px;margin-bottom:16px}"
+    h = h + ".row{display:flex;gap:8px;margin-bottom:12px}input{flex:1;padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#f8fafc}"
+    h = h + "button{padding:8px 14px;border-radius:6px;border:0;background:#38bdf8;color:#0f172a;font-weight:600;cursor:pointer}"
+    h = h + "#feed{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:12px;min-height:260px;max-height:420px;overflow-y:auto;margin-bottom:12px}"
+    h = h + ".msg{padding:6px 8px;border-bottom:1px solid #334155}.sender{color:#38bdf8;font-weight:600}.vc{color:#94a3b8;font-size:11px;margin-left:8px}"
+    h = h + ".peers{font-size:13px;color:#cbd5e1;margin-bottom:12px}</style></head><body>"
+    h = h + "<h1>Anima Leaderless P2P Chat: " + node_name + "</h1>"
+    h = h + "<div class=\"meta\">P2P UDP: " + p2p_addr + " | Status: <span id=\"st\">connecting...</span></div>"
+    h = h + "<div class=\"peers\">Peers: <span id=\"peers\">none</span> | VC: <span id=\"vc\">{}</span></div>"
+    h = h + "<div id=\"feed\"></div>"
+    h = h + "<div class=\"row\"><input id=\"msg\" placeholder=\"Type a message...\"/><button onclick=\"sendMsg()\">Send</button></div>"
+    h = h + "<div class=\"row\"><input id=\"peer\" placeholder=\"Join peer host:p2p_port (e.g. 127.0.0.1:9001)\"/><button onclick=\"joinPeer()\">Join</button></div>"
+    h = h + "<script>const ws=new WebSocket('ws://'+location.host+'/ws');"
+    h = h + "ws.onopen=()=>document.getElementById('st').textContent='connected';"
+    h = h + "ws.onclose=()=>document.getElementById('st').textContent='disconnected';"
+    h = h + "ws.onmessage=(e)=>{const d=JSON.parse(e.data);"
+    h = h + "if(d.error){document.getElementById('st').textContent='error: '+d.error;return;}"
+    h = h + "document.getElementById('peers').textContent=(d.peers||[]).map(p=>p.name+'('+p.addr+')').join(', ')||'none';"
+    h = h + "document.getElementById('vc').textContent=JSON.stringify(d.vc||{});"
+    h = h + "const f=document.getElementById('feed');f.innerHTML='';"
+    h = h + "(d.messages||[]).forEach(m=>{const div=document.createElement('div');div.className='msg';"
+    h = h + "const s=document.createElement('span');s.className='sender';s.textContent=m.sender+': ';"
+    h = h + "const t=document.createElement('span');t.textContent=m.text;"
+    h = h + "const v=document.createElement('span');v.className='vc';v.textContent=JSON.stringify(m.vc);"
+    h = h + "div.appendChild(s);div.appendChild(t);div.appendChild(v);f.appendChild(div);});f.scrollTop=f.scrollHeight;};"
+    h = h + "function sendMsg(){const el=document.getElementById('msg');if(!el.value)return;if(new TextEncoder().encode(el.value).length>4096){document.getElementById('st').textContent='error: message too large (max 4096 bytes)';return;}ws.send(JSON.stringify({type:'send',text:el.value}));el.value='';}"
+    h = h + "function joinPeer(){const el=document.getElementById('peer');if(!el.value)return;ws.send(JSON.stringify({type:'join',peer:el.value}));el.value='';}"
+    h = h + "document.getElementById('msg').addEventListener('keydown',e=>{if(e.key==='Enter')sendMsg();});</script></body></html>"
+    return h
+
+entity HttpReq:
+    ok: bool
+    method: str
+    path: str
+    is_ws: bool
+    ws_key: str
+    host: str
+    origin: str
+    content_length: int
+    body: str
+
+def is_same_origin(origin: str, host: str) -> bool:
+    if origin == "":
+        return True
+    if host == "":
+        return False
+    return ascii_lower(origin) == "http://" + ascii_lower(host)
+
+def parse_http_request(raw: bytes.ByteView) -> HttpReq:
+    requires: raw.len() <= 65_536
+    hdr_sep = bytes.from_str("\r\n\r\n")
+    hdr_end = find_subseq(raw, 0, hdr_sep)
+    if hdr_end < 0 or hdr_end > raw.len():
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
+
+    crlf = bytes.from_str("\r\n")
+    line_end = find_subseq(raw, 0, crlf)
+    if line_end <= 0 or line_end > hdr_end:
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
+
+    # Parse request line: METHOD SP PATH SP HTTP/1.1
+    sp1 = -1
+    sp2 = -1
+    i = 0
+    while i < line_end and sp2 < 0:
+        invariant: i >= 0 and i <= line_end and sp1 >= -1 and sp1 < line_end and sp2 >= -1 and sp2 < line_end
+        decreases: line_end - i
+        if raw.read_u8(i) == 32:
+            if sp1 < 0:
+                sp1 = i
+            elif sp2 < 0:
+                sp2 = i
+        i += 1
+    if sp1 <= 0 or sp2 <= sp1 + 1:
+        return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
+
+    method = ""
+    match raw.slice(0, sp1).to_str():
+        Ok(m) -> method = m
+        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
+    path = ""
+    match raw.slice(sp1 + 1, sp2).to_str():
+        Ok(p) -> path = p
+        Err(_) -> return HttpReq(ok=False, method="", path="", is_ws=False, ws_key="", host="", origin="", content_length=0, body="")
+
+    # Scan headers for Upgrade, Sec-WebSocket-Key, Host, Origin, and Content-Length.
+    is_ws = False
+    ws_key = ""
+    host = ""
+    origin = ""
+    content_length = 0
+    pos = line_end
+    if line_end + 2 <= hdr_end:
+        pos = line_end + 2
+    else:
+        pos = hdr_end
+    while pos < hdr_end:
+        invariant: pos >= 0 and pos <= hdr_end
+        decreases: hdr_end - pos
+        nxt = find_subseq(raw, pos, crlf)
+        end_line = hdr_end
+        if nxt >= pos and nxt < hdr_end:
+            end_line = nxt
+        colon = -1
+        ci = pos
+        while ci < end_line and colon < 0:
+            invariant: ci >= pos and ci <= end_line and colon >= -1 and colon < end_line
+            decreases: end_line - ci
+            if raw.read_u8(ci) == 58:
+                colon = ci
+            ci += 1
+        if colon > pos:
+            match raw.slice(pos, colon).to_str():
+                Ok(hname) ->
+                    match raw.slice(colon + 1, end_line).to_str():
+                        Ok(hval) ->
+                            lname = ascii_lower(trim_ascii(hname))
+                            tval = trim_ascii(hval)
+                            if lname == "upgrade" and ascii_lower(tval) == "websocket":
+                                is_ws = True
+                            elif lname == "sec-websocket-key":
+                                ws_key = tval
+                            elif lname == "host":
+                                host = tval
+                            elif lname == "origin":
+                                origin = tval
+                            elif lname == "content-length":
+                                cl = parse_nonneg_int(tval)
+                                if cl.ok and cl.val >= 0 and cl.val <= 65_536:
+                                    content_length = cl.val
+                        Err(_) -> _ = 0
+                Err(_) -> _ = 0
+        if end_line + 2 <= hdr_end:
+            pos = end_line + 2
+        else:
+            pos = hdr_end
+
+    body = ""
+    body_start = hdr_end + 4
+    if body_start <= raw.len():
+        if content_length > 0 and content_length <= 65_536:
+            if body_start + content_length <= raw.len():
+                match raw.slice(body_start, body_start + content_length).to_str():
+                    Ok(b) -> body = b
+                    Err(_) -> body = ""
+            else:
+                return HttpReq(ok=False, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, content_length=content_length, body="")
+        else:
+            match raw.slice(body_start, raw.len()).to_str():
+                Ok(b) -> body = b
+                Err(_) -> body = ""
+
+    return HttpReq(ok=True, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, content_length=content_length, body=body)
+
+def http_response(status: str, content_type: str, body: str) -> bytes.ByteView:
+    bbv = bytes.from_str(body)
+    hdr = "HTTP/1.1 " + status + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + str(bbv.len()) + "\r\nConnection: close\r\n\r\n"
+    return bytes.from_str(hdr).concat(bbv)
+
+# =============================================================================
+# 7. Node Actor, UDP P2P Mesh, and HTTP/WebSocket Server
+# =============================================================================
+
+entity NodeStateSnapshot:
+    node: str
+    addr: str
+    version: int
+    vc: map[str, int]
+    peers: list[PeerInfo]
+    messages: list[ChatMsg]
+    holdback_count: int
+
+entity ApiSendBody:
+    text: str
+
+entity ApiJoinBody:
+    peer: str
+
+entity WsClientMsg:
+    type: str
+    text: Option[str]
+    peer: Option[str]
+
+entity NodeReply:
+    ok: bool
+    version: int
+    json_state: str
+    err: str
+
+entity NodeReq:
+    kind: str
+    text: str
+    peer_addr: str
+    udp_raw: str
+    from_host: str
+    from_port: PortNum
+    since_ver: int
+    reply_ch: conc.Channel[NodeReply]
+
+def peers_list(peers: map[str, str]) -> list[PeerInfo]:
+    out: list[PeerInfo] = []
+    ks = peers.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        if k in peers:
+            out = out.append(PeerInfo(name=k, addr=peers[k]))
+        i += 1
+    return out
+
+def send_udp_packet(udp: sock.UdpSocket, addr: str, pkt: UdpPacket) -> bool:
+    hp = split_host_port(addr)
+    if not hp.ok or hp.port == 0:
+        return False
+    payload = bytes.from_str(json.encode(pkt))
+    if payload.len() > 60_000:
+        return False
+    match udp.send_to(payload, hp.host, hp.port):
+        Ok(_) -> return True
+        Err(_) -> return False
+
+def broadcast_udp(udp: sock.UdpSocket, peers: map[str, str], pkt: UdpPacket) -> int:
+    sent = 0
+    ks = peers.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and sent >= 0 and sent <= i
+        decreases: n - i
+        k = ks[i]
+        if k in peers:
+            if send_udp_packet(udp, peers[k], pkt):
+                sent += 1
+        i += 1
+    return sent
+
+def bump_ver(v: int) -> int:
+    if v < 9_000_000_000:
+        return v + 1
+    return v
+
+def encode_snapshot(name: str, self_addr: str, ver: int, st: CausalState, peers: map[str, str]) -> str:
+    snap = NodeStateSnapshot(
+        node=name,
+        addr=self_addr,
+        version=ver,
+        vc=st.local_vc,
+        peers=peers_list(peers),
+        messages=st.delivered,
+        holdback_count=len(st.holdback)
+    )
+    return json.encode(snap)
+
+def has_peer_addr(peers: map[str, str], target: str) -> bool:
+    ks = peers.keys()
+    n = len(ks)
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = ks[i]
+        if k in peers and peers[k] == target:
+            return True
+        i += 1
+    return False
+
+def node_actor_loop(
+    name: str,
+    self_addr: str,
+    own udp_out: sock.UdpSocket,
+    req_ch: conc.Channel[NodeReq]
+) -> int:
+    peers: map[str, str] = {}
+    seed_addrs: map[str, bool] = {}
+    st = CausalState(local_vc={}, seen={}, delivered=[], holdback=[])
+    ver = 1
+    running = True
+
+    while running:
+        match req_ch.recv():
+            None -> running = False
+            Some(req) ->
+                if req.kind == "stop":
+                    leave_pkt = UdpPacket(
+                        kind="leave",
+                        sender=name,
+                        addr=self_addr,
+                        msg_id="",
+                        text="",
+                        vc={},
+                        peers=[],
+                        msgs=[]
+                    )
+                    _n = broadcast_udp(udp_out, peers, leave_pkt)
+                    running = False
+                    req.reply_ch.send(NodeReply(ok=True, version=ver, json_state="", err=""))
+                elif req.kind == "state":
+                    snap = encode_snapshot(name, self_addr, ver, st, peers)
+                    req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
+                elif req.kind == "poll":
+                    if ver > req.since_ver:
+                        snap = encode_snapshot(name, self_addr, ver, st, peers)
+                        req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
+                    else:
+                        req.reply_ch.send(NodeReply(ok=True, version=ver, json_state="", err=""))
+                elif req.kind == "send":
+                    txt = req.text
+                    if txt == "":
+                        req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="empty message"))
+                    elif bytes.from_str(txt).len() > 4096:
+                        req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="message too large"))
+                    else:
+                        cur_seq = vc_get(st.local_vc, name)
+                        if cur_seq >= 9_000_000_000:
+                            req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="clock limit"))
+                        else:
+                            nxt_seq = cur_seq + 1
+                            new_vc = vc_clone(st.local_vc)
+                            new_vc[name] = nxt_seq
+                            mid = name + ":" + str(nxt_seq)
+                            pkt = UdpPacket(
+                                kind="chat",
+                                sender=name,
+                                addr=self_addr,
+                                msg_id=mid,
+                                text=txt,
+                                vc=new_vc,
+                                peers=[],
+                                msgs=[]
+                            )
+                            if bytes.from_str(json.encode(pkt)).len() > 60_000:
+                                req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="message too large"))
+                            else:
+                                msg = ChatMsg(id=mid, sender=name, text=txt, vc=new_vc)
+                                st = causal_receive(st, msg)
+                                ver = bump_ver(ver)
+                                _n = broadcast_udp(udp_out, peers, pkt)
+                                snap = encode_snapshot(name, self_addr, ver, st, peers)
+                                req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
+                elif req.kind == "join":
+                    target = trim_ascii(req.peer_addr)
+                    hp = split_host_port(target)
+                    if not hp.ok:
+                        req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="invalid peer host:port"))
+                    else:
+                        if target != self_addr and len(seed_addrs.keys()) < 64:
+                            seed_addrs[target] = True
+                        plist = peers_list(peers).append(PeerInfo(name=name, addr=self_addr))
+                        jpkt = UdpPacket(
+                            kind="join",
+                            sender=name,
+                            addr=self_addr,
+                            msg_id="",
+                            text="",
+                            vc=st.local_vc,
+                            peers=plist,
+                            msgs=[]
+                        )
+                        _b = send_udp_packet(udp_out, target, jpkt)
+                        snap = encode_snapshot(name, self_addr, ver, st, peers)
+                        req.reply_ch.send(NodeReply(ok=True, version=ver, json_state=snap, err=""))
+                elif req.kind == "sync":
+                    plist = peers_list(peers).append(PeerInfo(name=name, addr=self_addr))
+                    spkt = UdpPacket(
+                        kind="peers",
+                        sender=name,
+                        addr=self_addr,
+                        msg_id="",
+                        text="",
+                        vc=st.local_vc,
+                        peers=plist,
+                        msgs=st.delivered
+                    )
+                    _n = broadcast_udp(udp_out, peers, spkt)
+                    # Retry join for any configured seed peer not yet in the active peer table.
+                    sks = seed_addrs.keys()
+                    sn = len(sks)
+                    si = 0
+                    while si < sn:
+                        invariant: si >= 0 and si <= sn
+                        decreases: sn - si
+                        sa = sks[si]
+                        if not has_peer_addr(peers, sa):
+                            rjpkt = UdpPacket(
+                                kind="join",
+                                sender=name,
+                                addr=self_addr,
+                                msg_id="",
+                                text="",
+                                vc=st.local_vc,
+                                peers=plist,
+                                msgs=[]
+                            )
+                            _b = send_udp_packet(udp_out, sa, rjpkt)
+                        si += 1
+                    req.reply_ch.send(NodeReply(ok=True, version=ver, json_state="", err=""))
+                elif req.kind == "udp":
+                    match json.decode[UdpPacket](req.udp_raw):
+                        Ok(pkt) ->
+                            _b = run_workflow P2pEventFlow(True)
+                            if pkt.kind == "join":
+                                if pkt.sender != "" and pkt.sender != name and pkt.addr != "":
+                                    is_new = not (pkt.sender in peers)
+                                    peers[pkt.sender] = pkt.addr
+                                    if is_new:
+                                        ver = bump_ver(ver)
+                                        _n = broadcast_udp(udp_out, peers, pkt)
+                                    plist = peers_list(peers).append(PeerInfo(name=name, addr=self_addr))
+                                    rpkt = UdpPacket(
+                                        kind="peers",
+                                        sender=name,
+                                        addr=self_addr,
+                                        msg_id="",
+                                        text="",
+                                        vc=st.local_vc,
+                                        peers=plist,
+                                        msgs=st.delivered
+                                    )
+                                    _b = send_udp_packet(udp_out, pkt.addr, rpkt)
+                            elif pkt.kind == "peers":
+                                if pkt.sender != "" and pkt.sender != name and pkt.addr != "":
+                                    if not (pkt.sender in peers):
+                                        peers[pkt.sender] = pkt.addr
+                                        ver = bump_ver(ver)
+                                pn = len(pkt.peers)
+                                pi = 0
+                                while pi < pn:
+                                    invariant: pi >= 0 and pi <= pn
+                                    decreases: pn - pi
+                                    pe = pkt.peers[pi]
+                                    if pe.name != "" and pe.name != name and pe.addr != "":
+                                        if not (pe.name in peers):
+                                            peers[pe.name] = pe.addr
+                                            ver = bump_ver(ver)
+                                            hpkt = UdpPacket(
+                                                kind="join",
+                                                sender=name,
+                                                addr=self_addr,
+                                                msg_id="",
+                                                text="",
+                                                vc=st.local_vc,
+                                                peers=[PeerInfo(name=name, addr=self_addr)],
+                                                msgs=[]
+                                            )
+                                            _b = send_udp_packet(udp_out, pe.addr, hpkt)
+                                    pi += 1
+                                mn = len(pkt.msgs)
+                                mi = 0
+                                while mi < mn:
+                                    invariant: mi >= 0 and mi <= mn
+                                    decreases: mn - mi
+                                    m = pkt.msgs[mi]
+                                    if not (m.id in st.seen):
+                                        st = causal_receive(st, m)
+                                        ver = bump_ver(ver)
+                                    mi += 1
+                            elif pkt.kind == "chat":
+                                if pkt.sender != "" and pkt.sender != name and pkt.addr != "":
+                                    if not (pkt.sender in peers):
+                                        peers[pkt.sender] = pkt.addr
+                                        ver = bump_ver(ver)
+                                if pkt.msg_id != "" and not (pkt.msg_id in st.seen):
+                                    cm = ChatMsg(id=pkt.msg_id, sender=pkt.sender, text=pkt.text, vc=pkt.vc)
+                                    st = causal_receive(st, cm)
+                                    ver = bump_ver(ver)
+                                    _n = broadcast_udp(udp_out, peers, pkt)
+                            elif pkt.kind == "leave":
+                                if pkt.sender in peers:
+                                    _b = peers.delete(pkt.sender)
+                                    ver = bump_ver(ver)
+                        Err(_) ->
+                            _b = run_workflow P2pEventFlow(False)
+                    req.reply_ch.send(NodeReply(ok=True, version=ver, json_state="", err=""))
+                else:
+                    req.reply_ch.send(NodeReply(ok=False, version=ver, json_state="", err="unknown req"))
+
+    udp_out.close()
+    return 0
+
+def recv_str(ch: conc.Channel[str]) -> str:
+    match ch.recv():
+        Some(s) -> return s
+        None -> return ""
+
+def ask_node(req_ch: conc.Channel[NodeReq], kind: str, text: str, peer_addr: str, since_ver: int) -> NodeReply:
+    rch = conc.Channel[NodeReply](cap=1)
+    req_ch.send(NodeReq(
+        kind=kind,
+        text=text,
+        peer_addr=peer_addr,
+        udp_raw="",
+        from_host="",
+        from_port=0,
+        since_ver=since_ver,
+        reply_ch=rch
+    ))
+    match rch.recv():
+        Some(rep) -> return rep
+        None -> return NodeReply(ok=False, version=0, json_state="", err="channel closed")
+
+def udp_recv_loop(own udp_in: sock.UdpSocket, req_ch: conc.Channel[NodeReq], stop_flag: conc.Mutex[bool]) -> int:
+    ticks: int[0..3] = 0
+    while not stop_flag.get():
+        match udp_in.recv_from(65_535, timeout_ms=200):
+            Ok(d) ->
+                match d.data.to_str():
+                    Ok(raw) ->
+                        rch = conc.Channel[NodeReply](cap=1)
+                        req_ch.send(NodeReq(
+                            kind="udp",
+                            text="",
+                            peer_addr="",
+                            udp_raw=raw,
+                            from_host=d.host,
+                            from_port=d.port,
+                            since_ver=0,
+                            reply_ch=rch
+                        ))
+                        _r = rch.recv()
+                    Err(_) -> _i = 0
+            Err(_) -> _i = 0
+        if ticks < 3:
+            ticks += 1
+        if ticks >= 3:
+            ticks = 0
+            if not stop_flag.get():
+                _rep = ask_node(req_ch, "sync", "", "", 0)
+    udp_in.close()
+    return 0
+
+def handle_ws_session(conn: sock.TcpStream, req_ch: conc.Channel[NodeReq], stop_flag: conc.Mutex[bool]) -> int:
+    # Push initial snapshot immediately upon WebSocket upgrade
+    init_r = ask_node(req_ch, "state", "", "", 0)
+    last_ver = init_r.version
+    if init_r.json_state != "":
+        match conn.send_bytes(build_ws_text_frame(init_r.json_state)):
+            Ok(_) -> _ = 0
+            Err(_) -> return 0
+
+    buf = bytes.from_str("")
+    alive = True
+    while alive and not stop_flag.get():
+        match conn.recv_bytes(8192, timeout_ms=150):
+            Ok(chunk) ->
+                if chunk.len() > 131_072 or buf.len() > 131_072 - chunk.len():
+                    alive = False
+                else:
+                    buf = buf.concat(chunk)
+                    # Drain all complete WebSocket frames from buf
+                    pos = 0
+                    consumed = 0
+                    blen = buf.len()
+                    while pos < blen and alive:
+                        invariant: pos >= 0 and pos <= blen and consumed >= 0 and consumed <= blen
+                        decreases: blen - pos
+                        fr = parse_ws_frame(buf, pos)
+                        if fr.incomplete:
+                            pos = blen
+                        elif not fr.ok or fr.next <= pos or fr.next > blen:
+                            alive = False
+                            pos = blen
+                        else:
+                            pos = fr.next
+                            consumed = pos
+                            if fr.opcode == 8:
+                                # Close frame
+                                _s = conn.send_bytes(build_ws_frame(8, bytes.from_str("")))
+                                alive = False
+                            elif fr.opcode == 9:
+                                # Ping -> Pong
+                                pb = bytes.from_str(fr.payload)
+                                if pb.len() <= 65_535:
+                                    _s = conn.send_bytes(build_ws_frame(10, pb))
+                            elif fr.opcode == 1:
+                                # Text message from browser or WS client
+                                match json.decode[WsClientMsg](fr.payload):
+                                    Ok(wm) ->
+                                        if wm.type == "send":
+                                            match wm.text:
+                                                Some(t) ->
+                                                    rep = ask_node(req_ch, "send", t, "", 0)
+                                                    if not rep.ok:
+                                                        _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
+                                                None -> _ = 0
+                                        elif wm.type == "join":
+                                            match wm.peer:
+                                                Some(p) ->
+                                                    rep = ask_node(req_ch, "join", "", p, 0)
+                                                    if not rep.ok:
+                                                        _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
+                                                None -> _ = 0
+                                    Err(_) ->
+                                        # Treat non-JSON text frame as direct chat message
+                                        if trim_ascii(fr.payload) != "":
+                                            rep = ask_node(req_ch, "send", fr.payload, "", 0)
+                                            if not rep.ok:
+                                                _s = conn.send_bytes(build_ws_text_frame("{\"error\":\"" + rep.err + "\"}"))
+                    if consumed > 0 and consumed <= blen:
+                        buf = buf.slice(consumed, blen)
+            Err(e) ->
+                if e == "EOF":
+                    alive = False
+
+        if alive and not stop_flag.get():
+            pr = ask_node(req_ch, "poll", "", "", last_ver)
+            if pr.version > last_ver and pr.json_state != "":
+                last_ver = pr.version
+                match conn.send_bytes(build_ws_text_frame(pr.json_state)):
+                    Ok(_) -> _ = 0
+                    Err(_) -> alive = False
+    return 0
+
+def read_http_request(conn: sock.TcpStream) -> bytes.ByteView:
+    buf = bytes.from_str("")
+    hdr_sep = bytes.from_str("\r\n\r\n")
+    reads = 0
+    done = False
+    while reads < 8 and not done:
+        invariant: reads >= 0 and reads <= 8
+        decreases: 8 - reads
+        if buf.len() >= 65_536:
+            done = True
+        else:
+            rem = 65_536 - buf.len()
+            match conn.recv_bytes(rem, timeout_ms=500):
+                Ok(chunk) ->
+                    if chunk.len() == 0:
+                        done = True
+                    else:
+                        buf = buf.concat(chunk)
+                        if buf.len() <= 65_536:
+                            hdr_end = find_subseq(buf, 0, hdr_sep)
+                            if hdr_end >= 0 and hdr_end <= 65_536:
+                                req = parse_http_request(buf)
+                                if req.ok:
+                                    done = True
+                                elif req.content_length > 0 and req.content_length <= 65_536 and hdr_end + 4 + req.content_length > 65_536:
+                                    done = True
+                        else:
+                            done = True
+                Err(_) ->
+                    done = True
+        reads += 1
+    return buf
+
+def handle_http_or_ws(
+    own conn: sock.TcpStream,
+    name: str,
+    self_addr: str,
+    req_ch: conc.Channel[NodeReq],
+    stop_flag: conc.Mutex[bool]
+) -> int:
+    raw = read_http_request(conn)
+    if raw.len() > 0 and raw.len() <= 65_536:
+        req = parse_http_request(raw)
+        if not req.ok:
+            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", "bad request"))
+        elif req.is_ws and req.ws_key != "":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin websocket rejected"))
+            else:
+                accept = ws_accept_key(req.ws_key)
+                hs = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n"
+                match conn.send_bytes(bytes.from_str(hs)):
+                    Ok(_) -> _w = handle_ws_session(conn, req_ch, stop_flag)
+                    Err(_) -> _w = 0
+        elif req.method == "GET" and req.path == "/":
+            _s = conn.send_bytes(http_response("200 OK", "text/html; charset=utf-8", ui_html(name, self_addr)))
+        elif req.method == "GET" and req.path == "/api/state":
+            r = ask_node(req_ch, "state", "", "", 0)
+            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+        elif req.method == "POST" and req.path == "/api/send":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
+            else:
+                match json.decode[ApiSendBody](req.body):
+                    Ok(sb) ->
+                        r = ask_node(req_ch, "send", sb.text, "", 0)
+                        if r.ok:
+                            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+                        else:
+                            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
+                    Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
+        elif req.method == "POST" and req.path == "/api/join":
+            if not is_same_origin(req.origin, req.host):
+                _s = conn.send_bytes(http_response("403 Forbidden", "text/plain", "cross-origin request rejected"))
+            else:
+                match json.decode[ApiJoinBody](req.body):
+                    Ok(jb) ->
+                        r = ask_node(req_ch, "join", "", jb.peer, 0)
+                        if r.ok:
+                            _s = conn.send_bytes(http_response("200 OK", "application/json", r.json_state))
+                        else:
+                            _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", r.err))
+                    Err(e) -> _s = conn.send_bytes(http_response("400 Bad Request", "text/plain", e))
+        else:
+            _s = conn.send_bytes(http_response("404 Not Found", "text/plain", "not found"))
+    conn.close()
+    return 0
+
+def run_node_server(
+    name: str,
+    http_port: PortNum,
+    p2p_port: PortNum,
+    seeds: list[str],
+    stop_flag: conc.Mutex[bool],
+    ready_ch: conc.Channel[str]
+) -> int:
+    match sock.bind_udp("127.0.0.1", p2p_port):
+        Ok(udp_in) ->
+            actual_p2p = udp_in.port()
+            match sock.bind_udp("127.0.0.1", 0):
+                Ok(udp_out) ->
+                    match sock.listen_tcp("127.0.0.1", http_port):
+                        Ok(ln) ->
+                            actual_http = ln.port()
+                            self_addr = "127.0.0.1:" + str(actual_p2p)
+                            req_ch = conc.Channel[NodeReq](cap=256)
+                            pool = conc.ThreadPool(12, 64)
+                            actor_f = pool.submit(() => node_actor_loop(name, self_addr, own udp_out, req_ch))
+                            udp_f = pool.submit(() => udp_recv_loop(own udp_in, req_ch, stop_flag))
+
+                            # Join any initial seed peers
+                            sn = len(seeds)
+                            si = 0
+                            while si < sn:
+                                invariant: si >= 0 and si <= sn
+                                decreases: sn - si
+                                _rep = ask_node(req_ch, "join", "", seeds[si], 0)
+                                si += 1
+
+                            ready_ch.send(str(actual_http) + ":" + str(actual_p2p))
+
+                            while not stop_flag.get():
+                                match ln.accept(timeout_ms=200):
+                                    Ok(conn) ->
+                                        _ = pool.submit(() => handle_http_or_ws(own conn, name, self_addr, req_ch, stop_flag))
+                                    Err(_) -> _i = 0
+
+                            ln.close()
+                            _u = udp_f.await()
+                            _rep2 = ask_node(req_ch, "stop", "", "", 0)
+                            _a = actor_f.await()
+                            pool.shutdown()
+                            return 0
+                        Err(e) ->
+                            udp_out.close()
+                            udp_in.close()
+                            ready_ch.send("ERR:" + e)
+                            return 1
+                Err(e) ->
+                    udp_in.close()
+                    ready_ch.send("ERR:" + e)
+                    return 1
+        Err(e) ->
+            ready_ch.send("ERR:" + e)
+            return 1
+
+# =============================================================================
+# 8. Built-in Self-Test (RFC 6455, Causal Holdback, Live 3-Node P2P + WS Mesh)
+# =============================================================================
+
+def ws_client_roundtrip(port: ValidPort, msg_json: str) -> Result[str, str]:
+    match sock.connect_tcp("127.0.0.1", port):
+        Ok(conn) ->
+            hs = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            res: Result[str, str] = Err("handshake failed")
+            match conn.send_bytes(bytes.from_str(hs)):
+                Ok(_) ->
+                    match conn.recv_bytes(4096, timeout_ms=2000):
+                        Ok(resp_bv) ->
+                            hdr_sep = bytes.from_str("\r\n\r\n")
+                            hend = find_subseq(resp_bv, 0, hdr_sep)
+                            if hend >= 0:
+                                # Build a masked client text frame (RFC 6455)
+                                pb = bytes.from_str(msg_json)
+                                if pb.len() < 126:
+                                    mask0: U8 = 55
+                                    mask1: U8 = 250
+                                    mask2: U8 = 33
+                                    mask3: U8 = 61
+                                    frame = bytes.u8(129).concat(bytes.u8(128 | pb.len())).concat(bytes.u8(mask0)).concat(bytes.u8(mask1)).concat(bytes.u8(mask2)).concat(bytes.u8(mask3))
+                                    i = 0
+                                    while i < pb.len():
+                                        invariant: i >= 0 and i <= pb.len()
+                                        decreases: pb.len() - i
+                                        m: U8 = mask0
+                                        r = i % 4
+                                        if r == 1:
+                                            m = mask1
+                                        elif r == 2:
+                                            m = mask2
+                                        elif r == 3:
+                                            m = mask3
+                                        frame = frame.concat(bytes.u8((pb.read_u8(i) ^ m) & 255))
+                                        i += 1
+                                    _ = conn.send_bytes(frame)
+                                    # Wait for updated server frame
+                                    match conn.recv_bytes(8192, timeout_ms=2000):
+                                        Ok(f2) ->
+                                            if f2.len() <= 131_072:
+                                                fr = parse_ws_frame(f2, 0)
+                                                if fr.ok:
+                                                    res = Ok(fr.payload)
+                                        Err(e) -> res = Err(e)
+                        Err(e) -> res = Err(e)
+                Err(e) -> res = Err(e)
+            conn.close()
+            return res
+        Err(e) -> return Err(e)
+
+def http_get_body(port: ValidPort, path: str) -> Result[str, str]:
+    match sock.connect_tcp("127.0.0.1", port):
+        Ok(conn) ->
+            req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            res: Result[str, str] = Err("no response")
+            match conn.send_bytes(bytes.from_str(req)):
+                Ok(_) ->
+                    match conn.recv_bytes(65_536, timeout_ms=2000):
+                        Ok(raw) ->
+                            sep = bytes.from_str("\r\n\r\n")
+                            hend = find_subseq(raw, 0, sep)
+                            if hend >= 0 and raw.len() >= 4 and hend <= raw.len() - 4:
+                                res = raw.slice(hend + 4, raw.len()).to_str()
+                        Err(e) -> res = Err(e)
+                Err(e) -> res = Err(e)
+            conn.close()
+            return res
+        Err(e) -> return Err(e)
+
+def self_test() -> int:
+    # 1. RFC 6455 §1.3 official SHA-1 + Base64 handshake test vector
+    acc = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    if acc != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=":
+        print(f"FAIL ws_accept_key: got {acc}")
+        return 1
+
+    # 2. WebSocket frame encode/decode roundtrip
+    wf = build_ws_text_frame("hello-ws")
+    if wf.len() > 131_072:
+        return 1
+    fr = parse_ws_frame(wf, 0)
+    if not fr.ok or fr.opcode != 1 or fr.payload != "hello-ws":
+        print("FAIL ws frame roundtrip")
+        return 1
+
+    # 3. Vector clock causal holdback test: m2 (depends on m1) arrives BEFORE m1
+    st0 = CausalState(local_vc={}, seen={}, delivered=[], holdback=[])
+    vc1: map[str, int] = {"alice": 1}
+    vc2: map[str, int] = {"alice": 1, "bob": 1}
+    m1 = ChatMsg(id="alice:1", sender="alice", text="first", vc=vc1)
+    m2 = ChatMsg(id="bob:1", sender="bob", text="reply-to-first", vc=vc2)
+
+    st1 = causal_receive(st0, m2)
+    if len(st1.delivered) != 0 or len(st1.holdback) != 1:
+        print("FAIL causal holdback did not buffer m2")
+        return 1
+    st2 = causal_receive(st1, m1)
+    if len(st2.delivered) != 2 or len(st2.holdback) != 0:
+        print("FAIL causal delivery did not drain m1 then m2")
+        return 1
+    if st2.delivered[0].id != "alice:1" or st2.delivered[1].id != "bob:1":
+        print("FAIL causal delivery order mismatch")
+        return 1
+
+    # 4. Live 3-node leaderless mesh (alice <-> bob <-> carol) with WebSocket send & dynamic discovery
+    stop_a = conc.Mutex(False)
+    stop_b = conc.Mutex(False)
+    stop_c = conc.Mutex(False)
+    ra = conc.Channel[str](cap=1)
+    rb = conc.Channel[str](cap=1)
+    rc = conc.Channel[str](cap=1)
+    nodes = conc.ThreadPool(4, 16)
+
+    fa = nodes.submit(() => run_node_server("alice", 0, 0, [], stop_a, ra))
+    info_a = recv_str(ra)
+    hp_a = split_host_port(info_a)
+    if not hp_a.ok or hp_a.port == 0:
+        print(f"FAIL start alice: {info_a}")
+        stop_a.set(True)
+        _ = fa.await()
+        nodes.shutdown()
+        return 1
+    alice_http_r = parse_port_str(hp_a.host)
+    alice_p2p = hp_a.port
+
+    fb = nodes.submit(() => run_node_server("bob", 0, 0, ["127.0.0.1:" + str(alice_p2p)], stop_b, rb))
+    info_b = recv_str(rb)
+    hp_b = split_host_port(info_b)
+    if not hp_b.ok or hp_b.port == 0:
+        print(f"FAIL start bob: {info_b}")
+        stop_a.set(True)
+        stop_b.set(True)
+        _ = fa.await()
+        _ = fb.await()
+        nodes.shutdown()
+        return 1
+    bob_http_r = parse_port_str(hp_b.host)
+    bob_p2p = hp_b.port
+
+    fc = nodes.submit(() => run_node_server("carol", 0, 0, ["127.0.0.1:" + str(bob_p2p)], stop_c, rc))
+    info_c = recv_str(rc)
+    hp_c = split_host_port(info_c)
+    if not hp_c.ok or hp_c.port == 0:
+        print(f"FAIL start carol: {info_c}")
+        stop_a.set(True)
+        stop_b.set(True)
+        stop_c.set(True)
+        _ = fa.await()
+        _ = fb.await()
+        _ = fc.await()
+        nodes.shutdown()
+        return 1
+    carol_http_r = parse_port_str(hp_c.host)
+
+    ok_all = False
+    match alice_http_r:
+        Ok(ah) ->
+            match bob_http_r:
+                Ok(bh) ->
+                    match carol_http_r:
+                        Ok(ch) ->
+                            time.sleep_ms(300)
+                            # Send message via WebSocket on alice, then reply via WebSocket on carol
+                            _wr1 = ws_client_roundtrip(ah, "{\"type\":\"send\",\"text\":\"hi from alice\"}")
+                            time.sleep_ms(250)
+                            _wr2 = ws_client_roundtrip(ch, "{\"type\":\"send\",\"text\":\"hi from carol\"}")
+                            time.sleep_ms(300)
+                            # Verify bob received both messages and discovered both peers
+                            match http_get_body(bh, "/api/state"):
+                                Ok(body) ->
+                                    match json.decode[NodeStateSnapshot](body):
+                                        Ok(snap) ->
+                                            if len(snap.peers) == 2 and len(snap.messages) == 2 and snap.holdback_count == 0:
+                                                ok_all = True
+                                        Err(e) -> print(f"FAIL decode bob state: {e}")
+                                Err(e) -> print(f"FAIL get bob state: {e}")
+                        Err(_) -> _ = 0
+                Err(_) -> _ = 0
+        Err(_) -> _ = 0
+
+    stop_a.set(True)
+    stop_b.set(True)
+    stop_c.set(True)
+    _ = fa.await()
+    _ = fb.await()
+    _ = fc.await()
+    nodes.shutdown()
+
+    if ok_all:
+        print("p2p_chat self_test PASS (RFC6455 + causal holdback + 3-node live mesh)")
+        return 0
+    print("p2p_chat self_test FAIL")
+    return 1
+
+def main() -> int:
+    argv = cli.args()
+    if len(argv) >= 5 and argv[1] == "node":
+        name = argv[2]
+        match parse_port_str(argv[3]):
+            Ok(hp) ->
+                match parse_port_str(argv[4]):
+                    Ok(pp) ->
+                        seeds: list[str] = []
+                        n = len(argv)
+                        i = 5
+                        while i < n:
+                            invariant: i >= 5 and i <= n
+                            decreases: n - i
+                            seeds = seeds.append(argv[i])
+                            i += 1
+                        stop_flag = conc.Mutex(False)
+                        rch = conc.Channel[str](cap=1)
+                        pool = conc.ThreadPool(2, 4)
+                        f = pool.submit(() => run_node_server(name, hp, pp, seeds, stop_flag, rch))
+                        info = recv_str(rch)
+                        print(f"p2p_chat node={name} listening http={hp} p2p={pp} ({info})")
+                        rc = f.await()
+                        pool.shutdown()
+                        return rc
+                    Err(e) ->
+                        print(e)
+                        return 1
+            Err(e) ->
+                print(e)
+                return 1
+    return self_test()
