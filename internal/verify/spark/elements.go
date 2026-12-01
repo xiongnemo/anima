@@ -153,11 +153,45 @@ func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 		return smt.Const(int64(len(x.Elems))), true
 	case *ast.StrLit:
 		return smt.Const(int64(len(x.Value))), true
+	case *ast.CallExpr:
+		if fe, ok := x.Callee.(*ast.FieldExpr); ok && fe.Field == "append" {
+			if _, isList := v.info.ExprTypes[fe.Object].(*sema.ListType); isList {
+				if base, ok := v.lenOfValue(fe.Object, env); ok {
+					return base.Add(smt.Const(1)), true
+				}
+			}
+		}
 	}
 	if path, ok := mutArgPath(e); ok {
 		return env.lenOf(path), true
 	}
 	return smt.LinearTerm{}, false
+}
+
+// checkListAppend proves the element's invariants and refinement bounds when
+// an item is appended to a list via xs.append(v) or v |> xs.append().
+func (v *verifier) checkListAppend(call *ast.CallExpr, piped ast.Expr, env *symEnv, scope string) bool {
+	fe, ok := call.Callee.(*ast.FieldExpr)
+	if !ok || fe.Field != "append" {
+		return false
+	}
+	lt, isList := v.info.ExprTypes[fe.Object].(*sema.ListType)
+	if !isList {
+		return false
+	}
+	var arg ast.Expr
+	if piped != nil && len(call.Args) == 0 {
+		arg = piped
+	} else if piped == nil && len(call.Args) == 1 {
+		arg = call.Args[0].Value
+	}
+	if arg != nil {
+		v.proveEntityValue(arg, env, scope)
+		if it, ok := lt.Elem.(*sema.IntType); ok && it.IsBounded {
+			v.checkIntRange(v.evalInt(arg, env, scope, false), arg, env, it, scope+".list_elem_bounds", scope, arg.GetSpan())
+		}
+	}
+	return true
 }
 
 // inMark is in the name of a bool that says whether a key is in a map:

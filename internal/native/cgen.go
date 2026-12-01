@@ -1742,6 +1742,10 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 		return fmt.Sprintf("bytes_concat(%s, %s)", recv, args[0])
 	case "to_hex":
 		return fmt.Sprintf("bytes_to_hex(%s)", recv)
+	case "to_str":
+		return fmt.Sprintf("bytes_to_str(%s)", recv)
+	case "append":
+		return fmt.Sprintf("v_list_append(%s, %s)", recv, args[0])
 	case "send_to":
 		return fmt.Sprintf("hdl_udp_send_to(%s, %s, (%s).u.s, (%s).u.i)", recv, args[0], args[1], args[2])
 	case "recv_from":

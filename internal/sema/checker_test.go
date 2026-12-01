@@ -1608,3 +1608,75 @@ def main() -> int:
 		})
 	}
 }
+
+func TestSemaListAppendAndByteViewToStr(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "append missing arg",
+			src:  "def main() -> int:\n    xs: list[int] = [1]\n    _ = xs.append()\n    return 0\n",
+			want: "list.append expects 1 argument, got 0",
+		},
+		{
+			name: "append extra arg",
+			src:  "def main() -> int:\n    xs: list[int] = [1]\n    _ = xs.append(2, 3)\n    return 0\n",
+			want: "list.append expects 1 argument, got 2",
+		},
+		{
+			name: "append wrong elem type",
+			src:  "def main() -> int:\n    xs: list[int] = [1]\n    _ = xs.append(\"hi\")\n    return 0\n",
+			want: "list.append expects int, got str",
+		},
+		{
+			name: "piped append with extra arg",
+			src:  "def main() -> int:\n    xs: list[int] = [1]\n    _ = 2 |> xs.append(3)\n    return 0\n",
+			want: "list.append expects 1 argument, got 2",
+		},
+		{
+			name: "append as field without call",
+			src:  "def main() -> int:\n    xs: list[int] = [1]\n    _ = xs.append\n    return 0\n",
+			want: `has no member "append"`,
+		},
+		{
+			name: "to_str wrong arity",
+			src:  "import std.bytes as bytes\ndef main() -> int:\n    bv = bytes.from_str(\"hi\")\n    _ = bv.to_str(1)\n    return 0\n",
+			want: "takes 0 arguments, got 1",
+		},
+		{
+			name: "piped to_str with arg",
+			src:  "import std.bytes as bytes\ndef main() -> int:\n    bv = bytes.from_str(\"hi\")\n    _ = 1 |> bv.to_str()\n    return 0\n",
+			want: "takes 0 arguments, got 1",
+		},
+		{
+			name: "valid append and to_str",
+			src: `import std.bytes as bytes
+def f(xs: list[int]) -> str:
+    ys = xs.append(1).append(2)
+    zs = 3 |> ys.append()
+    bv = bytes.from_str("hi")
+    match bv.to_str():
+        Ok(s) -> return s
+        Err(e) -> return e
+`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog, err := parser.Parse("t.anm", tc.src)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			_, err = Check(prog)
+			if tc.want == "" && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

@@ -301,6 +301,17 @@ static void v_list_push(AnimaVal listv, AnimaVal item) {
     l->items[l->len++] = item;
 }
 
+static AnimaVal v_list_append(AnimaVal lv, AnimaVal item) {
+    size_t n = (lv.kind == VAL_LIST && lv.u.list) ? lv.u.list->len : 0;
+    AnimaList *l = calloc(1, sizeof(AnimaList));
+    l->len = n + 1;
+    l->cap = l->len > 4 ? l->len : 4;
+    l->items = calloc(l->cap, sizeof(AnimaVal));
+    for (size_t i = 0; i < n; i++) l->items[i] = lv.u.list->items[i];
+    l->items[n] = item;
+    AnimaVal v = {0}; v.kind = VAL_LIST; v.u.list = l; return v;
+}
+
 static AnimaVal v_map_new(void) {
     AnimaMap *m = calloc(1, sizeof(AnimaMap));
     m->cap = 8;
@@ -985,6 +996,18 @@ static AnimaVal bytes_to_hex(AnimaVal a) {
     AnimaVal r = v_str(t);
     free(t);
     return r;
+}
+
+static AnimaVal bytes_to_str(AnimaVal a) {
+    size_t n = is_view(a) ? a.u.hdl->bytes_len : 0;
+    if (n > 0 && memchr(a.u.hdl->bytes, 0, n) != NULL) {
+        return v_err("text holds a NUL");
+    }
+    char *t = an_bytes(n + 1);
+    if (n > 0) memcpy(t, a.u.hdl->bytes, n);
+    t[n] = '\0';
+    AnimaVal s = {0}; s.kind = VAL_STR; s.u.s = t;
+    return v_ok(s);
 }
 
 static AnimaVal crypto_sha256(const char *s) {

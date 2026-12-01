@@ -4503,3 +4503,109 @@ def ok_delete_keeps_unrelated_entity(mut m: map[str, int], p: Holder) -> int:
 		t.Errorf("expected every VC proved, failed VCs: %v", failed)
 	}
 }
+
+func TestSPARKListAppend(t *testing.T) {
+	neg := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "append unbounded int to bounded list",
+			src: `
+def f(xs: list[int[1..9]], x: int) -> list[int[1..9]]:
+    return xs.append(x)
+`,
+			want: "list_elem_bounds",
+		},
+		{
+			name: "piped append unbounded int to bounded list",
+			src: `
+def f(xs: list[int[1..9]], x: int) -> list[int[1..9]]:
+    return x |> xs.append()
+`,
+			want: "list_elem_bounds",
+		},
+		{
+			name: "append entity with broken invariant",
+			src: `
+entity Pos:
+    d: int
+    invariant: d > 0
+
+def f(xs: list[Pos], mut p: Pos) -> list[Pos]:
+    p.d = 0
+    return xs.append(p)
+`,
+			want: "entity_p_invariant_1",
+		},
+		{
+			name: "append clears stale element hull",
+			src: `
+def f() -> int:
+    xs = [5]
+    xs = xs.append(0)
+    return 10 / xs[1]
+`,
+			want: "div_nonzero",
+		},
+		{
+			name: "append out of bounds read",
+			src: `
+def f(xs: list[int]) -> int:
+    ys = xs.append(1)
+    return ys[len(xs) + 1]
+`,
+			want: "index_bounds",
+		},
+		{
+			name: "append from readonly param cannot mutate elements",
+			src: `
+entity Box:
+    x: int
+
+def f(xs: list[Box]) -> int:
+    ys = xs.append(Box(x=1))
+    if len(ys) > 0:
+        ys[0].x = 9
+    return 0
+`,
+			want: "readonly_ys",
+		},
+	}
+	for _, tc := range neg {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := failedVCs(verifySrc(t, tc.src))
+			if !slices.ContainsFunc(failed, func(s string) bool { return strings.Contains(s, tc.want) }) {
+				t.Errorf("want a failed VC containing %q, got %v", tc.want, failed)
+			}
+		})
+	}
+
+	proved := `
+import std.bytes as bytes
+
+def ok_append(xs: list[int], rs: list[int[1..9]], x: int) -> int:
+    requires: len(xs) < 1000
+    ys = xs.append(42)
+    a = ys[len(xs)]
+    zs = xs.append(1).append(2)
+    b = zs[len(xs) + 1]
+    c = 0
+    if len(xs.append(1)) == len(xs) + 1:
+        c = 1
+    if x >= 1 and x <= 9:
+        rs2 = rs.append(x)
+        c = 10 / rs2[len(rs)]
+        rs3 = 5 |> rs2.append()
+        if len(rs3) > 0:
+            c = 10 / rs3[0]
+    bv = bytes.from_str("hello")
+    match bv.slice(0, 5).to_str():
+        Ok(s) -> return c
+        Err(e) -> return 0
+`
+	if failed := failedVCs(verifySrc(t, proved)); len(failed) != 0 {
+		t.Errorf("expected every VC proved, failed VCs: %v", failed)
+	}
+}

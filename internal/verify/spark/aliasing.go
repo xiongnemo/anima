@@ -245,7 +245,12 @@ func (v *verifier) readonlyNames(params []sema.FuncParamInfo, body any) map[stri
 				}
 			}
 		default:
-			// A call may hand back what it was given.
+			// A call may hand back what it was given (or part of its receiver).
+			if c, ok := e.(*ast.CallExpr); ok {
+				if fe, ok := c.Callee.(*ast.FieldExpr); ok && derived(fe.Object) != roNone {
+					return roAll
+				}
+			}
 			args, _ := callArgs(e)
 			for _, a := range args {
 				if derived(a.Value) != roNone {

@@ -3048,3 +3048,45 @@ True False False [a, c] [a, b, c] 2
 True False False True 1
 `)
 }
+
+func TestE2EListAppendAndByteViewToStrParity(t *testing.T) {
+	runOnBothBackends(t, "list_append_bv_tostr", `import std.bytes as bytes
+
+def main() -> int:
+    xs: list[int] = []
+    ys = xs.append(10)
+    zs = ys.append(20).append(30)
+    ws = 40 |> zs.append()
+    print(xs, len(xs))
+    print(ys, len(ys))
+    print(zs, len(zs))
+    print(ws, len(ws))
+    acc: list[str] = []
+    i = 0
+    while i < 3:
+        decreases: 3 - i
+        acc = acc.append(f"k{i}")
+        i += 1
+    print(acc, len(acc))
+    bv = bytes.from_str("hello world")
+    match bv.slice(0, 5).to_str():
+        Ok(s) -> print("ok", s, len(s))
+        Err(e) -> print("err", e)
+    match bytes.from_str("").to_str():
+        Ok(s) -> print("empty", len(s))
+        Err(e) -> print("err", e)
+    bad = bytes.from_str("ab").concat(bytes.u8(0)).concat(bytes.from_str("cd"))
+    match bad.to_str():
+        Ok(s) -> print("ok", s)
+        Err(e) -> print("nul", e)
+    return 0
+`, `[] 0
+[10] 1
+[10, 20, 30] 3
+[10, 20, 30, 40] 4
+[k0, k1, k2] 3
+ok hello 5
+empty 0
+nul text holds a NUL
+`)
+}
