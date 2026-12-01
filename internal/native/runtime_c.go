@@ -3436,6 +3436,27 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
                 X509_STORE *store = SSL_CTX_get_cert_store(ctx);
                 PCCERT_CONTEXT pCtx = NULL;
                 while ((pCtx = CertEnumCertificatesInStore(hStore, pCtx)) != NULL) {
+                    bool allow = false;
+                    DWORD cb = 0;
+                    if (!CertGetEnhancedKeyUsage(pCtx, 0, NULL, &cb)) {
+                        if (GetLastError() == CRYPT_E_NOT_FOUND) allow = true;
+                    } else if (cb > 0) {
+                        CERT_ENHKEY_USAGE *eku = (CERT_ENHKEY_USAGE *)an_bytes(cb);
+                        if (eku && CertGetEnhancedKeyUsage(pCtx, 0, eku, &cb)) {
+                            if (eku->cUsageIdentifier == 0) {
+                                allow = (GetLastError() == CRYPT_E_NOT_FOUND);
+                            } else {
+                                for (DWORD ei = 0; ei < eku->cUsageIdentifier; ei++) {
+                                    if (strcmp(eku->rgpszUsageIdentifier[ei], szOID_PKIX_KP_SERVER_AUTH) == 0 ||
+                                        strcmp(eku->rgpszUsageIdentifier[ei], "2.5.29.37.0") == 0) {
+                                        allow = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!allow) continue;
                     const unsigned char *der = pCtx->pbCertEncoded;
                     X509 *cert = d2i_X509(NULL, &der, (long)pCtx->cbCertEncoded);
                     if (cert) {
