@@ -1727,6 +1727,12 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 				if len(e.Args) == 1 {
 					v.keyDeleted(fe.Object, e.Args[0].Value, env)
 				}
+				if _, hasPath := mutArgPath(fe.Object); hasPath {
+					v.proveSharedEntity(fe.Object, env, scope, e.Span)
+				} else {
+					v.proveContainedMapMutation(fe.Object, env, scope, e.Span)
+				}
+				v.forgetAliases(fe.Object, env)
 				modelled = true
 			}
 		}

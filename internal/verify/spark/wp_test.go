@@ -4392,6 +4392,34 @@ def f(mut m: map[str, int[1..9]], ks: list[str]) -> int:
 `,
 			want: "key_present",
 		},
+		{
+			name: "contained map delete breaks entity invariant",
+			src: `
+entity NonEmpty:
+    tbl: map[str, int]
+    invariant: len(tbl) > 0
+
+def f(mut rows: list[NonEmpty]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].tbl.delete("a")
+    return 0
+`,
+			want: "entity_element_invariant_1",
+		},
+		{
+			name: "shared entity map delete breaks entity invariant",
+			src: `
+entity NonEmpty:
+    tbl: map[str, int]
+    invariant: len(tbl) > 0
+
+def f(mut b: NonEmpty) -> int:
+    other = b
+    _ = b.tbl.delete("a")
+    return len(other.tbl)
+`,
+			want: "entity_b_invariant_1",
+		},
 	}
 	for _, tc := range neg {
 		t.Run(tc.name, func(t *testing.T) {

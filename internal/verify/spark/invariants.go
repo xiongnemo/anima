@@ -653,6 +653,20 @@ func (v *verifier) proveElementWrite(obj ast.Expr, field string, value ast.Expr,
 	v.proveInvariants(et, entityProbe, "element", span, probe, scope, map[*sema.EntityType]bool{})
 }
 
+// proveContainedMapMutation re-proves the invariants of any enclosing entity
+// when a map field inside an unnamed element (such as rows[0].tbl.delete("a"))
+// is mutated in place.
+func (v *verifier) proveContainedMapMutation(obj ast.Expr, env *symEnv, scope string, span ast.Span) {
+	for cur := obj; ; {
+		fe, ok := cur.(*ast.FieldExpr)
+		if !ok {
+			return
+		}
+		v.proveElementWrite(fe.Object, fe.Field, nil, smt.Var(env.freshVar("map")), env, scope, span)
+		cur = fe.Object
+	}
+}
+
 // proveMutInvariants proves, where the function gives its mut entities back
 // to its caller, their invariants and those of the entities in their
 // fields: the caller assumes all of them.
