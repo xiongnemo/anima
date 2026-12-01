@@ -380,4 +380,14 @@ func TestSelfhostSatVerificationAndDifferentialParity(t *testing.T) {
 			t.Fatalf("VM selfhost sat unexpectedly accepted malformed %s:\n%s", tc.name, string(out))
 		}
 	}
+
+	// 7. Fileless solve / solve-many commands must fail instead of running self_test.
+	for _, cmdName := range []string{"solve", "solve-many"} {
+		if out, err := exec.Command(nativeBin, cmdName).CombinedOutput(); err == nil {
+			t.Fatalf("Native selfhost sat unexpectedly succeeded for fileless %s:\n%s", cmdName, string(out))
+		}
+		if out, err := exec.Command(animaBin, "run", satSrc, "--", cmdName).CombinedOutput(); err == nil {
+			t.Fatalf("VM selfhost sat unexpectedly succeeded for fileless %s:\n%s", cmdName, string(out))
+		}
+	}
 }

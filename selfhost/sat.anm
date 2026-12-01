@@ -678,9 +678,15 @@ def self_test() -> int:
 
 def main() -> int:
     args = cli.args()
-    if len(args) >= 3 and args[1] == "solve":
+    if len(args) >= 2 and args[1] == "solve":
+        if len(args) < 3:
+            print("ERR:usage: solve <file>")
+            return 1
         return print_solve_file(args[2])
-    if len(args) >= 3 and args[1] == "solve-many":
+    if len(args) >= 2 and args[1] == "solve-many":
+        if len(args) < 3:
+            print("ERR:usage: solve-many <files...>")
+            return 1
         total = len(args)
         if total > 10_000:
             print("ERR:too many files")
