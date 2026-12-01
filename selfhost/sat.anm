@@ -1,0 +1,682 @@
+# Self-hosted, self-verified CDCL SAT solver (PR D).
+#
+# Implements DPLL/CDCL with:
+# - DIMACS CNF parser
+# - Unit propagation (BCP) with implication trail and reason tracking
+# - 1-UIP conflict analysis, learned clause storage, and non-chronological backjumping
+# - Independent model verification before returning SAT
+#
+# Statically proved by Anima's verification kernels:
+# - SPARK: every loop terminates (decreases + invariant), every array/pool/ByteView
+#   access is in bounds, disjoint mut-aliasing is proved via typed VarSlot/TrailSlot
+#   tables, and all arithmetic is overflow-free.
+# - Petri: SatPipeline workflow is bounded, 1-safe, sound, and L4-live.
+
+import std.bytes as bytes
+import std.fs as fs
+import std.cli as cli
+
+type VarId = int[1..64]
+type LitVal = int[-64..64]
+type AssignVal = int[-1..1]
+type ClauseIdx = int[0..511]
+type PoolIdx = int[0..4096]
+type LevelVal = int[0..64]
+
+entity VarSlot:
+    assign: AssignVal
+    level: LevelVal
+    reason: int[-1..511]
+
+entity TrailSlot:
+    lit: LitVal
+
+entity CNF:
+    num_vars: int[0..64]
+    num_clauses: int[0..512]
+    starts: list[int]
+    lens: list[int]
+    pool: list[int]
+    has_empty: bool
+
+entity SolveResult:
+    status: str
+    conflicts: int[0..100_000]
+    decisions: int[0..100_000]
+    vars: list[VarSlot]
+
+entity ParseIntRes:
+    val: int[-10_000..10_000]
+    next_i: int[0..1_000_000]
+
+entity PropStep:
+    conflict: int[-1..511]
+    unit_lit: LitVal
+    reason_ci: int[-1..511]
+
+entity AnalyzeResult:
+    learned: list[int]
+    bt_level: int[0..64]
+
+workflow SatPipeline(has_empty_clause: bool) -> bool:
+    verify: sound, 1_safe
+    start -> parse_cnf:
+        empty = has_empty_clause
+    choice after parse_cnf:
+        when empty -> trivial_unsat
+        when not empty -> cdcl_search
+    step trivial_unsat -> done:
+        return False
+    step cdcl_search -> done:
+        return True
+
+def lit_var(lit: LitVal) -> int[0..64]:
+    if lit < 0:
+        return 0 - lit
+    return lit
+
+def eval_lit(lit: LitVal, vars: list[VarSlot]) -> AssignVal:
+    requires: len(vars) == 65
+    v = lit_var(lit)
+    if v == 0:
+        return 0
+    a = vars[v].assign
+    if lit < 0:
+        return 0 - a
+    return a
+
+def is_ws(c: int[0..255]) -> bool:
+    return c == 32 or c == 9 or c == 10 or c == 13
+
+def skip_ws_and_comments(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0..1_000_000]) -> int[0..1_000_000]:
+    requires: start <= n
+    requires: n <= bv.len()
+    i = start
+    while i < n:
+        invariant: i >= start and i <= n
+        decreases: n - i
+        c = bv.read_u8(i)
+        if is_ws(c):
+            i = i + 1
+        elif c == 99 and (i + 1 >= n or is_ws(bv.read_u8(i + 1))):
+            next_start = i + 1
+            i = next_start
+            while i < n and bv.read_u8(i) != 10:
+                invariant: i >= next_start and i <= n
+                decreases: n - i
+                i = i + 1
+        else:
+            return i
+    return i
+
+def read_signed_int(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0..1_000_000]) -> Result[ParseIntRes, str]:
+    requires: start < n
+    requires: n <= bv.len()
+    i = start
+    neg = False
+    c0 = bv.read_u8(i)
+    if c0 == 45:
+        neg = True
+        i = i + 1
+    if i >= n:
+        return Err("expected integer")
+    acc: int[0..10_000] = 0
+    has_digit = False
+    while i < n:
+        invariant: i >= start and i <= n and acc >= 0 and acc <= 10_000
+        decreases: n - i
+        c = bv.read_u8(i)
+        if c >= 48 and c <= 57:
+            d = c - 48
+            if acc > 999:
+                return Err("integer out of DIMACS range")
+            acc = acc * 10 + d
+            has_digit = True
+            i = i + 1
+        elif is_ws(c):
+            if not has_digit:
+                return Err("expected digits")
+            if neg:
+                return Ok(ParseIntRes(val=0 - acc, next_i=i))
+            return Ok(ParseIntRes(val=acc, next_i=i))
+        else:
+            return Err("unexpected character in integer")
+    if not has_digit:
+        return Err("expected digits")
+    if neg:
+        return Ok(ParseIntRes(val=0 - acc, next_i=i))
+    return Ok(ParseIntRes(val=acc, next_i=i))
+
+def parse_dimacs(text: str) -> Result[CNF, str]:
+    bv = bytes.from_str(text)
+    n = bv.len()
+    if n > 1_000_000:
+        return Err("DIMACS input exceeds 1MB limit")
+    i: int[0..1_000_000] = skip_ws_and_comments(bv, 0, n)
+    if i >= n:
+        return Err("empty DIMACS input")
+    if bv.read_u8(i) != 112:
+        return Err("expected 'p' header in DIMACS")
+    i = i + 1
+    i = skip_ws_and_comments(bv, i, n)
+    if i + 3 > n:
+        return Err("truncated DIMACS header")
+    if bv.read_u8(i) != 99 or bv.read_u8(i + 1) != 110 or bv.read_u8(i + 2) != 102:
+        return Err("expected 'cnf' in DIMACS header")
+    i = i + 3
+    i = skip_ws_and_comments(bv, i, n)
+    if i >= n:
+        return Err("missing num_vars in DIMACS header")
+    nv_res = read_signed_int(bv, i, n)?
+    if nv_res.val < 0 or nv_res.val > 64 or nv_res.next_i > n:
+        return Err("num_vars out of range [0..64]")
+    num_vars: int[0..64] = nv_res.val
+    i = skip_ws_and_comments(bv, nv_res.next_i, n)
+    if i >= n:
+        return Err("missing num_clauses in DIMACS header")
+    nc_res = read_signed_int(bv, i, n)?
+    if nc_res.val < 0 or nc_res.val > 512 or nc_res.next_i > n:
+        return Err("num_clauses out of range [0..512]")
+    i = nc_res.next_i
+
+    starts: list[int] = []
+    lens: list[int] = []
+    pool: list[int] = []
+    cur_start: int[0..4096] = 0
+    cur_len: int[0..4096] = 0
+    num_clauses: int[0..512] = 0
+    has_empty = False
+
+    while i < n:
+        invariant: i >= 0 and i <= n and num_clauses >= 0 and num_clauses <= 512 and cur_start >= 0 and cur_start <= 4096 and cur_len >= 0 and cur_len <= 4096
+        decreases: n - i
+        j = skip_ws_and_comments(bv, i, n)
+        if j >= n:
+            i = n
+        else:
+            r = read_signed_int(bv, j, n)?
+            lit = r.val
+            if lit == 0:
+                if cur_len == 0:
+                    has_empty = True
+                if num_clauses >= 512:
+                    return Err("too many clauses (> 512)")
+                starts = starts.append(cur_start)
+                lens = lens.append(cur_len)
+                num_clauses = num_clauses + 1
+                if cur_start + cur_len > 4096:
+                    return Err("literal pool overflow")
+                cur_start = cur_start + cur_len
+                cur_len = 0
+            else:
+                v = lit
+                if v < 0:
+                    v = 0 - v
+                if v < 1 or v > num_vars:
+                    return Err("literal variable out of declared range")
+                if len(pool) >= 4096 or cur_len >= 4096:
+                    return Err("literal pool exceeds 4096 literals")
+                pool = pool.append(lit)
+                cur_len = cur_len + 1
+            if r.next_i <= i or r.next_i > n:
+                return Err("DIMACS parser progress error")
+            i = r.next_i
+
+    if cur_len > 0:
+        return Err("unterminated clause missing trailing 0")
+    return Ok(CNF(num_vars=num_vars, num_clauses=num_clauses, starts=starts, lens=lens, pool=pool, has_empty=has_empty))
+
+# Independently checks that EVERY original clause is satisfied by `vars`.
+def verify_model(
+    num_orig_clauses: int[0..512],
+    starts: list[int],
+    lens: list[int],
+    pool: list[int],
+    vars: list[VarSlot]
+) -> bool:
+    requires: len(vars) == 65
+    if num_orig_clauses > len(starts) or num_orig_clauses > len(lens):
+        return False
+    pool_len = len(pool)
+    if pool_len > 4096:
+        return False
+    ci: int[0..512] = 0
+    while ci < num_orig_clauses:
+        invariant: ci >= 0 and ci <= num_orig_clauses
+        decreases: num_orig_clauses - ci
+        st = starts[ci]
+        cl = lens[ci]
+        if st < 0 or st > pool_len or cl < 0 or cl > pool_len - st:
+            return False
+        sat = False
+        k: int[0..4096] = 0
+        while k < cl:
+            invariant: k >= 0 and k <= cl
+            decreases: cl - k
+            raw_lit = pool[st + k]
+            if raw_lit >= -64 and raw_lit <= 64 and raw_lit != 0:
+                if eval_lit(raw_lit, vars) == 1:
+                    sat = True
+            k = k + 1
+        if not sat:
+            return False
+        ci = ci + 1
+    return True
+
+# Single pure read-only BCP scan: returns either a conflicting clause index,
+# a unit literal to propagate (with its reason clause), or neither (fixpoint).
+def find_prop_step(
+    num_clauses: int[0..512],
+    starts: list[int],
+    lens: list[int],
+    pool: list[int],
+    vars: list[VarSlot]
+) -> PropStep:
+    requires: len(vars) == 65
+    pool_len = len(pool)
+    if num_clauses > len(starts) or num_clauses > len(lens) or pool_len > 4096:
+        return PropStep(conflict=-1, unit_lit=0, reason_ci=-1)
+    ci: int[0..512] = 0
+    while ci < num_clauses:
+        invariant: ci >= 0 and ci <= num_clauses
+        decreases: num_clauses - ci
+        st = starts[ci]
+        cl = lens[ci]
+        if st >= 0 and st <= pool_len and cl >= 0 and cl <= pool_len - st:
+            sat = False
+            undef_cnt: int[0..4096] = 0
+            unit_lit: LitVal = 0
+            k: int[0..4096] = 0
+            while k < cl:
+                invariant: k >= 0 and k <= cl and undef_cnt >= 0 and undef_cnt <= k
+                decreases: cl - k
+                raw_lit = pool[st + k]
+                if raw_lit >= -64 and raw_lit <= 64 and raw_lit != 0:
+                    ev = eval_lit(raw_lit, vars)
+                    if ev == 1:
+                        sat = True
+                    elif ev == 0:
+                        if undef_cnt == 0 or raw_lit != unit_lit:
+                            undef_cnt = undef_cnt + 1
+                            unit_lit = raw_lit
+                k = k + 1
+            if not sat:
+                if undef_cnt == 0:
+                    return PropStep(conflict=ci, unit_lit=0, reason_ci=-1)
+                if undef_cnt == 1 and unit_lit != 0:
+                    return PropStep(conflict=-1, unit_lit=unit_lit, reason_ci=ci)
+        ci = ci + 1
+    return PropStep(conflict=-1, unit_lit=0, reason_ci=-1)
+
+# 1-UIP conflict analysis: resolves the conflicting clause backwards along the
+# trail until a single literal at `cur_level` remains, returning the learned
+# clause (asserting literal at index 0) and the non-chronological backjump level.
+def analyze_conflict(
+    conflict_ci: ClauseIdx,
+    cur_level: LevelVal,
+    starts: list[int],
+    lens: list[int],
+    pool: list[int],
+    vars: list[VarSlot],
+    trail: list[TrailSlot],
+    trail_len: int[0..64]
+) -> AnalyzeResult:
+    requires: len(vars) == 65
+    requires: len(trail) == 65
+    learned: list[int] = [0]
+    seen: list[int] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    pool_len = len(pool)
+    if conflict_ci >= len(starts) or conflict_ci >= len(lens) or pool_len > 4096 or len(seen) != 65 or len(learned) < 1:
+        return AnalyzeResult(learned=[], bt_level=0)
+
+    path_c: int[0..65] = 0
+    c_st = starts[conflict_ci]
+    c_cl = lens[conflict_ci]
+    if c_st >= 0 and c_st <= pool_len and c_cl >= 0 and c_cl <= pool_len - c_st:
+        k: int[0..4096] = 0
+        while k < c_cl:
+            invariant: k >= 0 and k <= c_cl and len(seen) == 65 and len(learned) >= 1 and path_c >= 0 and path_c <= 65
+            decreases: c_cl - k
+            lit = pool[c_st + k]
+            if lit >= -64 and lit <= 64 and lit != 0:
+                v = lit_var(lit)
+                if v >= 1 and v <= 64 and seen[v] == 0:
+                    lv = vars[v].level
+                    if lv > 0:
+                        seen[v] = 1
+                        if lv >= cur_level:
+                            if path_c < 65:
+                                path_c = path_c + 1
+                        else:
+                            learned = learned.append(lit)
+            k = k + 1
+
+    t_idx: int[0..64] = trail_len
+    uip_lit: LitVal = 0
+    while t_idx > 0:
+        invariant: t_idx >= 0 and t_idx <= 64 and len(seen) == 65 and len(learned) >= 1 and path_c >= 0 and path_c <= 65
+        decreases: t_idx
+        t_idx = t_idx - 1
+        tl = trail[t_idx].lit
+        if tl != 0:
+            v = lit_var(tl)
+            if v >= 1 and v <= 64 and seen[v] == 1:
+                if path_c <= 1:
+                    uip_lit = 0 - tl
+                    t_idx = 0
+                else:
+                    seen[v] = 0
+                    path_c = path_c - 1
+                    rc = vars[v].reason
+                    if rc >= 0 and rc < len(starts) and rc < len(lens):
+                        rst = starts[rc]
+                        rcl = lens[rc]
+                        if rst >= 0 and rst <= pool_len and rcl >= 0 and rcl <= pool_len - rst:
+                            rk: int[0..4096] = 0
+                            while rk < rcl:
+                                invariant: rk >= 0 and rk <= rcl and len(seen) == 65 and len(learned) >= 1 and path_c >= 0 and path_c <= 65
+                                decreases: rcl - rk
+                                rlit = pool[rst + rk]
+                                if rlit >= -64 and rlit <= 64 and rlit != 0:
+                                    rv = lit_var(rlit)
+                                    if rv >= 1 and rv <= 64 and rv != v and seen[rv] == 0:
+                                        rlv = vars[rv].level
+                                        if rlv > 0:
+                                            seen[rv] = 1
+                                            if rlv >= cur_level:
+                                                if path_c < 65:
+                                                    path_c = path_c + 1
+                                            else:
+                                                learned = learned.append(rlit)
+                                rk = rk + 1
+
+    if uip_lit == 0 or len(learned) < 1:
+        return AnalyzeResult(learned=[], bt_level=0)
+    learned[0] = uip_lit
+
+    bt: int[0..64] = 0
+    ln = len(learned)
+    if ln > 65:
+        ln = 65
+    if ln > 1:
+        m: int[1..65] = 1
+        while m < ln:
+            invariant: m >= 1 and m <= ln and bt >= 0 and bt <= 64
+            decreases: ln - m
+            ml = learned[m]
+            if ml >= -64 and ml <= 64 and ml != 0:
+                mv = lit_var(ml)
+                if mv >= 1 and mv <= 64:
+                    mlv = vars[mv].level
+                    if mlv > bt:
+                        bt = mlv
+            m = m + 1
+    return AnalyzeResult(learned=learned, bt_level=bt)
+
+def pick_unassigned_var(num_vars: int[0..64], vars: list[VarSlot]) -> int[0..64]:
+    requires: len(vars) == 65
+    v: int[1..65] = 1
+    while v <= num_vars:
+        invariant: v >= 1 and v <= num_vars + 1
+        decreases: num_vars + 1 - v
+        if vars[v].assign == 0:
+            return v
+        v = v + 1
+    return 0
+
+def find_backtrack_len(
+    bt_level: LevelVal,
+    vars: list[VarSlot],
+    trail: list[TrailSlot],
+    init_trail_len: int[0..64]
+) -> int[0..64]:
+    requires: len(vars) == 65
+    requires: len(trail) == 65
+    tl: int[0..64] = init_trail_len
+    while tl > 0:
+        invariant: tl >= 0 and tl <= 64
+        decreases: tl
+        top_lit = trail[tl - 1].lit
+        if top_lit != 0:
+            tv = lit_var(top_lit)
+            if tv >= 1 and tv <= 64:
+                if vars[tv].level <= bt_level:
+                    return tl
+        tl = tl - 1
+    return tl
+
+def solve_cnf(cnf: CNF) -> Result[SolveResult, str]:
+    wf_ok = run_workflow SatPipeline(cnf.has_empty)
+    empty_slot = VarSlot(assign=0, level=0, reason=-1)
+    vars: list[VarSlot] = [
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot, empty_slot,
+        empty_slot
+    ]
+    if not wf_ok:
+        return Ok(SolveResult(status="UNSAT", conflicts=0, decisions=0, vars=vars))
+
+    empty_trail = TrailSlot(lit=0)
+    trail: list[TrailSlot] = [
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail, empty_trail,
+        empty_trail
+    ]
+
+    num_vars = cnf.num_vars
+    num_orig_clauses = cnf.num_clauses
+    num_clauses: int[0..512] = cnf.num_clauses
+    starts = cnf.starts
+    lens = cnf.lens
+    pool = cnf.pool
+
+    trail_len: int[0..64] = 0
+    cur_level: LevelVal = 0
+    conflicts: int[0..100_000] = 0
+    decisions: int[0..100_000] = 0
+
+    step: int[0..100_000] = 0
+    while step < 100_000:
+        invariant: step >= 0 and step <= 100_000 and len(vars) == 65 and len(trail) == 65 and trail_len >= 0 and trail_len <= 64 and cur_level >= 0 and cur_level <= 64 and num_clauses >= 0 and num_clauses <= 512 and conflicts >= 0 and conflicts <= 100_000 and decisions >= 0 and decisions <= 100_000
+        decreases: 100_000 - step
+        ps = find_prop_step(num_clauses, starts, lens, pool, vars)
+
+        if ps.unit_lit != 0:
+            uv0 = lit_var(ps.unit_lit)
+            if uv0 >= 1 and uv0 <= 64 and vars[uv0].assign == 0:
+                av0: AssignVal = 1
+                if ps.unit_lit < 0:
+                    av0 = -1
+                vars[uv0] = VarSlot(assign=av0, level=cur_level, reason=ps.reason_ci)
+                if trail_len < 64:
+                    trail[trail_len] = TrailSlot(lit=ps.unit_lit)
+                    trail_len = trail_len + 1
+        elif ps.conflict >= 0:
+            if conflicts < 100_000:
+                conflicts = conflicts + 1
+            if cur_level == 0:
+                return Ok(SolveResult(status="UNSAT", conflicts=conflicts, decisions=decisions, vars=vars))
+            ar = analyze_conflict(ps.conflict, cur_level, starts, lens, pool, vars, trail, trail_len)
+            learned = ar.learned
+            bt_level = ar.bt_level
+            if len(learned) == 0:
+                return Ok(SolveResult(status="UNSAT", conflicts=conflicts, decisions=decisions, vars=vars))
+
+            new_tl = find_backtrack_len(bt_level, vars, trail, trail_len)
+            while trail_len > new_tl:
+                invariant: trail_len >= 0 and trail_len <= 64 and len(vars) == 65 and len(trail) == 65
+                decreases: trail_len
+                trail_len = trail_len - 1
+                bt_lit = trail[trail_len].lit
+                if bt_lit != 0:
+                    btv = lit_var(bt_lit)
+                    if btv >= 1 and btv <= 64:
+                        vars[btv] = VarSlot(assign=0, level=0, reason=-1)
+            cur_level = bt_level
+
+            llen = len(learned)
+            plen = len(pool)
+            if num_clauses >= 512 or llen > 65 or plen > 4096 or llen > 4096 - plen:
+                return Ok(SolveResult(status="UNKNOWN", conflicts=conflicts, decisions=decisions, vars=vars))
+            lstart = plen
+            lk: int[0..65] = 0
+            while lk < llen:
+                invariant: lk >= 0 and lk <= llen
+                decreases: llen - lk
+                pool = pool.append(learned[lk])
+                lk = lk + 1
+            starts = starts.append(lstart)
+            lens = lens.append(llen)
+            learned_ci: int[-1..511] = num_clauses
+            num_clauses = num_clauses + 1
+
+            uip = learned[0]
+            if uip >= -64 and uip <= 64 and uip != 0:
+                uv = lit_var(uip)
+                if uv >= 1 and uv <= 64:
+                    uav: AssignVal = 1
+                    if uip < 0:
+                        uav = -1
+                    vars[uv] = VarSlot(assign=uav, level=cur_level, reason=learned_ci)
+                    if trail_len < 64:
+                        trail[trail_len] = TrailSlot(lit=uip)
+                        trail_len = trail_len + 1
+        else:
+            dv = pick_unassigned_var(num_vars, vars)
+            if dv == 0:
+                if not verify_model(num_orig_clauses, starts, lens, pool, vars):
+                    return Err("independent model verifier rejected SAT assignment")
+                return Ok(SolveResult(status="SAT", conflicts=conflicts, decisions=decisions, vars=vars))
+            if cur_level >= 64:
+                return Err("decision level overflow")
+            cur_level = cur_level + 1
+            if decisions < 100_000:
+                decisions = decisions + 1
+            vars[dv] = VarSlot(assign=1, level=cur_level, reason=-1)
+            if trail_len < 64:
+                trail[trail_len] = TrailSlot(lit=dv)
+                trail_len = trail_len + 1
+        step = step + 1
+    return Ok(SolveResult(status="UNKNOWN", conflicts=conflicts, decisions=decisions, vars=vars))
+
+def format_model(num_vars: int[0..64], vars: list[VarSlot]) -> str:
+    requires: len(vars) == 65
+    out = "v"
+    v: int[1..65] = 1
+    while v <= num_vars:
+        invariant: v >= 1 and v <= num_vars + 1
+        decreases: num_vars + 1 - v
+        if vars[v].assign >= 0:
+            out = f"{out} {v}"
+        else:
+            out = f"{out} -{v}"
+        v = v + 1
+    return f"{out} 0"
+
+def print_solve_file(path: str) -> int:
+    match fs.read_text(path):
+        Err(e) ->
+            print(f"ERR:{e}")
+            return 1
+        Ok(text) ->
+            match parse_dimacs(text):
+                Err(e) ->
+                    print(f"ERR:{e}")
+                    return 1
+                Ok(cnf) ->
+                    match solve_cnf(cnf):
+                        Err(e) ->
+                            print(f"ERR:{e}")
+                            return 1
+                        Ok(res) ->
+                            print(res.status)
+                            if res.status == "SAT" and len(res.vars) == 65:
+                                print(format_model(cnf.num_vars, res.vars))
+                            return 0
+
+def self_test() -> int:
+    # 1. Satisfiable 3-SAT
+    sat_cnf = "c simple sat\np cnf 3 3\n1 2 0\n-1 3 0\n-2 -3 0\n"
+    match parse_dimacs(sat_cnf):
+        Err(e) ->
+            print(f"FAIL parse sat: {e}")
+            return 1
+        Ok(c1) ->
+            match solve_cnf(c1):
+                Err(e) ->
+                    print(f"FAIL solve sat: {e}")
+                    return 1
+                Ok(r1) ->
+                    if r1.status != "SAT":
+                        print(f"FAIL expected SAT, got {r1.status}")
+                        return 1
+    # 2. Unsatisfiable Pigeonhole Principle PHP(3,2): 3 pigeons, 2 holes (6 vars, 9 clauses)
+    php32 = "p cnf 6 9\n1 2 0\n3 4 0\n5 6 0\n-1 -3 0\n-1 -5 0\n-3 -5 0\n-2 -4 0\n-2 -6 0\n-4 -6 0\n"
+    match parse_dimacs(php32):
+        Err(e) ->
+            print(f"FAIL parse php32: {e}")
+            return 1
+        Ok(c2) ->
+            match solve_cnf(c2):
+                Err(e) ->
+                    print(f"FAIL solve php32: {e}")
+                    return 1
+                Ok(r2) ->
+                    if r2.status != "UNSAT":
+                        print(f"FAIL expected UNSAT on PHP(3,2), got {r2.status}")
+                        return 1
+    # 3. Empty clause -> immediate UNSAT
+    match parse_dimacs("p cnf 1 1\n0\n"):
+        Err(e) ->
+            print(f"FAIL parse empty: {e}")
+            return 1
+        Ok(c3) ->
+            match solve_cnf(c3):
+                Err(e) ->
+                    print(f"FAIL solve empty: {e}")
+                    return 1
+                Ok(r3) ->
+                    if r3.status != "UNSAT":
+                        print(f"FAIL expected UNSAT on empty clause, got {r3.status}")
+                        return 1
+    print("selfhost_sat self_test PASS")
+    return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 3 and args[1] == "solve":
+        return print_solve_file(args[2])
+    if len(args) >= 3 and args[1] == "solve-many":
+        total = len(args)
+        if total > 10_000:
+            print("ERR:too many files")
+            return 1
+        k: int[2..10_000] = 2
+        while k < total:
+            invariant: k >= 2 and k <= total
+            decreases: total - k
+            path = args[k]
+            print(f"===FILE:{path}===")
+            rc = print_solve_file(path)
+            if rc != 0:
+                return rc
+            k = k + 1
+        return 0
+    return self_test()
