@@ -218,7 +218,7 @@ func (g *cgen) generate() error {
 	g.indent++
 	// A send to a peer that has gone is an Err, as on the VM, not a signal.
 	g.line("an_runtime_init();")
-	g.line("g_argc = argc; g_argv = argv;")
+	g.line("an_init_args(argc, argv);")
 	if _, hasMain := g.info.Funcs["main"]; hasMain {
 		g.line("AnimaVal r = __fn_main();")
 		g.line("if (r.kind == VAL_INT) return (int)r.u.i;")

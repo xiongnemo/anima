@@ -492,6 +492,36 @@ struct AnimaHandle {
 static int g_argc = 0;
 static char **g_argv = NULL;
 
+static void an_init_args(int argc, char **argv) {
+#ifdef _WIN32
+    int wargc = 0;
+    LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+    if (wargv && wargc > 0) {
+        char **uargv = (char **)GC_MALLOC((size_t)(wargc + 1) * sizeof(char *));
+        if (uargv) {
+            for (int i = 0; i < wargc; i++) {
+                int need = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, NULL, 0, NULL, NULL);
+                if (need > 0) {
+                    char *s = (char *)an_bytes((size_t)need);
+                    WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, s, need, NULL, NULL);
+                    uargv[i] = s;
+                } else {
+                    uargv[i] = an_strdup("");
+                }
+            }
+            uargv[wargc] = NULL;
+            LocalFree(wargv);
+            g_argc = wargc;
+            g_argv = uargv;
+            return;
+        }
+    }
+    if (wargv) LocalFree(wargv);
+#endif
+    g_argc = argc;
+    g_argv = argv;
+}
+
 static AnimaVal v_void(void) { AnimaVal v = {0}; v.kind = VAL_VOID; return v; }
 static AnimaVal v_none(void) { AnimaVal v = {0}; v.kind = VAL_NONE; return v; }
 static AnimaVal v_int(int64_t x) { AnimaVal v = {0}; v.kind = VAL_INT; v.u.i = x; return v; }
