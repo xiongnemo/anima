@@ -324,10 +324,14 @@ def build_default_zone() -> Zone:
         known_names=known
     )
 
-def make_response_flags(req_flags: U16, rcode: int[0..15]) -> U16:
-    # QR=1 (0x8000), AA=1 (0x0400), preserve RD (0x0100), set RCODE (0..15)
+def make_response_flags(req_flags: U16, aa: bool, rcode: int[0..15]) -> U16:
+    # QR=1 (0x8000), optional AA=1 (0x0400), preserve OPCODE (0x7800) and RD (0x0100), set RCODE (0..15)
+    opcode_bits = req_flags & 30720
     rd = req_flags & 256
-    return 33792 | rd | rcode
+    base = 32768
+    if aa:
+        base = 33792
+    return base | opcode_bits | rd | rcode
 
 def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
     ans: list[RR] = []
@@ -370,30 +374,30 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:
     # OPCODE must be 0 (standard QUERY); otherwise NOTIMP (RCODE=4)
     opcode = (hdr.flags >> 11) & 15
     if opcode != 0:
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 4), 0, 0, 0, 0))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 4), 0, 0, 0, 0))
     # Require exactly 1 question; otherwise FORMERR (RCODE=1)
     if hdr.qdcount != 1:
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 1), 0, 0, 0, 0))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 1), 0, 0, 0, 0))
     qr = parse_question(pkt, 12)
     if not qr.ok:
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 1), 0, 0, 0, 0))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 1), 0, 0, 0, 0))
     # Build canonical question section (using uncompressed QNAME)
     q_wire = encode_dns_name(qr.qname).concat(bytes.u16_be(qr.qtype)).concat(bytes.u16_be(qr.qclass))
     # Only IN (1) or ANY (255) class supported
     if qr.qclass != 1 and qr.qclass != 255:
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 4), 1, 0, 0, 0).concat(q_wire))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 4), 1, 0, 0, 0).concat(q_wire))
     if not (qr.qname in z.known_names):
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 3), 1, 0, 0, 0).concat(q_wire))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, True, 3), 1, 0, 0, 0).concat(q_wire))
     ans = lookup_answers(z, qr.qname, qr.qtype)
     n_ans = len(ans)
     if n_ans > 65535:
-        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, 2), 1, 0, 0, 0).concat(q_wire))
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, True, 2), 1, 0, 0, 0).concat(q_wire))
     an16: U16 = n_ans
-    body = encode_header(hdr.id, make_response_flags(hdr.flags, 0), 1, an16, 0, 0).concat(q_wire)
+    body = encode_header(hdr.id, make_response_flags(hdr.flags, True, 0), 1, an16, 0, 0).concat(q_wire)
     for rr in ans:
         body = body.concat(encode_rr(rr))
     if body.len() > 512:
-        tc_flags: U16 = make_response_flags(hdr.flags, 0) | 512
+        tc_flags: U16 = make_response_flags(hdr.flags, True, 0) | 512
         return Some(encode_header(hdr.id, tc_flags, 1, 0, 0, 0).concat(q_wire))
     return Some(body)
 

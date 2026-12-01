@@ -3598,11 +3598,15 @@ func TestE2EDnsServer(t *testing.T) {
 			}
 		}
 
-		// NOTIMP for non-zero OPCODE
+		// NOTIMP for non-zero OPCODE must preserve OPCODE (1) and set AA=0, RCODE=4
 		notimpPkt := append(makeHdr(0x4105, 0x0900, 1), 0, 0, 1, 0, 1)
 		resp, err := rawQuery(port, notimpPkt)
-		if err != nil || len(resp) < 12 || (binary.BigEndian.Uint16(resp[2:4])&0x0F) != 4 {
+		if err != nil || len(resp) < 12 {
 			t.Fatalf("%s NOTIMP got (%x, %v)", backend, resp, err)
+		}
+		nf := binary.BigEndian.Uint16(resp[2:4])
+		if (nf&0x0F) != 4 || ((nf>>11)&0x0F) != 1 || (nf&0x0400) != 0 {
+			t.Fatalf("%s NOTIMP flags=0x%04x, want RCODE=4 OPCODE=1 AA=0", backend, nf)
 		}
 
 		// Server must remain responsive after attack packets
