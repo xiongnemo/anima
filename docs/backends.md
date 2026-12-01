@@ -16,7 +16,7 @@ Compiler detection looks for an available C11 toolchain automatically (`gcc`, `c
 
 - **Linux:** `build-essential`, `libssl-dev`, `libgc-dev`.
 - **Windows (MinGW-w64 `gcc` or `clang`):** MSYS2 UCRT64 (`mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-gc`, `mingw-w64-ucrt-x86_64-openssl`) or CLANG64 (`mingw-w64-clang-x86_64-clang`, `mingw-w64-clang-x86_64-gc`, `mingw-w64-clang-x86_64-openssl`), with the MSYS2 `bin` directory on `PATH`.
-- **Windows (MSVC `cl.exe`):** Visual Studio Build Tools (`x64 Native Tools Command Prompt` / `vcvars64.bat`) plus `bdwgc` and `openssl` via vcpkg (`vcpkg install bdwgc:x64-windows openssl:x64-windows`) or `OPENSSL_ROOT_DIR`.
+- **Windows (MSVC `cl.exe`):** Visual Studio Build Tools (`x64 Native Tools Command Prompt` / `vcvars64.bat`) plus `bdwgc` and `openssl` via vcpkg (`vcpkg install bdwgc:x64-windows openssl:x64-windows`) or `OPENSSL_ROOT_DIR`. Add `%VCPKG_ROOT%\installed\x64-windows\bin` (and `%OPENSSL_ROOT_DIR%\bin` if using standalone OpenSSL) to `PATH` so compiled executables find `gc.dll` and OpenSSL DLLs at runtime.
 
 Memory, natively, is the Boehm-Demers-Weiser collector's (`libgc`, linked into the executable, so the machine that runs it does not need it): what no thread can reach any more is given back, as the VM gives it back. The collector is conservative: a word that looks like the address of a value keeps that value, so now and then something let go is kept; text and bytes are not read for such words. One thread marks, and the heap starts at 4 MB; `GC_MARKERS`, `GC_INITIAL_HEAP_SIZE` and the collector's other variables are read when the program starts.
 
