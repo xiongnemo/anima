@@ -166,7 +166,7 @@ func cmdCheck(args []string) int {
 	}
 
 	if *jsonOut {
-		_ = json.NewEncoder(os.Stdout).Encode(studio.BuildStudioModel(res.info, res.sparkRep, res.ltsRep, res.petriRep, ""))
+		_ = json.NewEncoder(os.Stdout).Encode(studio.BuildStudioModel(res.info, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, ""))
 		if !res.AllOK() {
 			return 1
 		}

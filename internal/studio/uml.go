@@ -8,6 +8,7 @@ import (
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/verify/lts"
 	"github.com/xiongnemo/anima/internal/verify/petri"
+	"github.com/xiongnemo/anima/internal/verify/rel"
 	"github.com/xiongnemo/anima/internal/verify/spark"
 )
 
@@ -320,6 +321,8 @@ type StudioModelJSON struct {
 	SparkErrors []string            `json:"spark_errors"`
 	LTSErrors   []string            `json:"lts_errors"`
 	PetriErrors []string            `json:"petri_errors"`
+	RelErrors   []string            `json:"rel_errors,omitempty"`
+	RelModels   []rel.ModelReport   `json:"rel_models,omitempty"`
 	VCs         []spark.VCRecord    `json:"vcs"`
 	Classes     []ClassNodeJSON     `json:"classes"`
 	ClassEdges  []ClassEdgeJSON     `json:"class_edges"`
@@ -332,18 +335,22 @@ type StudioModelJSON struct {
 	Disasm      string              `json:"disasm"`
 }
 
-func BuildStudioModel(info *sema.ProgramInfo, sparkRep *spark.Report, ltsRep *lts.Report, petriRep *petri.Report, disasm string) StudioModelJSON {
+func BuildStudioModel(info *sema.ProgramInfo, sparkRep *spark.Report, ltsRep *lts.Report, petriRep *petri.Report, relRep *rel.Report, disasm string) StudioModelJSON {
 	out := StudioModelJSON{
-		OK:          sparkRep.OK() && ltsRep.OK() && petriRep.OK(),
+		OK:          sparkRep.OK() && ltsRep.OK() && petriRep.OK() && relRep.OK(),
 		SparkProved: sparkRep.Proved,
 		SparkFailed: sparkRep.Failed,
 		SparkErrors: sparkRep.Errors(),
 		LTSErrors:   ltsRep.Errors(),
 		PetriErrors: petriRep.Errors(),
+		RelErrors:   relRep.Errors(),
 		VCs:         sparkRep.VCs,
 		Mermaid:     FormatUML(info, sparkRep, ltsRep, petriRep, "mermaid"),
 		FSP:         lts.ExportFSP(info),
 		Disasm:      disasm,
+	}
+	if relRep != nil {
+		out.RelModels = relRep.Models
 	}
 
 	var nets []*petri.PetriNet
