@@ -1335,14 +1335,14 @@ def read_http_request(conn: sock.TcpStream) -> bytes.ByteView:
     hdr_sep = bytes.from_str("\r\n\r\n")
     reads = 0
     done = False
-    while reads < 32 and not done:
-        invariant: reads >= 0 and reads <= 32
-        decreases: 32 - reads
+    while reads < 8 and not done:
+        invariant: reads >= 0 and reads <= 8
+        decreases: 8 - reads
         if buf.len() >= 65_536:
             done = True
         else:
             rem = 65_536 - buf.len()
-            match conn.recv_bytes(rem, timeout_ms=2000):
+            match conn.recv_bytes(rem, timeout_ms=500):
                 Ok(chunk) ->
                     if chunk.len() == 0:
                         done = True
