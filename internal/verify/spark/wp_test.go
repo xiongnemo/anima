@@ -4431,6 +4431,10 @@ def f(mut b: NonEmpty) -> int:
 	}
 
 	proved := `
+entity Capped:
+    tbl: map[str, int]
+    invariant: len(tbl) <= 10
+
 def ok_ops(mut m: map[str, int[1..9]]) -> int:
     m["a"] = 5
     _ = m.delete("a")
@@ -4444,6 +4448,16 @@ def ok_ops(mut m: map[str, int[1..9]]) -> int:
         if first in m:
             x = 10 / m[first]
     return x
+
+def ok_capped_contained(mut rows: list[Capped]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].tbl.delete("a")
+    return 0
+
+def ok_capped_shared(mut c: Capped) -> int:
+    other = c
+    _ = c.tbl.delete("a")
+    return len(other.tbl)
 `
 	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
 		t.Errorf("expected every VC proved, failed VCs: %v", failed)

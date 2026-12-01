@@ -655,14 +655,39 @@ func (v *verifier) proveElementWrite(obj ast.Expr, field string, value ast.Expr,
 
 // proveContainedMapMutation re-proves the invariants of any enclosing entity
 // when a map field inside an unnamed element (such as rows[0].tbl.delete("a"))
-// is mutated in place.
+// is mutated in place by deleting a key. Deletion cannot increase the map's
+// length, so upper bounds on len(tbl) are preserved while lower bounds and
+// key-membership invariants must be re-proved.
 func (v *verifier) proveContainedMapMutation(obj ast.Expr, env *symEnv, scope string, span ast.Span) {
+	suffix := ""
 	for cur := obj; ; {
 		fe, ok := cur.(*ast.FieldExpr)
 		if !ok {
 			return
 		}
-		v.proveElementWrite(fe.Object, fe.Field, nil, smt.Var(env.freshVar("map")), env, scope, span)
+		if suffix == "" {
+			suffix = fe.Field
+		} else {
+			suffix = fe.Field + "." + suffix
+		}
+		if et, ok := v.info.ExprTypes[fe.Object].(*sema.EntityType); ok && hasInvariants(et, nil) {
+			probe := env.clone()
+			saved := v.noInvariants
+			v.noInvariants = false
+			v.bindFresh(probe, entityProbe, et)
+			v.noInvariants = saved
+			mapPath := entityProbe + "." + suffix
+			oldLen := probe.lenOf(mapPath)
+			newLen := probe.freshLen(mapPath)
+			probe.assume(smt.Le(newLen, oldLen))
+			probe.listLens[mapPath] = newLen
+			for _, k := range sortedKeys(probe.boolTerms) {
+				if strings.HasPrefix(k, mapPath+inMark) {
+					probe.boolTerms[k] = smt.BoolVar{Name: probe.freshVar("in")}
+				}
+			}
+			v.proveInvariants(et, entityProbe, "element", span, probe, scope, map[*sema.EntityType]bool{})
+		}
 		cur = fe.Object
 	}
 }

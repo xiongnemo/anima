@@ -454,13 +454,28 @@ func (v *verifier) mutatedTarget(e ast.Expr) ast.Expr {
 // forgetMapKeys is called when a key may have been removed from the map that
 // written evaluates to, or from one it holds. Unlike forgetMapLens, keys that
 // were known to be in the map are no longer assumed to stay in it.
+// When shrinkOnly is true (direct map.delete), each affected map's new length
+// is constrained to be at most its previous length.
 func (e *symEnv) forgetMapKeys(written ast.Expr) {
+	e.forgetMapKeysMode(written, false)
+}
+
+func (e *symEnv) forgetMapDelete(written ast.Expr) {
+	e.forgetMapKeysMode(written, true)
+}
+
+func (e *symEnv) forgetMapKeysMode(written ast.Expr, shrinkOnly bool) {
 	root := mutRoot(written)
 	for _, k := range sortedKeys(e.mapLens) {
 		if root != nil && !e.shared[root.Name] && k != root.Name && !strings.HasPrefix(k, root.Name+".") {
 			continue
 		}
-		e.listLens[k] = e.freshLen(k)
+		oldLen := e.lenOf(k)
+		newLen := e.freshLen(k)
+		if shrinkOnly {
+			e.assume(smt.Le(newLen, oldLen))
+		}
+		e.listLens[k] = newLen
 	}
 	for _, k := range sortedKeys(e.boolTerms) {
 		if !strings.Contains(k, inMark) {
