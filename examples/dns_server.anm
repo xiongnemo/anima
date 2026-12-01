@@ -104,12 +104,14 @@ entity DnsHeader:
 entity NameResult:
     ok: bool
     name: str
+    wire: bytes.ByteView
     next: int[0..65535]
     err: str
 
 entity QuestionResult:
     ok: bool
     qname: str
+    qname_wire: bytes.ByteView
     qtype: U16
     qclass: U16
     next: int[0..65535]
@@ -146,7 +148,9 @@ def decode_lower_label(bv: bytes.ByteView) -> Result[str, str]:
         b = bv.read_u8(i)
         if b == 0:
             return Err("nul byte in dns label")
-        if b >= 65 and b <= 90:
+        if b == 46 or b == 92:
+            out = out.concat(bytes.u8(92)).concat(bytes.u8(b))
+        elif b >= 65 and b <= 90:
             out = out.concat(bytes.u8(b + 32))
         else:
             out = out.concat(bytes.u8(b))
@@ -180,43 +184,45 @@ def parse_dns_name(pkt: bytes.ByteView, start: int) -> NameResult:
     wire_len = 0
     steps_left = 128
     out = ""
+    wire = bytes.from_str("")
+    empty_bv = bytes.from_str("")
 
     while steps_left > 0:
         invariant: steps_left >= 0 and steps_left <= 128 and pos >= 0 and pos <= n and end_pos >= 0 and end_pos <= n and jumps >= 0 and jumps <= 16 and wire_len >= 0 and wire_len <= 255
         decreases: steps_left
         steps_left -= 1
         if pos >= n:
-            return NameResult(ok=False, name="", next=0, err="truncated name")
+            return NameResult(ok=False, name="", wire=empty_bv, next=0, err="truncated name")
         b = pkt.read_u8(pos)
         if b == 0:
             if not jumped:
                 end_pos = pos + 1
-            return NameResult(ok=True, name=out, next=end_pos, err="")
+            return NameResult(ok=True, name=out, wire=wire.concat(bytes.u8(0)), next=end_pos, err="")
         tag = b & 192
         if tag == 192:
             if pos + 1 >= n:
-                return NameResult(ok=False, name="", next=0, err="truncated compression pointer")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="truncated compression pointer")
             if jumps >= 16:
-                return NameResult(ok=False, name="", next=0, err="too many compression jumps")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="too many compression jumps")
             lo = pkt.read_u8(pos + 1)
             hi = b & 63
             ptr = (hi << 8) | lo
             if ptr < 12 or ptr >= pos or ptr >= n:
-                return NameResult(ok=False, name="", next=0, err="invalid or cyclic compression pointer")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="invalid or cyclic compression pointer")
             if not jumped:
                 end_pos = pos + 2
                 jumped = True
             pos = ptr
             jumps += 1
         elif tag != 0:
-            return NameResult(ok=False, name="", next=0, err="reserved label type")
+            return NameResult(ok=False, name="", wire=empty_bv, next=0, err="reserved label type")
         else:
             if b > 63:
-                return NameResult(ok=False, name="", next=0, err="label exceeds 63 octets")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="label exceeds 63 octets")
             if pos + 1 + b > n:
-                return NameResult(ok=False, name="", next=0, err="truncated label")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="truncated label")
             if wire_len + 1 + b > 254:
-                return NameResult(ok=False, name="", next=0, err="name exceeds 255 octets")
+                return NameResult(ok=False, name="", wire=empty_bv, next=0, err="name exceeds 255 octets")
             lbl_bv = pkt.slice(pos + 1, pos + 1 + b)
             match decode_lower_label(lbl_bv):
                 Ok(lbl) ->
@@ -225,22 +231,24 @@ def parse_dns_name(pkt: bytes.ByteView, start: int) -> NameResult:
                     else:
                         out = f"{out}.{lbl}"
                 Err(e) ->
-                    return NameResult(ok=False, name="", next=0, err=e)
+                    return NameResult(ok=False, name="", wire=empty_bv, next=0, err=e)
+            wire = wire.concat(bytes.u8(b)).concat(lbl_bv)
             wire_len += 1 + b
             pos = pos + 1 + b
-    return NameResult(ok=False, name="", next=0, err="name exceeded maximum parse steps")
+    return NameResult(ok=False, name="", wire=empty_bv, next=0, err="name exceeded maximum parse steps")
 
 def parse_question(pkt: bytes.ByteView, offset: int) -> QuestionResult:
     requires: offset >= 0 and offset <= pkt.len() and pkt.len() <= 65535
+    empty_bv = bytes.from_str("")
     nr = parse_dns_name(pkt, offset)
     if not nr.ok:
-        return QuestionResult(ok=False, qname="", qtype=0, qclass=0, next=0, err=nr.err)
+        return QuestionResult(ok=False, qname="", qname_wire=empty_bv, qtype=0, qclass=0, next=0, err=nr.err)
     n = pkt.len()
     if nr.next + 4 > n:
-        return QuestionResult(ok=False, qname="", qtype=0, qclass=0, next=0, err="truncated question")
+        return QuestionResult(ok=False, qname="", qname_wire=empty_bv, qtype=0, qclass=0, next=0, err="truncated question")
     qt = pkt.read_u16_be(nr.next)
     qc = pkt.read_u16_be(nr.next + 2)
-    return QuestionResult(ok=True, qname=nr.name, qtype=qt, qclass=qc, next=nr.next + 4, err="")
+    return QuestionResult(ok=True, qname=nr.name, qname_wire=nr.wire, qtype=qt, qclass=qc, next=nr.next + 4, err="")
 
 # --- DNS wire encoding ---
 
@@ -404,8 +412,8 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:
     qr = parse_question(pkt, 12)
     if not qr.ok:
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 1), 0, 0, 0, 0))
-    # Build canonical question section (using uncompressed QNAME)
-    q_wire = encode_dns_name(qr.qname).concat(bytes.u16_be(qr.qtype)).concat(bytes.u16_be(qr.qclass))
+    # Echo the exact validated QNAME wire labels (uncompressed) in the question section
+    q_wire = qr.qname_wire.concat(bytes.u16_be(qr.qtype)).concat(bytes.u16_be(qr.qclass))
     # Only IN (1) or ANY (255) class supported
     if qr.qclass != 1 and qr.qclass != 255:
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 4), 1, 0, 0, 0).concat(q_wire))

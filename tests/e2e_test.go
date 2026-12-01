@@ -3632,6 +3632,20 @@ func TestE2EDnsServer(t *testing.T) {
 			t.Fatalf("%s NXDOMAIN got (%x, %v), want RCODE=3 NSCOUNT=1", backend, nxResp, err)
 		}
 
+		// Single label containing literal dot ("example.anima") must NOT collide with two-label example.anima
+		dotLabel := append([]byte{13}, []byte("example.anima")...)
+		dotPkt := append(makeHdr(0x4109, 0x0100, 1), append(dotLabel, 0, 0, 1, 0, 1)...)
+		dotResp, err := rawQuery(port, dotPkt)
+		if err != nil || len(dotResp) < 12+len(dotLabel)+5 {
+			t.Fatalf("%s literal-dot label got (%x, %v)", backend, dotResp, err)
+		}
+		if (binary.BigEndian.Uint16(dotResp[2:4]) & 0x0F) != 5 {
+			t.Fatalf("%s literal-dot label got rcode=%d, want 5 (REFUSED)", backend, binary.BigEndian.Uint16(dotResp[2:4])&0x0F)
+		}
+		if !bytes.Equal(dotResp[12:12+len(dotLabel)], dotLabel) {
+			t.Fatalf("%s literal-dot label echoed %x, want %x", backend, dotResp[12:12+len(dotLabel)], dotLabel)
+		}
+
 		// Server must remain responsive after attack packets
 		if got, err := resolver.LookupHost(ctx, "db.example.anima"); err != nil || len(got) != 1 || got[0] != "198.51.100.10" {
 			t.Fatalf("%s post-attack LookupHost(db.example.anima) = (%v, %v)", backend, got, err)
