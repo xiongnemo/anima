@@ -1212,6 +1212,48 @@ def raft_node_loop(own udp: sock.UdpSocket, cfg: ClusterConfig) -> int:
 
 # --- RESP2 TCP front-end forwarding to the local Raft actor ---
 
+def is_valid_utf8(s: str) -> bool:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        b0 = bv.read_u8(i)
+        if b0 < 128:
+            i += 1
+        elif b0 >= 194 and b0 <= 223:
+            if i + 1 >= n:
+                return False
+            b1 = bv.read_u8(i + 1)
+            if b1 < 128 or b1 > 191:
+                return False
+            i += 2
+        elif b0 >= 224 and b0 <= 239:
+            if i + 2 >= n:
+                return False
+            b1 = bv.read_u8(i + 1)
+            b2 = bv.read_u8(i + 2)
+            if b1 < 128 or b1 > 191 or b2 < 128 or b2 > 191:
+                return False
+            if (b0 == 224 and b1 < 160) or (b0 == 237 and b1 >= 160):
+                return False
+            i += 3
+        elif b0 >= 240 and b0 <= 244:
+            if i + 3 >= n:
+                return False
+            b1 = bv.read_u8(i + 1)
+            b2 = bv.read_u8(i + 2)
+            b3 = bv.read_u8(i + 3)
+            if b1 < 128 or b1 > 191 or b2 < 128 or b2 > 191 or b3 < 128 or b3 > 191:
+                return False
+            if (b0 == 240 and b1 < 144) or (b0 == 244 and b1 >= 144):
+                return False
+            i += 4
+        else:
+            return False
+    return True
+
 def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -> str:
     if len(args) == 0:
         return resp_err("empty command")
@@ -1248,6 +1290,13 @@ def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -
         return "*0\r\n"
     if op == "QUIT":
         return resp_simple("OK")
+    ai = 0
+    while ai < n:
+        invariant: ai >= 0 and ai <= n
+        decreases: n - ai
+        if not is_valid_utf8(args[ai]):
+            return resp_err("invalid UTF-8 in Raft command")
+        ai += 1
     msg = make_client_msg(client_token, op, args)
     payload = bytes.from_str(json.encode(msg))
     if payload.len() > 60000:

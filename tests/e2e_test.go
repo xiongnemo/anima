@@ -3224,13 +3224,15 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 			"-ERR unknown command 'NOPE'\r\n"
 		readExact(want)
 
-		// 3. redis-cli / redis-py compatibility: inline commands, blank line, INCRBY, DECRBY, MSET, MGET, CLIENT, HELLO, COMMAND, QUIT.
+		// 3. redis-cli / redis-py compatibility: inline commands + escapes, blank line, binary ECHO with NUL,
+		// INCRBY, DECRBY, MSET, MGET, CLIENT, HELLO, COMMAND, QUIT.
 		compat := "\r\n" +
 			"PING\r\n" +
-			"MSET k1 10 k2 \"hello world\"\r\n" +
+			"MSET k1 10 k2 \"hello world\" esc \"a\\\"b\\nc\"\r\n" +
+			"*2\r\n$4\r\nECHO\r\n$5\r\na\x00b\xffc\r\n" +
 			"*3\r\n$6\r\nINCRBY\r\n$2\r\nk1\r\n$1\r\n5\r\n" +
 			"*3\r\n$6\r\nDECRBY\r\n$2\r\nk1\r\n$1\r\n3\r\n" +
-			"*4\r\n$4\r\nMGET\r\n$2\r\nk1\r\n$2\r\nk2\r\n$4\r\nmiss\r\n" +
+			"*5\r\n$4\r\nMGET\r\n$2\r\nk1\r\n$2\r\nk2\r\n$3\r\nesc\r\n$4\r\nmiss\r\n" +
 			"*4\r\n$6\r\nCLIENT\r\n$7\r\nSETINFO\r\n$8\r\nLIB-NAME\r\n$8\r\nredis-py\r\n" +
 			"*2\r\n$5\r\nHELLO\r\n$1\r\n2\r\n" +
 			"*2\r\n$5\r\nHELLO\r\n$1\r\n3\r\n" +
@@ -3241,15 +3243,43 @@ func TestE2EMiniRedisServerProtocol(t *testing.T) {
 		}
 		wantCompat := "+PONG\r\n" +
 			"+OK\r\n" +
+			"$5\r\na\x00b\xffc\r\n" +
 			":15\r\n" +
 			":12\r\n" +
-			"*3\r\n$2\r\n12\r\n$11\r\nhello world\r\n$-1\r\n" +
+			"*4\r\n$2\r\n12\r\n$11\r\nhello world\r\n$5\r\na\"b\nc\r\n$-1\r\n" +
 			"+OK\r\n" +
 			"*6\r\n$6\r\nserver\r\n$11\r\nanima-redis\r\n$7\r\nversion\r\n$5\r\n1.0.0\r\n$5\r\nproto\r\n:2\r\n" +
 			"-NOPROTO unsupported protocol version\r\n" +
 			"*0\r\n" +
 			"+OK\r\n"
 		readExact(wantCompat)
+
+		// 4. Cross-protocol HTTP POST/Host: must be rejected and close the connection before body executes.
+		c2, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s dial c2: %v", name, err)
+		}
+		defer c2.Close()
+		_ = c2.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = c2.Write([]byte("POST / HTTP/1.1\r\nHost: localhost\r\n\r\nSET pwned 1\r\n"))
+		httpResp := make([]byte, 128)
+		hn, _ := c2.Read(httpResp)
+		if !strings.Contains(string(httpResp[:hn]), "cross-protocol") {
+			t.Fatalf("%s expected cross-protocol error, got %q", name, string(httpResp[:hn]))
+		}
+		// Verify pwned was NOT set on a fresh connection.
+		c3, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s dial c3: %v", name, err)
+		}
+		defer c3.Close()
+		_ = c3.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = c3.Write([]byte("*2\r\n$3\r\nGET\r\n$5\r\npwned\r\n"))
+		buf3 := make([]byte, 32)
+		n3, _ := c3.Read(buf3)
+		if string(buf3[:n3]) != "$-1\r\n" {
+			t.Fatalf("%s pwned should not exist, got %q", name, string(buf3[:n3]))
+		}
 	}
 
 	t.Run("vm", func(t *testing.T) {
