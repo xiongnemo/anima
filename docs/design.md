@@ -38,7 +38,7 @@ A proof shows that the implementation meets the specification. It says nothing a
 
 ### The code is the model
 
-`entity` (with `rel` relations), `machine` / `monitor`, and `workflow` are part of the language. One `.anm` file is projected to a UML class diagram, state machine diagrams, an activity diagram / Petri net, and a sequence diagram for each counterexample (`anima uml`, `anima studio`).
+`entity` (with `rel` relations), `machine` / `monitor`, `workflow`, `model`, and `protocol` are part of the language. One `.anm` file is projected to a UML class diagram, state machine diagrams, an activity diagram / Petri net, and sequence diagrams for counterexamples and witnesses (`anima uml`, `anima studio`).
 
 ### A procedural core with functional ergonomics
 
@@ -77,16 +77,16 @@ The language is being grown by writing six programs with it, each of which needs
 | Program | Needs |
 |---|---|
 | Concurrent HTTP server (done) | ownership of handles across threads |
-| STUN NAT detection | UDP sockets, bit operations |
-| Mini Redis, then Raft replication over three nodes | a protocol parser, replicated state |
-| DNS server | termination of name-compression parsing |
-| TFTP server | timeouts and retransmission; the duplicate-ACK fault as a model |
-| Peer-to-peer chat node | no leader: vector clocks for causal order, changing membership |
+| STUN NAT detection (done) | UDP sockets, bit operations |
+| Mini Redis, then Raft replication over three nodes (done) | a protocol parser, replicated state |
+| DNS server (done) | termination of name-compression parsing |
+| TFTP server (done) | timeouts and retransmission; the duplicate-ACK fault as a model |
+| Peer-to-peer chat node (done) | no leader: vector clocks for causal order, changing membership |
 
 Beyond those:
 
-- **Specification checks in the manner of Alloy**: vacuity (a contract nothing can violate), multiplicity obligations on relations, and bounded relational analysis.
-- **Bounded model checking of distributed protocols**: Raft, Paxos and two-phase commit unfolded over bounded delays.
+- **Specification checks in the manner of Alloy (done)**: vacuity (a contract nothing can violate), multiplicity obligations on relations, and bounded relational analysis (`internal/verify/rel`).
+- **Bounded model checking of distributed protocols (done)**: first-class `protocol` declarations unfolded over bounded delays and network faults (`internal/verify/dist`), with 2PC, Raft, and Paxos benchmarks.
+- **Self-hosting**: parts of the toolchain written in Anima and verified by it.
 - **A repair loop for generated code**: counterexamples and errors fed back to a model that proposes the fix, and the kernels deciding again.
 - **A policy runtime for agents**: a plan of tool calls is run only when its workflow is sound and its handles are accounted for.
-- **Self-hosting**: parts of the toolchain written in Anima and verified by it.

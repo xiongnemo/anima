@@ -1,0 +1,59 @@
+# Negative test: 3-node Raft election that forgets the voted_for guard,
+# allowing two leaders to be elected in the same term (split brain).
+
+protocol BuggyRaftElection:
+    role Node(3):
+        state role: int[0..2] = 0
+        state term: int[0..1] = 0
+        state voted_for: int[-1..2] = -1
+        state votes: int[0..3] = 0
+        state vote_mask: int[0..7] = 0
+
+    message RequestVote(term: int[1..1], cand: int[0..2])
+    message VoteResp(term: int[1..1], voter: int[0..2], granted: bool)
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    max_crashes: 1
+    bound: 6
+
+    action Node.start_election(self):
+        when self.role == 0 and self.term == 0
+        self.term = 1
+        self.role = 1
+        self.voted_for = self.id
+        self.votes = 1
+        self.vote_mask = 1 << self.id
+        broadcast_others Node: RequestVote(term=self.term, cand=self.id)
+
+    action Node.handle_rv(self) on recv RequestVote(t, cand):
+        if t > self.term:
+            self.term = t
+            self.role = 0
+            self.voted_for = -1
+            self.votes = 0
+            self.vote_mask = 0
+        # BUG: missing (self.voted_for == -1 or self.voted_for == cand) check.
+        if t == self.term:
+            self.voted_for = cand
+            send Node[cand]: VoteResp(term=self.term, voter=self.id, granted=True)
+
+    action Node.handle_vr(self) on recv VoteResp(t, voter, granted):
+        if t > self.term:
+            self.term = t
+            self.role = 0
+            self.voted_for = -1
+            self.votes = 0
+            self.vote_mask = 0
+        if self.role == 1 and t == self.term and granted and ((self.vote_mask & (1 << voter)) == 0):
+            self.vote_mask = self.vote_mask | (1 << voter)
+            self.votes = self.votes + 1
+            if self.votes >= 2:
+                self.role = 2
+
+    invariant ElectionSafety:
+        forall a in Node, b in Node:
+            (a.role == 2 and b.role == 2 and a.term == b.term) => a.id == b.id
+
+def main() -> int:
+    return 0

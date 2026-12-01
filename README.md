@@ -1,6 +1,6 @@
 # Anima (`.anm` / `.anbc`)
 
-Anima is a general-purpose language in which the model of a program and the program are one source file. Data contracts, state machines, concurrency and workflows are written next to the code, and three verification kernels check them before anything runs. `anima run` and `anima build` refuse a program that `anima check` does not pass.
+Anima is a general-purpose language in which the model of a program and the program are one source file. Data contracts, state machines, concurrency, workflows, relational models and distributed protocols are written next to the code, and five verification kernels check them before anything runs. `anima run` and `anima build` refuse a program that `anima check` does not pass.
 
 The verifier is written in Go with no external solver, and the whole toolchain is one static binary.
 
@@ -36,6 +36,8 @@ def main() -> int:
 | **Contracts** (SPARK-style weakest preconditions, own SMT solver) | range types `int[lo..hi]`, `requires` / `ensures` / `old(...)`, entity `invariant`s, int64 overflow, index, map-key and byte-view bounds, exhaustive `match`, loop and recursion termination (`decreases`) | [docs/contracts.md](docs/contracts.md) |
 | **FSP / LTS and ownership** | `monitor`, `machine` and `property` as labelled transition systems: safety, deadlock freedom, `progress`, bounded FLTL; one owner for every socket, file and thread pool, closed on every path | [docs/concurrency.md](docs/concurrency.md), [docs/ownership.md](docs/ownership.md) |
 | **Petri / WF-net** | a `workflow` as a workflow net: boundedness, 1-safety, soundness (option to complete, proper completion, no dead transitions) | [docs/workflows.md](docs/workflows.md) |
+| **Bounded relational** (Alloy/Kodkod-style CDCL) | `model` / `fact` / `assert` / `run` over finite scopes: concrete counterexample graphs, vacuity and contradiction rejection | [docs/contracts.md](docs/contracts.md) |
+| **Distributed protocol BMC** | `protocol` roles, typed messages and explicit network faults (`async`, `fifo`, `drop`, `duplicate`, `reorder`, `crash`, `partition`): safety `invariant`s, `reachable` witnesses, shortest Mermaid counterexamples | [docs/protocols.md](docs/protocols.md) |
 
 Before the kernels, the semantic checker settles the type of every value and refuses what the backends could not run as written: [docs/language.md](docs/language.md).
 
@@ -47,7 +49,7 @@ A verified program runs on a bytecode VM (`anima run`) or is compiled through C1
 # Build the single static binary (no Go dependencies outside the standard library)
 CGO_ENABLED=0 go build -o anima ./cmd/anima
 
-# Run the three kernels, with the proofs explained
+# Run the verification kernels, with the proofs explained
 ./anima check --explain examples/escrow_service.anm
 
 # Run on the bytecode VM
@@ -74,6 +76,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | [docs/ownership.md](docs/ownership.md) | handles: sockets, files, thread pools, futures, and `?` |
 | [docs/concurrency.md](docs/concurrency.md) | monitors, machines, properties, progress |
 | [docs/workflows.md](docs/workflows.md) | workflows: paths, `choice` / `merge`, `fork` / `join`, soundness |
+| [docs/protocols.md](docs/protocols.md) | distributed protocols: roles, network faults, bounded model checking, 2PC / Raft / Paxos |
 | [docs/stdlib.md](docs/stdlib.md) | the standard modules and how they are called |
 | [docs/backends.md](docs/backends.md) | the VM, the native backend, what "the same on both" covers, the studio, the CLI |
 | [docs/example/](docs/example/) | formal program specifications for every example: what each does, what is proved, and what is not |
@@ -116,7 +119,7 @@ cmd/anima          the command-line tool
 internal/lexer     tokens
 internal/parser    syntax tree (internal/ast)
 internal/sema      names, types, calls, workflow paths
-internal/verify    the kernels: smt (solver), spark (contracts), lts (FSP and ownership), petri (workflow nets)
+internal/verify    the kernels: smt (solver), spark (contracts), lts (FSP and ownership), petri (workflow nets), rel (bounded relational), dist (distributed protocol BMC)
 internal/vm        bytecode compiler and virtual machine
 internal/native    C11 generator and its runtime
 internal/stdlib    catalog of the standard modules

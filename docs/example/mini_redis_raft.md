@@ -19,8 +19,9 @@ anima run examples/mini_redis_raft.anm -- node <id> <resp_port> <p0> <p1> <p2> [
 
 ## Formal models and what is proved
 
-All three verification kernels pass (`919` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net):
+All four active verification kernels pass (`919` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net; `1` distributed protocol model):
 
+- **Distributed Raft election (`protocol RaftElection`).** Bounded explicit-state model checking of 3 Raft nodes over an asynchronous network with `drop`, `duplicate`, `reorder`, and `crash` (`max_crashes: 1`, `max_inflight: 4`, `bound: 6`). Proves `ElectionSafety` (at most one leader per term) and witnesses `LeaderElected`. See [protocols.md](../protocols.md).
 - **Election safety (`system RaftElectionModel`).** Composes `monitor ElectionBallot` (tracking `voted` and `leaders` in a single term) with three candidate machines (`n0`, `n1`, `n2`). Model-checked `deadlock_free` and `satisfies ElectionSafety` (at most one leader can be elected in a term).
 - **Commit exclusion and liveness (`system RaftClusterModel`).** Composes two `workflow RaftWriteFlow` workers with `monitor CommitGate`. Model-checked `deadlock_free`, `satisfies CommitExclusion`, `progress MustReleaseCommit`, and `ltl: always (worker_a.acquire -> eventually worker_a.release)`.
 - **Workflow soundness (`workflow RaftWriteFlow`).** Proved bounded, 1-safe, sound, and short-circuit L4-live as a Petri WF-net.

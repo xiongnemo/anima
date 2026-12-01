@@ -1,0 +1,43 @@
+# Negative test: Two-Phase Commit where a prepared participant unilaterally commits
+# while another participant aborts, violating Atomicity.
+
+protocol Buggy2PC:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state prepared_sent: bool = False
+
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteNo(from_id: int[0..1])
+    message Abort(r: int[0..0])
+
+    network: async, drop, crash
+    max_inflight: 4
+    bound: 8
+
+    action Coordinator.send_prepare(self):
+        when not self.prepared_sent
+        self.prepared_sent = True
+        broadcast Participant: Prepare(r=0)
+
+    action Participant.vote_yes(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 1
+
+    action Participant.vote_no(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 3
+        send Coordinator[0]: VoteNo(from_id=self.id)
+
+    action Participant.unilateral_commit(self):
+        when self.phase == 1
+        self.phase = 2
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)
+
+def main() -> int:
+    return 0

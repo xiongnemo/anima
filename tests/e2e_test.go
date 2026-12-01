@@ -50,8 +50,11 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("anima check failed on %s: %v\n%s", ex, err, string(chkOut))
 			}
-			if !strings.Contains(string(chkOut), "ALL 3 FORMAL VERIFICATION KERNELS PASSED") {
+			if !strings.Contains(string(chkOut), "FORMAL VERIFICATION KERNELS PASSED") {
 				t.Fatalf("missing pass banner on %s:\n%s", ex, string(chkOut))
+			}
+			if name == "mini_redis_raft" && !strings.Contains(string(chkOut), "Distributed Protocol BMC") {
+				t.Fatalf("expected mini_redis_raft to run Distributed Protocol BMC:\n%s", string(chkOut))
 			}
 
 			// 2. anima run (Bytecode VM)
@@ -292,6 +295,9 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/lts_choice_after_merge.anm", `PROPERTY NeverEnds VIOLATED (ERROR=-1): action "fin"`},
 		{"../tests/bugs/lts_stun_filter_test_after_mapping_test.anm", `PROPERTY FilterFirst VIOLATED (ERROR=-1): action "change_both" illegal in property state "Mapping"`},
 		{"../tests/bugs/lts_tftp_sorcerers_apprentice.anm", `PROPERTY NoSorcererApprentice VIOLATED (ERROR=-1): action "send_data" illegal in property state "AfterDupAck"`},
+		{"../tests/bugs/dist_2pc_unilateral_commit.anm", "invariant Atomicity violated"},
+		{"../tests/bugs/dist_raft_split_brain.anm", "invariant ElectionSafety violated"},
+		{"../tests/bugs/dist_paxos_agreement_violation.anm", "invariant Agreement violated"},
 		{"../tests/bugs/lts_p2p_causal_violation.anm", `PROPERTY CausalOrder VIOLATED (ERROR=-1): action "deliver_m2" illegal in property state "WaitM1"`},
 		{"../tests/bugs/lts_join_before_its_choice.anm", `PROPERTY NeverJoins VIOLATED (ERROR=-1): action "join_both"`},
 		{"../tests/bugs/lts_part_named_in_action_runs_alone.anm", "DEADLOCK at state 4 [f0=Taken, f1=Taken, a=H, b=H]"},
@@ -4250,11 +4256,11 @@ func TestE2EP2PChatCluster(t *testing.T) {
 	}
 
 	type p2pState struct {
-		Node          string         `json:"node"`
-		Addr          string         `json:"addr"`
-		Version       int            `json:"version"`
-		VC            map[string]int `json:"vc"`
-		Peers         []struct {
+		Node    string         `json:"node"`
+		Addr    string         `json:"addr"`
+		Version int            `json:"version"`
+		VC      map[string]int `json:"vc"`
+		Peers   []struct {
 			Name string `json:"name"`
 			Addr string `json:"addr"`
 		} `json:"peers"`
