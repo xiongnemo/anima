@@ -642,6 +642,52 @@ def get(n: Node) -> int:
     ensures: result <= 10
     return n.val
 `, ""},
+		{"sum whose constant part overflows int64 is proved when offset fits", `
+def f(b: int) -> int:
+    requires: b >= 1
+    ensures: result <= 9223372036854775807
+    return 9223372036854775807 + (1 - b)
+`, ""},
+		{"sum whose constant part overflows int64 still fails when offset can be 0", `
+def f(b: int) -> int:
+    requires: b >= 0
+    return 9223372036854775807 + (1 - b)
+`, VCFailed},
+		{"difference whose constant part underflows int64 is proved when offset fits", `
+def f(b: int) -> int:
+    requires: b >= 1
+    return (-9223372036854775807 - 1) - (1 - b)
+`, ""},
+		{"difference whose constant part underflows int64 still fails when offset can be 0", `
+def f(b: int) -> int:
+    requires: b >= 0
+    return (-9223372036854775807 - 1) - (1 - b)
+`, VCFailed},
+		{"negation of MinInt64 plus positive offset is proved", `
+def f(b: int) -> int:
+    requires: b >= 1
+    return -((-9223372036854775807 - 1) + b)
+`, ""},
+		{"negation of MinInt64 plus non-negative offset still fails", `
+def f(b: int) -> int:
+    requires: b >= 0
+    return -((-9223372036854775807 - 1) + b)
+`, VCFailed},
+		{"constant scale whose constant part overflows int64 is proved when offset fits", `
+def f(b: int) -> int:
+    requires: b >= 5_000_000_000_000_000_000 and b <= 5_000_000_000_000_000_100
+    ensures: result <= 0 and result >= -200
+    return (5_000_000_000_000_000_000 - b) * 2
+`, ""},
+		{"constant scale whose constant part overflows int64 still fails when unbounded", `
+def f(b: int) -> int:
+    requires: b >= 0
+    return (5_000_000_000_000_000_000 - b) * 2
+`, VCFailed},
+		{"multiply by zero does not hide overflowed constant operand", `
+def f() -> int:
+    return 0 * (9_000_000_000_000_000_000 + 9_000_000_000_000_000_000)
+`, VCFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
