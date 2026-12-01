@@ -343,6 +343,7 @@ static AnimaVal v_map_delete(AnimaVal mv, AnimaVal kv) {
         if (strcmp(m->entries[i].key, k) == 0) {
             m->entries[i] = m->entries[m->len - 1];
             m->len--;
+            memset(&m->entries[m->len], 0, sizeof(AnimaMapEntry));
             free(k);
             return v_bool(true);
         }
