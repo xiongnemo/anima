@@ -208,6 +208,8 @@ def parse_signed_int(s: str) -> Result[int, str]:
 def ascii_upper(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
+    if n > 32:
+        return s
     out = bytes.from_str("")
     i = 0
     while i < n:
@@ -353,7 +355,7 @@ def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:
             return resp_err("wrong number of arguments for 'dbsize'")
         return resp_int(len(kv))
     if op == "FLUSHDB":
-        if n == 1 or (n == 2 and ascii_upper(args[1]) == "SYNC"):
+        if n == 1 or (n == 2 and bytes.from_str(args[1]).len() == 4 and ascii_upper(args[1]) == "SYNC"):
             ks = kv.keys()
             for k in ks:
                 _ = kv.delete(k)
