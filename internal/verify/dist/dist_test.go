@@ -235,6 +235,95 @@ def main() -> int:
 	}
 }
 
+func TestSingleDecreePaxosSafeAndBug(t *testing.T) {
+	safeSrc := `
+protocol SingleDecreePaxos:
+    role Proposer(2):
+        state phase: int[0..2] = 0
+        state prom_mask: int[0..3] = 0
+        state prom_cnt: int[0..2] = 0
+        state max_ab: int[0..2] = 0
+        state prop_val: int[1..2] = self.id + 1
+
+    role Acceptor(2):
+        state promised: int[0..2] = 0
+        state acc_ballot: int[0..2] = 0
+        state acc_val: int[0..2] = 0
+        state accepted_b1_v1: bool = False
+        state accepted_b2_v2: bool = False
+
+    message Prepare(b: int[2..2], pid: int[1..1])
+    message Promise(b: int[2..2], aid: int[0..1], ab: int[0..2], av: int[0..2])
+    message Accept(b: int[1..2], v: int[1..2])
+
+    network: async, drop, duplicate, reorder
+    max_inflight: 6
+    bound: 10
+
+    action Proposer.propose_b1(self):
+        when self.id == 0 and self.phase == 0
+        self.phase = 2
+        broadcast Acceptor: Accept(b=1, v=1)
+
+    action Proposer.prepare_b2(self):
+        when self.id == 1 and self.phase == 0
+        self.phase = 1
+        broadcast Acceptor: Prepare(b=2, pid=1)
+
+    action Acceptor.on_prepare(self) on recv Prepare(b, pid):
+        if b > self.promised:
+            self.promised = b
+            send Proposer[pid]: Promise(b=b, aid=self.id, ab=self.acc_ballot, av=self.acc_val)
+
+    action Proposer.on_promise(self) on recv Promise(b, aid, ab, av):
+        if self.phase == 1 and b == 2 and ((self.prom_mask & (1 << aid)) == 0):
+            self.prom_mask = self.prom_mask | (1 << aid)
+            self.prom_cnt = self.prom_cnt + 1
+            if ab > self.max_ab and av > 0:
+                self.max_ab = ab
+                self.prop_val = av
+            if self.prom_cnt >= 2:
+                self.phase = 2
+                broadcast Acceptor: Accept(b=2, v=self.prop_val)
+
+    action Acceptor.on_accept(self) on recv Accept(b, v):
+        if b >= self.promised:
+            self.promised = b
+            self.acc_ballot = b
+            self.acc_val = v
+            if b == 1 and v == 1:
+                self.accepted_b1_v1 = True
+            if b == 2 and v == 2:
+                self.accepted_b2_v2 = True
+
+    invariant Agreement:
+        not ((forall a in Acceptor: a.accepted_b1_v1) and (forall a in Acceptor: a.accepted_b2_v2))
+
+    reachable CanChooseV1:
+        forall a in Acceptor: a.accepted_b1_v1
+
+    reachable CanChooseV2:
+        forall a in Acceptor: a.accepted_b2_v2
+
+def main() -> int:
+    return 0
+`
+	rep := checkProto(t, safeSrc)
+	if !rep.OK() {
+		t.Fatalf("expected safe Single-Decree Paxos to pass, got errors: %v", rep.Errors())
+	}
+	if rep.Proved != 3 {
+		t.Fatalf("expected 3 proved checks (Agreement + 2 reachables), got %d", rep.Proved)
+	}
+
+	// Buggy variant: Acceptor ignores `b >= self.promised` when accepting.
+	buggySrc := strings.Replace(safeSrc, "if b >= self.promised:", "if True:", 1)
+	bugRep := checkProto(t, buggySrc)
+	if bugRep.OK() {
+		t.Fatalf("expected buggy Single-Decree Paxos to fail Agreement")
+	}
+}
+
 func TestNetworkFaultsFIFOvsReorderAndDuplicate(t *testing.T) {
 	// Protocol that sends M1 then M2; safe under FIFO, fails under reorder!
 	base := `

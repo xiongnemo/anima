@@ -178,7 +178,7 @@ func cmdCheck(args []string) int {
 		return 0
 	}
 
-	fmt.Printf("=== Anima 3-Core Formal Verification: %s ===\n", file)
+	fmt.Printf("=== Anima Formal Verification: %s ===\n", file)
 	fmt.Printf("[1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): %d proved, %d failed, %d unknown\n",
 		res.sparkRep.Proved, res.sparkRep.Failed, res.sparkRep.Unknown)
 	if *explain {
