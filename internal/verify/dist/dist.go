@@ -656,7 +656,7 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 
 	pr.StatesExplored = len(visited)
 	pr.MaxDepth = maxDepth
-	pr.Exhaustive = !depthLimited && !budgetExceeded && !inflightCapped
+	pr.Exhaustive = !depthLimited && !budgetExceeded && !inflightCapped && boundError == nil
 	pr.BudgetExceeded = budgetExceeded
 
 	if boundError != nil {
@@ -677,6 +677,14 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 	for i, inv := range p.Invariants {
 		if invFailed[i] != nil {
 			pr.Checks = append(pr.Checks, *invFailed[i])
+		} else if boundError != nil {
+			pr.Checks = append(pr.Checks, CheckResult{
+				Name:    inv.Name,
+				Kind:    "invariant",
+				Span:    inv.Span,
+				Status:  StatusUnknown,
+				Explain: fmt.Sprintf("search aborted early at depth %d due to bounds error", maxDepth),
+			})
 		} else if budgetExceeded {
 			pr.Checks = append(pr.Checks, CheckResult{
 				Name:    inv.Name,
@@ -707,6 +715,14 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 	for i, rc := range p.Reachables {
 		if reachFound[i] != nil {
 			pr.Checks = append(pr.Checks, *reachFound[i])
+		} else if boundError != nil {
+			pr.Checks = append(pr.Checks, CheckResult{
+				Name:    rc.Name,
+				Kind:    "reachable",
+				Span:    rc.Span,
+				Status:  StatusUnknown,
+				Explain: fmt.Sprintf("search aborted early at depth %d before witnessing %s", maxDepth, rc.Name),
+			})
 		} else if budgetExceeded {
 			pr.Checks = append(pr.Checks, CheckResult{
 				Name:    rc.Name,

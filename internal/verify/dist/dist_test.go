@@ -458,6 +458,14 @@ def main() -> int:
 	if !foundBounds {
 		t.Fatalf("expected bounds failure check, got: %+v", rep.Protocols[0].Checks)
 	}
+	if rep.Protocols[0].Exhaustive {
+		t.Fatalf("aborted search must not claim Exhaustive=true")
+	}
+	for _, c := range rep.Protocols[0].Checks {
+		if c.Kind == "invariant" && c.Status == dist.StatusProved {
+			t.Fatalf("aborted search must not report unchecked invariant %s as PROVED", c.Name)
+		}
+	}
 }
 
 func TestPartitionBlocksAndHealRestores(t *testing.T) {
