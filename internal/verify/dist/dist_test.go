@@ -391,6 +391,26 @@ def main() -> int:
 		t.Fatalf("expected vacuous protocol to be rejected")
 	}
 
+	// Network faults (e.g. crash/partition) must NOT hide a vacuous protocol whose actions never fire.
+	vacuousWithFaults := `
+protocol DeadProtoWithCrash:
+    role Node(2):
+        state x: int[0..1] = 0
+    network: async, crash, partition
+    bound: 4
+    action Node.never(self):
+        when False
+        self.x = 1
+    invariant TriviallyTrue:
+        forall n in Node: n.x == 0
+def main() -> int:
+    return 0
+`
+	repFaults := checkProto(t, vacuousWithFaults)
+	if repFaults.OK() {
+		t.Fatalf("expected vacuous protocol with network faults to be rejected")
+	}
+
 	unreach := `
 protocol UnreachProto:
     role Node(1):

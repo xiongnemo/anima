@@ -517,6 +517,7 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 	depthLimited := false
 	budgetExceeded := false
 	inflightCapped := false
+	actionFired := false
 	maxDepth := 0
 
 	reconstruct := func(idx int, checkName, summary string) *Trace {
@@ -628,6 +629,9 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 		}
 
 		for _, sc := range succs {
+			if sc.event.Kind == "action" || sc.event.Kind == "recv" || sc.event.Kind == "duplicate" {
+				actionFired = true
+			}
 			cp.canonicalize(&sc.st)
 			key := cp.stateKey(&sc.st)
 			if visited[key] {
@@ -659,8 +663,8 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 		pr.Checks = append(pr.Checks, *boundError)
 	}
 
-	// Vacuity check: if no reachable checks exist and no transition ever fired, reject.
-	if len(p.Reachables) == 0 && len(visited) <= 1 && boundError == nil {
+	// Vacuity check: if no reachable checks exist and no protocol action ever fired, reject.
+	if len(p.Reachables) == 0 && !actionFired && boundError == nil {
 		pr.Checks = append(pr.Checks, CheckResult{
 			Name:    "non_vacuous",
 			Kind:    "vacuity",
