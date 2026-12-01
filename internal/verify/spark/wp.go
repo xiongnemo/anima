@@ -1732,7 +1732,6 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 				} else {
 					v.proveContainedMapMutation(fe.Object, env, scope, e.Span)
 				}
-				v.forgetAliases(fe.Object, env)
 				modelled = true
 			}
 		}

@@ -4458,6 +4458,16 @@ def ok_capped_shared(mut c: Capped) -> int:
     other = c
     _ = c.tbl.delete("a")
     return len(other.tbl)
+
+entity Holder:
+    d: int
+
+def ok_delete_keeps_unrelated_entity(mut m: map[str, int], p: Holder) -> int:
+    q = p
+    if p.d != 0:
+        _ = m.delete("a")
+        return 10 / p.d
+    return 0
 `
 	if failed := failedVCs(verifySrc(t, prelude+proved)); len(failed) != 0 {
 		t.Errorf("expected every VC proved, failed VCs: %v", failed)
