@@ -88,6 +88,16 @@ def eval_lit(lit: LitVal, vars: list[VarSlot]) -> AssignVal:
 def is_ws(c: int[0..255]) -> bool:
     return c == 32 or c == 9 or c == 10 or c == 13
 
+def skip_ws(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0..1_000_000]) -> int[0..1_000_000]:
+    requires: start <= n
+    requires: n <= bv.len()
+    i = start
+    while i < n and is_ws(bv.read_u8(i)):
+        invariant: i >= start and i <= n
+        decreases: n - i
+        i = i + 1
+    return i
+
 def skip_ws_and_comments(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0..1_000_000]) -> int[0..1_000_000]:
     requires: start <= n
     requires: n <= bv.len()
@@ -98,7 +108,7 @@ def skip_ws_and_comments(bv: bytes.ByteView, start: int[0..1_000_000], n: int[0.
         c = bv.read_u8(i)
         if is_ws(c):
             i = i + 1
-        elif c == 99 and (i + 1 >= n or is_ws(bv.read_u8(i + 1))):
+        elif c == 99:
             next_start = i + 1
             i = next_start
             while i < n and bv.read_u8(i) != 10:
@@ -158,20 +168,24 @@ def parse_dimacs(text: str) -> Result[CNF, str]:
     if bv.read_u8(i) != 112:
         return Err("expected 'p' header in DIMACS")
     i = i + 1
-    i = skip_ws_and_comments(bv, i, n)
+    if i >= n or not is_ws(bv.read_u8(i)):
+        return Err("expected whitespace after 'p' in DIMACS header")
+    i = skip_ws(bv, i, n)
     if i + 3 > n:
         return Err("truncated DIMACS header")
     if bv.read_u8(i) != 99 or bv.read_u8(i + 1) != 110 or bv.read_u8(i + 2) != 102:
         return Err("expected 'cnf' in DIMACS header")
     i = i + 3
-    i = skip_ws_and_comments(bv, i, n)
+    if i >= n or not is_ws(bv.read_u8(i)):
+        return Err("expected whitespace after 'cnf' in DIMACS header")
+    i = skip_ws(bv, i, n)
     if i >= n:
         return Err("missing num_vars in DIMACS header")
     nv_res = read_signed_int(bv, i, n)?
     if nv_res.val < 0 or nv_res.val > 64 or nv_res.next_i > n:
         return Err("num_vars out of range [0..64]")
     num_vars: int[0..64] = nv_res.val
-    i = skip_ws_and_comments(bv, nv_res.next_i, n)
+    i = skip_ws(bv, nv_res.next_i, n)
     if i >= n:
         return Err("missing num_clauses in DIMACS header")
     nc_res = read_signed_int(bv, i, n)?

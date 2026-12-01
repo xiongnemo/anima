@@ -341,13 +341,27 @@ func TestSelfhostSatVerificationAndDifferentialParity(t *testing.T) {
 		}
 	}
 
-	// 5. Malformed DIMACS inputs must be rejected cleanly on both backends.
+	// 5. Valid comment line without space after 'c' must be accepted.
+	noSpaceComment := filepath.Join(tmp, "comment_nospace.cnf")
+	if err := os.WriteFile(noSpaceComment, []byte("ccomment without space\np cnf 2 1\n1 2 0\n"), 0o644); err != nil {
+		t.Fatalf("write comment_nospace.cnf: %v", err)
+	}
+	if out, err := exec.Command(nativeBin, "solve", noSpaceComment).CombinedOutput(); err != nil || !strings.HasPrefix(string(out), "SAT") {
+		t.Fatalf("Native selfhost sat failed on no-space comment: %v\n%s", err, string(out))
+	}
+	if out, err := exec.Command(animaBin, "run", satSrc, "--", "solve", noSpaceComment).CombinedOutput(); err != nil || !strings.HasPrefix(string(out), "SAT") {
+		t.Fatalf("VM selfhost sat failed on no-space comment: %v\n%s", err, string(out))
+	}
+
+	// 6. Malformed DIMACS inputs must be rejected cleanly on both backends.
 	badInputs := []struct {
 		name string
 		src  string
 	}{
 		{"empty_file", ""},
 		{"bad_header", "x cnf 2 1\n1 0\n"},
+		{"joined_pcnf", "pcnf 2 1\n1 0\n"},
+		{"joined_cnf1", "p cnf1 1\n1 0\n"},
 		{"var_out_of_range", "p cnf 2 1\n3 0\n"},
 		{"unterminated_clause", "p cnf 2 1\n1 2\n"},
 		{"truncated_clauses", "p cnf 2 2\n1 0\n"},
