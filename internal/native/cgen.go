@@ -1419,7 +1419,7 @@ func (g *cgen) emitCallExpr(e *ast.CallExpr) string {
 		// Closure variable?
 		// A workflow variable holds one as a local does.
 		_, captured := g.upvalMap[id.Name]
-		if g.localVars[id.Name] || captured || (g.wfVars != nil && g.wfVars[id.Name]) {
+		if (g.localVars[id.Name] || captured || (g.wfVars != nil && g.wfVars[id.Name])) && !g.info.SyntheticLenCalls[e] {
 			if len(e.Args) == 0 {
 				return fmt.Sprintf("v_call_clos(%s, 0, NULL)", g.varRef(id.Name))
 			}

@@ -4511,6 +4511,7 @@ entity Item:
     price: int[1..100]
 
 entity Order:
+    len: int[0..100]
     rel items -> 1..2 Item
 
 def check_decode(raw: str) -> str:
@@ -4519,10 +4520,10 @@ def check_decode(raw: str) -> str:
         Err(e) -> return "err"
 
 def main() -> int:
-    print(check_decode("{\"items\":[]}"))
-    print(check_decode("{\"items\":[{\"price\":42}]}"))
-    print(check_decode("{\"items\":[{\"price\":10},{\"price\":20}]}"))
-    print(check_decode("{\"items\":[{\"price\":1},{\"price\":2},{\"price\":3}]}"))
+    print(check_decode("{\"len\":0,\"items\":[]}"))
+    print(check_decode("{\"len\":1,\"items\":[{\"price\":42}]}"))
+    print(check_decode("{\"len\":2,\"items\":[{\"price\":10},{\"price\":20}]}"))
+    print(check_decode("{\"len\":3,\"items\":[{\"price\":1},{\"price\":2},{\"price\":3}]}"))
     return 0
 `
 	runOnBothBackends(t, "rel_multiplicity", src, "err\nok:1:42\nok:2:10\nerr\n")

@@ -30,8 +30,9 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 			ExprTypes:      map[ast.Expr]Type{},
 			LiteralTargets: map[ast.Expr]Type{},
 			LetRanges:      map[*ast.LetAssignStmt]*IntType{},
-			TimeoutArgs:    map[*ast.CallExpr]ast.Expr{},
-			ArgRanges:      map[*ast.CallExpr][]ArgRange{},
+			TimeoutArgs:       map[*ast.CallExpr]ast.Expr{},
+			ArgRanges:         map[*ast.CallExpr][]ArgRange{},
+			SyntheticLenCalls: map[*ast.CallExpr]bool{},
 			Imports:        map[string]string{},
 			StdHandles:     defaultStdHandles(),
 		},
@@ -623,14 +624,16 @@ func (c *checker) checkProgram() error {
 					ft = c.instantiateADT("Option", []Type{target})
 				default:
 					makeLenCmp := func(op string, bound int64) ast.Expr {
+						lenCall := &ast.CallExpr{
+							Span:   rel.Span,
+							Callee: &ast.Ident{Span: rel.Span, Name: "len"},
+							Args:   []ast.CallArg{{Span: rel.Span, Value: &ast.Ident{Span: rel.Span, Name: rel.Name}}},
+						}
+						c.info.SyntheticLenCalls[lenCall] = true
 						return &ast.BinaryExpr{
-							Span: rel.Span,
-							Op:   op,
-							Left: &ast.CallExpr{
-								Span:   rel.Span,
-								Callee: &ast.Ident{Span: rel.Span, Name: "len"},
-								Args:   []ast.CallArg{{Span: rel.Span, Value: &ast.Ident{Span: rel.Span, Name: rel.Name}}},
-							},
+							Span:  rel.Span,
+							Op:    op,
+							Left:  lenCall,
 							Right: &ast.IntLit{Span: rel.Span, Value: bound},
 						}
 					}
@@ -2282,7 +2285,7 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 	if err := c.checkCallAliasing(e.Args, false); err != nil {
 		return nil, err
 	}
-	if id, ok := e.Callee.(*ast.Ident); ok {
+	if id, ok := e.Callee.(*ast.Ident); ok && !c.info.SyntheticLenCalls[e] {
 		if err := c.checkCalleeNotShadowed(id.Name, id.Span, sc); err != nil {
 			return nil, err
 		}

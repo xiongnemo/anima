@@ -377,8 +377,11 @@ type ProgramInfo struct {
 	// ArgRanges: the arguments of a standard call that the runtime takes
 	// for a number of a few bits (a port, a count of bytes), which the
 	// kernel proves in their range.
-	ArgRanges   map[*ast.CallExpr][]ArgRange
-	Imports     map[string]string // alias -> canonical std module path
+	ArgRanges map[*ast.CallExpr][]ArgRange
+	// SyntheticLenCalls marks compiler-synthesized len(rel) calls for relation
+	// multiplicity invariants so an entity field named "len" never shadows them.
+	SyntheticLenCalls map[*ast.CallExpr]bool
+	Imports           map[string]string // alias -> canonical std module path
 	StdHandles  map[string]*TypestateSpec
 	Diagnostics []string
 }

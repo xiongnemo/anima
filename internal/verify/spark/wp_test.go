@@ -4763,6 +4763,7 @@ entity Item:
     price: int[1..100]
 
 entity Order:
+    len: int[0..100]
     rel items -> 1..* Item
     rel signers -> 2..3 Item
     rel pair -> 2 Item
@@ -4770,7 +4771,7 @@ entity Order:
     rel extra -> * Item
 
 def make_valid(a: Item, b: Item) -> Order:
-    return Order(items=[a], signers=[a, b], pair=[a, b], tags=[], extra=[])
+    return Order(len=2, items=[a], signers=[a, b], pair=[a, b], tags=[], extra=[])
 
 def first_price(o: Order) -> int:
     ensures: result >= 1
