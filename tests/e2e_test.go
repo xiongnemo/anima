@@ -3609,6 +3609,17 @@ func TestE2EDnsServer(t *testing.T) {
 			t.Fatalf("%s NOTIMP flags=0x%04x, want RCODE=4 OPCODE=1 AA=0", backend, nf)
 		}
 
+		// Out-of-zone query must return REFUSED (RCODE=5) with AA=0
+		oozPkt := append(makeHdr(0x4106, 0x0100, 1), 5, 'o', 't', 'h', 'e', 'r', 3, 'o', 'r', 'g', 0, 0, 1, 0, 1)
+		oozResp, err := rawQuery(port, oozPkt)
+		if err != nil || len(oozResp) < 12 {
+			t.Fatalf("%s out-of-zone got (%x, %v)", backend, oozResp, err)
+		}
+		of := binary.BigEndian.Uint16(oozResp[2:4])
+		if (of&0x0F) != 5 || (of&0x0400) != 0 {
+			t.Fatalf("%s out-of-zone flags=0x%04x, want RCODE=5 (REFUSED) AA=0", backend, of)
+		}
+
 		// Server must remain responsive after attack packets
 		if got, err := resolver.LookupHost(ctx, "db.example.anima"); err != nil || len(got) != 1 || got[0] != "198.51.100.10" {
 			t.Fatalf("%s post-attack LookupHost(db.example.anima) = (%v, %v)", backend, got, err)

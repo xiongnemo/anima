@@ -123,6 +123,7 @@ entity RR:
     rdata: bytes.ByteView
 
 entity Zone:
+    apex: str
     a_records: map[str, bytes.ByteView]
     aaaa_records: map[str, bytes.ByteView]
     cname_records: map[str, str]
@@ -316,6 +317,7 @@ def build_default_zone() -> Zone:
     known["www.example.anima"] = True
 
     return Zone(
+        apex="example.anima",
         a_records=a_map,
         aaaa_records=aaaa_map,
         cname_records=cname_map,
@@ -323,6 +325,18 @@ def build_default_zone() -> Zone:
         ns_records=ns_map,
         known_names=known
     )
+
+def is_in_zone(qname: str, apex: str) -> bool:
+    if qname == apex:
+        return True
+    suffix = f".{apex}"
+    qbv = bytes.from_str(qname)
+    sbv = bytes.from_str(suffix)
+    qn = qbv.len()
+    sn = sbv.len()
+    if qn <= sn:
+        return False
+    return qbv.slice(qn - sn, qn) == sbv
 
 def make_response_flags(req_flags: U16, aa: bool, rcode: int[0..15]) -> U16:
     # QR=1 (0x8000), optional AA=1 (0x0400), preserve OPCODE (0x7800) and RD (0x0100), set RCODE (0..15)
@@ -386,6 +400,9 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:
     # Only IN (1) or ANY (255) class supported
     if qr.qclass != 1 and qr.qclass != 255:
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 4), 1, 0, 0, 0).concat(q_wire))
+    # Queries outside the authoritative zone get non-authoritative REFUSED (AA=0, RCODE=5)
+    if not is_in_zone(qr.qname, z.apex):
+        return Some(encode_header(hdr.id, make_response_flags(hdr.flags, False, 5), 1, 0, 0, 0).concat(q_wire))
     if not (qr.qname in z.known_names):
         return Some(encode_header(hdr.id, make_response_flags(hdr.flags, True, 3), 1, 0, 0, 0).concat(q_wire))
     ans = lookup_answers(z, qr.qname, qr.qtype)
