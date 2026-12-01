@@ -351,62 +351,89 @@ func collectModelEntities(info *sema.ProgramInfo, m *ast.ModelDecl) map[string]b
 	for e := range m.EntityScopes {
 		set[e] = true
 	}
-	var walkExpr func(ast.RelExpr)
-	walkExpr = func(e ast.RelExpr) {
+	var walkExpr func(ast.RelExpr, map[string]string) string
+	walkExpr = func(e ast.RelExpr, env map[string]string) string {
 		switch x := e.(type) {
 		case *ast.RelVarExpr:
+			if boundEnt, ok := env[x.Name]; ok {
+				return boundEnt
+			}
 			if _, ok := info.Entities[x.Name]; ok {
 				set[x.Name] = true
+				return x.Name
 			}
 		case *ast.RelNavExpr:
-			walkExpr(x.Base)
-			if x.Op == ".~" {
+			baseEnt := walkExpr(x.Base, env)
+			if baseEnt == "" {
+				return ""
+			}
+			switch x.Op {
+			case ".":
+				if et := info.Entities[baseEnt]; et != nil && et.Decl != nil {
+					for _, r := range et.Decl.Relations {
+						if r.Name == x.Field {
+							set[r.Target] = true
+							return r.Target
+						}
+					}
+				}
+			case ".^", ".*":
+				return baseEnt
+			case ".~":
 				for _, d := range info.Program.Decls {
 					if ed, ok := d.(*ast.EntityDecl); ok {
 						for _, r := range ed.Relations {
-							if r.Name == x.Field {
+							if r.Name == x.Field && r.Target == baseEnt {
 								set[ed.Name] = true
-								set[r.Target] = true
+								return ed.Name
 							}
 						}
 					}
 				}
 			}
 		case *ast.RelSetOpExpr:
-			walkExpr(x.Left)
-			walkExpr(x.Right)
+			lt := walkExpr(x.Left, env)
+			walkExpr(x.Right, env)
+			return lt
 		}
+		return ""
 	}
-	var walkFormula func(ast.RelFormula)
-	walkFormula = func(f ast.RelFormula) {
+	var walkFormula func(ast.RelFormula, map[string]string)
+	walkFormula = func(f ast.RelFormula, env map[string]string) {
 		switch x := f.(type) {
 		case *ast.RelQuantFormula:
 			set[x.Entity] = true
-			walkFormula(x.Body)
+			next := make(map[string]string, len(env)+1)
+			for k, v := range env {
+				next[k] = v
+			}
+			next[x.Var] = x.Entity
+			walkFormula(x.Body, next)
 		case *ast.RelBinFormula:
-			walkFormula(x.Left)
-			walkFormula(x.Right)
+			walkFormula(x.Left, env)
+			walkFormula(x.Right, env)
 		case *ast.RelNotFormula:
-			walkFormula(x.Inner)
+			walkFormula(x.Inner, env)
 		case *ast.RelInFormula:
-			walkExpr(x.Set)
+			walkExpr(x.Set, env)
 		case *ast.RelSubsetFormula:
-			walkExpr(x.Left)
-			walkExpr(x.Right)
+			walkExpr(x.Left, env)
+			walkExpr(x.Right, env)
 		case *ast.RelEmptyFormula:
-			walkExpr(x.Set)
+			walkExpr(x.Set, env)
 		case *ast.RelPredFormula:
 			set[x.Entity] = true
 		}
 	}
+	emptyEnv := map[string]string{}
 	for _, f := range m.Facts {
-		walkFormula(f.Formula)
+		walkFormula(f.Formula, emptyEnv)
 	}
 	for _, a := range m.Asserts {
-		walkFormula(a.Formula)
+		walkFormula(a.Formula, emptyEnv)
 	}
 	for _, r := range m.Runs {
-		walkFormula(r.Formula)
+		walkFormula(r.Formula, emptyEnv)
 	}
 	// If no entity was explicitly named yet, include all entities with relations.
 	if len(set) == 0 {

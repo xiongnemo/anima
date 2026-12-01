@@ -87,6 +87,51 @@ model ImpossibleTree:
 	}
 }
 
+func TestUnrelatedEntitiesDoNotMaskVacuity(t *testing.T) {
+	// 1. Quantified variable shadowing an unrelated entity name (Bystander)
+	// must NOT pull Bystander into the model to mask Node's vacuity.
+	srcShadow := `
+entity Bystander:
+    x: int
+
+entity Node:
+    id: int
+    rel parent -> 1 Node
+
+model ShadowVacuous:
+    scope 3
+    fact acyclic(Node.parent)
+    assert Self: forall Bystander: Node => Bystander not in Bystander.parent
+`
+	rep1 := verifySrc(t, srcShadow)
+	if rep1.OK() {
+		t.Fatalf("expected ShadowVacuous to fail vacuity check despite shadowed variable name")
+	}
+
+	// 2. Reverse navigation .~parent on Node must NOT pull in Other/OtherTarget
+	// that happen to reuse the relation name `parent`.
+	srcRev := `
+entity OtherTarget:
+    x: int
+
+entity Other:
+    rel parent -> 0..1 OtherTarget
+
+entity Node:
+    id: int
+    rel parent -> 1 Node
+
+model ReverseVacuous:
+    scope 3
+    fact acyclic(Node.parent)
+    assert NoSelfRev: forall n: Node => n not in n.~parent
+`
+	rep2 := verifySrc(t, srcRev)
+	if rep2.OK() {
+		t.Fatalf("expected ReverseVacuous to fail vacuity check despite reused relation name on unrelated entity")
+	}
+}
+
 func TestPigeonholeWithInjectiveAndPerEntityScope(t *testing.T) {
 	src := `
 entity User:
