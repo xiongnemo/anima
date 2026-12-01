@@ -436,7 +436,7 @@ def store_actor(ch: conc.Channel[StoreCmd]) -> int:
                     k = cmd.name
                     if k in files:
                         _ = cmd.reply.send(StoreReply(found=True, ok=False, err_code=6, data=empty))
-                    elif file_count >= max_files or total_bytes >= max_total_bytes:
+                    elif file_count >= max_files:
                         _ = cmd.reply.send(StoreReply(found=False, ok=False, err_code=3, data=empty))
                     else:
                         _ = cmd.reply.send(StoreReply(found=False, ok=True, err_code=0, data=empty))
