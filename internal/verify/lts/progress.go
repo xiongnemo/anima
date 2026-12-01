@@ -191,6 +191,7 @@ func CheckLTL(sys *SystemLTS, chk ast.SystemCheck) *SequenceTrace {
 		}{}
 		vis := map[pState]bool{start: true}
 		q := []pState{start}
+		triggerSeen := false
 
 		for len(q) > 0 {
 			cur := q[0]
@@ -199,6 +200,9 @@ func CheckLTL(sys *SystemLTS, chk ast.SystemCheck) *SequenceTrace {
 				nextMon := cur.mon
 				isTrig := e.Action == f.Trigger || e.BaseAction == f.Trigger
 				isResp := e.Action == f.Response || e.BaseAction == f.Response
+				if isTrig {
+					triggerSeen = true
+				}
 				if cur.mon == 0 {
 					if isTrig && !isResp {
 						nextMon = 1
@@ -219,6 +223,16 @@ func CheckLTL(sys *SystemLTS, chk ast.SystemCheck) *SequenceTrace {
 					vis[dst] = true
 					q = append(q, dst)
 				}
+			}
+		}
+
+		if !triggerSeen {
+			return &SequenceTrace{
+				Title:         fmt.Sprintf("LTL Vacuity (%s)", chk.RawText),
+				Participants:  append([]string{}, sys.Instances...),
+				Steps:         nil,
+				CycleStartIdx: -1,
+				Violation:     fmt.Sprintf("LTL VACUOUS: trigger action %q is never reachable, so %q holds only vacuously", f.Trigger, chk.RawText),
 			}
 		}
 

@@ -4673,3 +4673,86 @@ def ok_append(xs: list[int], rs: list[int[1..9]], x: int) -> int:
 		t.Errorf("expected every VC proved, failed VCs: %v", failed)
 	}
 }
+
+func TestSPARKVacuityChecks(t *testing.T) {
+	cases := []struct {
+		name     string
+		src      string
+		wantFail string
+	}{
+		{
+			name: "contradictory requires",
+			src: `
+def bad(x: int) -> int:
+    requires: x > 10 and x < 5
+    ensures: result == 999
+    return 0
+`,
+			wantFail: "def:bad.requires_satisfiable",
+		},
+		{
+			name: "requires contradicts parameter range",
+			src: `
+def bad(x: int[0..5]) -> int:
+    requires: x > 5
+    ensures: result == 999
+    return 0
+`,
+			wantFail: "def:bad.requires_satisfiable",
+		},
+		{
+			name: "requires contradicts entity invariant",
+			src: `
+entity Account:
+    balance: int
+    invariant: balance >= 0
+
+def bad(a: Account) -> int:
+    requires: a.balance < 0
+    ensures: result == 999
+    return 0
+`,
+			wantFail: "def:bad.requires_satisfiable",
+		},
+		{
+			name: "contradictory entity invariant",
+			src: `
+entity Impossible:
+    x: int[0..5]
+    invariant: x > 10
+`,
+			wantFail: "entity:Impossible.invariant_satisfiable",
+		},
+		{
+			name: "satisfiable requires and entity invariant pass",
+			src: `
+entity Account:
+    balance: int[0..100]
+    invariant: balance >= 10
+
+def ok(a: Account, delta: int[1..5]) -> int:
+    requires: a.balance + delta <= 100
+    ensures: result >= 11
+    return a.balance + delta
+`,
+			wantFail: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := verifySrc(t, tc.src)
+			if tc.wantFail == "" {
+				if !rep.OK() {
+					t.Fatalf("expected all VCs proved, got: %v", rep.Errors())
+				}
+				return
+			}
+			for _, vc := range rep.VCs {
+				if vc.Name == tc.wantFail && vc.Status == VCFailed {
+					return
+				}
+			}
+			t.Fatalf("expected %s to fail, got VCs: %v", tc.wantFail, rep.Errors())
+		})
+	}
+}

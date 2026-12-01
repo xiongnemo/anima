@@ -139,12 +139,25 @@ func cmdCheck(args []string) int {
 	}
 
 	if *saveCex != "" {
-		for _, sr := range res.ltsRep.Systems {
-			if len(sr.Failures) > 0 {
-				data, _ := json.MarshalIndent(sr.Failures[0], "", "  ")
-				_ = os.WriteFile(*saveCex, data, 0644)
+		var chosen *lts.SequenceTrace
+		for i := range res.ltsRep.Systems {
+			for j := range res.ltsRep.Systems[i].Failures {
+				f := &res.ltsRep.Systems[i].Failures[j]
+				if chosen == nil {
+					chosen = f
+				}
+				if len(f.Steps) > 0 {
+					chosen = f
+					break
+				}
+			}
+			if chosen != nil && len(chosen.Steps) > 0 {
 				break
 			}
+		}
+		if chosen != nil {
+			data, _ := json.MarshalIndent(chosen, "", "  ")
+			_ = os.WriteFile(*saveCex, data, 0644)
 		}
 	}
 

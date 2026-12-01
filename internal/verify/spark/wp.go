@@ -435,6 +435,18 @@ func (v *verifier) prove(name, scope string, span ast.Span, env *symEnv, goal sm
 	}
 }
 
+func (v *verifier) checkSatisfiable(name, scope string, span ast.Span, env *symEnv, formula, failMsg string) {
+	res := smt.CheckSat(smt.And(smt.Int64Pins(), env.pathCond()))
+	switch res.Status {
+	case smt.StatusSat:
+		v.record(name, scope, span, formula, VCProved, "witness exists", nil)
+	case smt.StatusUnsat:
+		v.record(name, scope, span, formula, VCFailed, failMsg, nil)
+	default:
+		v.record(name, scope, span, formula, VCUnknown, res.Explain, nil)
+	}
+}
+
 func (v *verifier) record(name, scope string, span ast.Span, formula string, st VCStatus, explain string, cex map[string]int64) {
 	v.report.VCs = append(v.report.VCs, VCRecord{
 		Name: name, Scope: scope, Span: span, Formula: formula, Status: st, Explain: explain, Counterexample: cex,
@@ -547,6 +559,11 @@ func (v *verifier) verifyEntityInvariantArith(ent *ast.EntityDecl) {
 		v.checkArith(inv, env, scope)
 		v.evalSideEffects(inv, env, scope)
 		env.assume(v.evalBool(inv, env, scope))
+	}
+	if len(et.Invariants) > 0 {
+		v.checkSatisfiable(scope+".invariant_satisfiable", scope, ent.Span, env,
+			"exists instance satisfying entity invariants",
+			"vacuous entity invariant: no field values can satisfy all field bounds and invariants")
 	}
 }
 
@@ -689,6 +706,11 @@ func (v *verifier) verifyFunc(fn *ast.FuncDecl) {
 	}
 	for _, req := range fn.Requires {
 		env.assume(v.evalBool(req, env, scope))
+	}
+	if len(fn.Requires) > 0 {
+		v.checkSatisfiable(scope+".requires_satisfiable", scope, fn.Span, env,
+			"exists input satisfying requires",
+			"vacuous requires: no inputs can satisfy parameter bounds, entity invariants, and requires")
 	}
 	if fn.Decreases != nil {
 		v.curDecTerm = v.evalInt(fn.Decreases, env, scope, false)

@@ -9,8 +9,8 @@ Contents: [Contracts](#contracts) · [Integers and overflow](#integers-and-overf
 ## Contracts
 
 - Refinement range types: `int[0..1_000_000]`.
-- `requires`, `ensures` and `old(...)` on functions.
-- Entity `invariant`s.
+- `requires`, `ensures` and `old(...)` on functions (vacuous `requires` that no input can satisfy fail `requires_satisfiable`).
+- Entity `invariant`s (vacuous invariants that no instance can satisfy fail `invariant_satisfiable`).
 - `mut` parameters, with exclusive access (see [Aliases](#aliases)).
 - Termination of loops and recursion by `decreases`.
 - Exhaustive `match`, and `choice` guards that are complete and exclusive, checked by the solver.
@@ -23,7 +23,6 @@ Contents: [Contracts](#contracts) · [Integers and overflow](#integers-and-overf
 - So does `abs(x)`: `x` is proved not to be the least int, whose negation is no int64. A `requires: x != -9223372036854775807 - 1` or any range type is enough.
 - A product of two non-constant operands needs bounds on both (a range type or a `requires`).
 - Only `fold(init, (a, x) => a + x)` is bounded as a sum.
-- A sum whose constant part alone is no int64 is refused whatever its value: `9223372036854775807 + (1 - b)` fails `int64_overflow` even for a `b` that is at least 1.
 - Every length, of a view, a list or a string, is known to fit an int64, so `n <= len(xs) - 4` is arithmetic the kernel can follow. (`n + 4 <= len(xs)` is not: `n + 4` may overflow.)
 
 ### `abs`, `min` and `max`

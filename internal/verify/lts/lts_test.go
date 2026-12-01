@@ -312,3 +312,52 @@ system Sys:
 		}
 	}
 }
+
+func TestLTSLTLVacuity(t *testing.T) {
+	vacuousSrc := `
+machine Worker:
+    state Idle:
+        on work -> Done
+    state Done:
+        on reset -> Idle
+
+system Sys:
+    compose:
+        w: Worker
+    check:
+        ltl: always (never_happens -> eventually reset)
+`
+	rep := verifyLTS(t, vacuousSrc)
+	if rep.OK() {
+		t.Fatalf("expected vacuous LTL response property to fail")
+	}
+	found := false
+	for _, sr := range rep.Systems {
+		for _, f := range sr.Failures {
+			if strings.Contains(f.Violation, "LTL VACUOUS") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected LTL VACUOUS violation, got: %v", rep.Errors())
+	}
+
+	validSrc := `
+machine Worker:
+    state Idle:
+        on work -> Done
+    state Done:
+        on reset -> Idle
+
+system Sys:
+    compose:
+        w: Worker
+    check:
+        ltl: always (work -> eventually reset)
+`
+	repOK := verifyLTS(t, validSrc)
+	if !repOK.OK() {
+		t.Fatalf("expected non-vacuous LTL response property to pass, got: %v", repOK.Errors())
+	}
+}
