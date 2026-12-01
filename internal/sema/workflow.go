@@ -39,6 +39,9 @@ func checkWorkflowMerges(wf *ast.WorkflowDecl) error {
 			if br.Target == target {
 				return true
 			}
+			if br.IsElse {
+				return false
+			}
 		}
 		return false
 	}
