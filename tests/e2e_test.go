@@ -4329,9 +4329,11 @@ func TestE2EP2PChatCluster(t *testing.T) {
 		}
 
 		// Wait for transitive 3-node discovery: alice <-> bob <-> carol
-		waitState(t, aHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "alice discovers bob+carol")
-		waitState(t, bHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "bob discovers alice+carol")
-		waitState(t, cHTTP, 6*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "carol discovers alice+bob")
+		// (4 concurrent VM processes each run full 3-core verification on startup, so allow 30s on 2-core CI runners)
+		waitState(t, aHTTP, 30*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "alice discovers bob+carol")
+		waitState(t, bHTTP, 30*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "bob discovers alice+carol")
+		waitState(t, cHTTP, 30*time.Second, func(s p2pState) bool { return len(s.Peers) == 2 }, "carol discovers alice+bob")
+		waitState(t, dHTTP, 30*time.Second, func(s p2pState) bool { return s.Node == "dave" }, "dave HTTP server ready")
 
 		// Verify embedded HTTP UI is served
 		uiResp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", aHTTP))
