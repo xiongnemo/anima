@@ -125,6 +125,7 @@ internal/native    C11 generator and its runtime
 internal/stdlib    catalog of the standard modules
 internal/studio    web studio
 examples           twelve verified programs
+selfhost           self-hosted, self-verified toolchain components (lexer)
 tests              end-to-end tests; tests/bugs holds programs that must be refused
 ```
 

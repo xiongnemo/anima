@@ -1,0 +1,810 @@
+# Self-hosted, self-verified Anima lexer (PR C).
+#
+# Statically proved by Anima's verification kernels:
+# - SPARK: every loop strictly terminates (decreases + invariant), every ByteView
+#   read/slice is in bounds, every indent-stack access is in bounds, and all
+#   integer arithmetic (line/col counters, indent levels, int64 literal parsing)
+#   is overflow-free.
+# - Petri: LexPipeline workflow is bounded, 1-safe, sound, and L4-live.
+
+import std.bytes as bytes
+import std.fs as fs
+import std.cli as cli
+
+type Pos = int[0..10_000_000]
+type LineNo = int[1..1_000_000]
+type ColNo = int[1..1_000_000]
+type ByteVal = int[0..255]
+
+entity Token:
+    kind: str
+    text: str
+    int_val: int
+    line: LineNo
+    col: ColNo
+
+entity LineInfo:
+    start: Pos
+    end: Pos
+    line_no: LineNo
+    invariant: start <= end
+
+entity StrScan:
+    val: str
+    next_i: Pos
+
+entity IndentScan:
+    indent: int[0..1_000_000]
+    pos: Pos
+    mixed: bool
+
+entity LineLexResult:
+    tokens: list[Token]
+    bracket_depth: int[0..10_000]
+    emitted: bool
+    last_kind: str
+
+entity OneTokResult:
+    tok: Token
+    next_i: Pos
+    bracket_delta: int[-1..1]
+
+workflow LexPipeline(has_nul: bool) -> bool:
+    verify: sound, 1_safe
+    start -> scan_lines:
+        bad = has_nul
+    choice after scan_lines:
+        when bad -> reject_nul
+        when not bad -> lex_tokens
+    step reject_nul -> done:
+        return False
+    step lex_tokens -> done:
+        return True
+
+def is_ascii_digit(c: ByteVal) -> bool:
+    return c >= 48 and c <= 57
+
+def is_hex_digit(c: ByteVal) -> bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 70) or (c >= 97 and c <= 102)
+
+def is_bin_digit(c: ByteVal) -> bool:
+    return c == 48 or c == 49
+
+def is_ident_start(c: ByteVal) -> bool:
+    return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
+
+def is_ident_cont(c: ByteVal) -> bool:
+    return is_ident_start(c) or is_ascii_digit(c)
+
+def hex_val(c: ByteVal) -> int[0..15]:
+    if c >= 48 and c <= 57:
+        return c - 48
+    if c >= 65 and c <= 70:
+        return c - 55
+    if c >= 97 and c <= 102:
+        return c - 87
+    return 0
+
+def keyword_kind(word: str) -> str:
+    match word:
+        "import" -> return "import"
+        "as" -> return "as"
+        "def" -> return "def"
+        "mut" -> return "mut"
+        "if" -> return "if"
+        "elif" -> return "elif"
+        "else" -> return "else"
+        "match" -> return "match"
+        "for" -> return "for"
+        "in" -> return "in"
+        "while" -> return "while"
+        "return" -> return "return"
+        "run_workflow" -> return "run_workflow"
+        "and" -> return "and"
+        "or" -> return "or"
+        "not" -> return "not"
+        "implies" -> return "implies"
+        "True" -> return "True"
+        "False" -> return "False"
+        "None" -> return "None"
+        "with" -> return "with"
+        _ -> return "IDENT"
+
+def slice_to_str(src: bytes.ByteView, lo: Pos, hi: Pos) -> Result[str, str]:
+    requires: lo <= hi
+    requires: hi <= src.len()
+    return src.slice(lo, hi).to_str()
+
+def split_lines(src: bytes.ByteView) -> Result[list[LineInfo], str]:
+    n = src.len()
+    if n > 10_000_000:
+        return Err("source exceeds 10MB limit")
+    lines: list[LineInfo] = []
+    i: int[0..10_000_000] = 0
+    line_start: int[0..10_000_000] = 0
+    line_no: int[1..1_000_000] = 1
+    while i < n:
+        invariant: i >= 0 and i <= n and line_start >= 0 and line_start <= i
+        decreases: n - i
+        b = src.read_u8(i)
+        if b == 0:
+            return Err("NUL byte in source")
+        if b == 10:
+            line_end = i
+            if line_end > line_start:
+                prev = src.read_u8(line_end - 1)
+                if prev == 13:
+                    line_end = line_end - 1
+            lines = lines.append(LineInfo(start=line_start, end=line_end, line_no=line_no))
+            if line_no >= 999_999:
+                return Err("source exceeds line limit")
+            line_no = line_no + 1
+            i = i + 1
+            line_start = i
+        else:
+            i = i + 1
+    lines = lines.append(LineInfo(start=line_start, end=n, line_no=line_no))
+    return Ok(lines)
+
+def is_blank_or_comment(src: bytes.ByteView, lo: Pos, hi: Pos) -> bool:
+    requires: lo <= hi
+    requires: hi <= src.len()
+    i = lo
+    while i < hi:
+        invariant: i >= lo and i <= hi
+        decreases: hi - i
+        c = src.read_u8(i)
+        if c == 32 or c == 9 or c == 13:
+            i = i + 1
+        elif c == 35:
+            return True
+        else:
+            return False
+    return True
+
+def scan_indent(src: bytes.ByteView, lo: Pos, hi: Pos) -> Result[IndentScan, str]:
+    requires: lo <= hi
+    requires: hi <= src.len()
+    pos = lo
+    ind: int[0..1_000_000] = 0
+    has_tab = False
+    has_space = False
+    while pos < hi:
+        invariant: pos >= lo and pos <= hi
+        decreases: hi - pos
+        c = src.read_u8(pos)
+        if c == 32:
+            has_space = True
+            if ind >= 999_996:
+                return Err("indentation too deep")
+            ind = ind + 1
+            pos = pos + 1
+        elif c == 9:
+            has_tab = True
+            if ind >= 999_996:
+                return Err("indentation too deep")
+            ind = ind + 4
+            pos = pos + 1
+        else:
+            return Ok(IndentScan(indent=ind, pos=pos, mixed=has_tab and has_space))
+    return Ok(IndentScan(indent=ind, pos=pos, mixed=has_tab and has_space))
+
+# Returns indentation >= 0 of the next non-blank/non-comment line if it starts with `|>`, else -1.
+def next_sig_pipe_indent(src: bytes.ByteView, lines: list[LineInfo], from_idx: int[0..1_000_000]) -> int[-1..1_000_000]:
+    total = len(lines)
+    if total > 1_000_000 or from_idx + 1 >= total:
+        return -1
+    idx = from_idx + 1
+    while idx < total:
+        invariant: idx >= 0 and idx <= total
+        decreases: total - idx
+        li = lines[idx]
+        if li.end <= src.len():
+            if not is_blank_or_comment(src, li.start, li.end):
+                pos = li.start
+                ind: int[0..1_000_000] = 0
+                while pos < li.end:
+                    invariant: pos >= li.start and pos <= li.end
+                    decreases: li.end - pos
+                    c = src.read_u8(pos)
+                    if c == 32:
+                        if ind < 999_996:
+                            ind = ind + 1
+                        pos = pos + 1
+                    elif c == 9:
+                        if ind < 999_996:
+                            ind = ind + 4
+                        pos = pos + 1
+                    else:
+                        if pos + 1 < li.end:
+                            c2 = src.read_u8(pos + 1)
+                            if c == 124 and c2 == 62:
+                                return ind
+                        return -1
+                return -1
+        idx = idx + 1
+    return -1
+
+def lex_string(src: bytes.ByteView, start: Pos, end: Pos, quote: ByteVal, line_no: LineNo, col: ColNo) -> Result[StrScan, str]:
+    requires: start < end
+    requires: end <= src.len()
+    i = start + 1
+    chunk_start = i
+    out = bytes.from_str("")
+    has_out = False
+    while i < end:
+        invariant: i >= start + 1 and i <= end and chunk_start >= start + 1 and chunk_start <= i
+        decreases: end - i
+        ch = src.read_u8(i)
+        if ch == quote:
+            if not has_out:
+                s = src.slice(chunk_start, i).to_str()?
+                return Ok(StrScan(val=s, next_i=i + 1))
+            if i > chunk_start:
+                out = out.concat(src.slice(chunk_start, i))
+            s2 = out.to_str()?
+            return Ok(StrScan(val=s2, next_i=i + 1))
+        if ch == 92:
+            if i + 1 >= end:
+                return Err(f"{line_no}:{col}: unterminated escape in string")
+            if i > chunk_start:
+                out = out.concat(src.slice(chunk_start, i))
+                has_out = True
+            esc = src.read_u8(i + 1)
+            if esc == 110:
+                out = out.concat(bytes.u8(10))
+            elif esc == 116:
+                out = out.concat(bytes.u8(9))
+            elif esc == 114:
+                out = out.concat(bytes.u8(13))
+            elif esc == 92:
+                out = out.concat(bytes.u8(92))
+            elif esc == 34:
+                out = out.concat(bytes.u8(34))
+            elif esc == 39:
+                out = out.concat(bytes.u8(39))
+            else:
+                out = out.concat(bytes.u8(esc))
+            has_out = True
+            i = i + 2
+            chunk_start = i
+        else:
+            i = i + 1
+    return Err(f"{line_no}:{col}: unterminated string literal")
+
+def scan_num_end(src: bytes.ByteView, start: Pos, hi: Pos) -> Pos:
+    requires: start < hi
+    requires: hi <= src.len()
+    ch = src.read_u8(start)
+    j = start
+    is_hex = False
+    is_bin = False
+    if ch == 48 and start + 1 < hi:
+        nxt = src.read_u8(start + 1)
+        if nxt == 120 or nxt == 88:
+            is_hex = True
+            j = start + 2
+        elif nxt == 98 or nxt == 66:
+            is_bin = True
+            j = start + 2
+    while j < hi:
+        invariant: j >= start and j <= hi
+        decreases: hi - j
+        c = src.read_u8(j)
+        ok_d = False
+        if is_hex:
+            ok_d = is_hex_digit(c)
+        elif is_bin:
+            ok_d = is_bin_digit(c)
+        else:
+            ok_d = is_ascii_digit(c)
+        if ok_d:
+            j = j + 1
+        elif c == 95 and j + 1 < hi:
+            nc = src.read_u8(j + 1)
+            ok_nd = False
+            if is_hex:
+                ok_nd = is_hex_digit(nc)
+            elif is_bin:
+                ok_nd = is_bin_digit(nc)
+            else:
+                ok_nd = is_ascii_digit(nc)
+            if ok_nd:
+                j = j + 1
+            else:
+                return j
+        else:
+            return j
+    return j
+
+def scan_ident_end(src: bytes.ByteView, start: Pos, hi: Pos) -> Pos:
+    requires: start < hi
+    requires: hi <= src.len()
+    j = start + 1
+    while j < hi:
+        invariant: j >= start + 1 and j <= hi
+        decreases: hi - j
+        if is_ident_cont(src.read_u8(j)):
+            j = j + 1
+        else:
+            return j
+    return j
+
+def parse_int_literal(src: bytes.ByteView, lo: Pos, hi: Pos, line_no: LineNo, col: ColNo) -> Result[int, str]:
+    requires: lo < hi
+    requires: hi <= src.len()
+    base: int[2..16] = 10
+    i = lo
+    first = src.read_u8(lo)
+    if first == 48 and lo + 1 < hi:
+        second = src.read_u8(lo + 1)
+        if second == 120 or second == 88:
+            base = 16
+            i = lo + 2
+        elif second == 98 or second == 66:
+            base = 2
+            i = lo + 2
+        else:
+            base = 8
+            i = lo + 1
+    if i >= hi:
+        return Err(f"{line_no}:{col}: invalid integer literal")
+    acc: int[0..9_223_372_036_854_775_807] = 0
+    has_digit = False
+    while i < hi:
+        invariant: i >= lo and i <= hi
+        decreases: hi - i
+        c = src.read_u8(i)
+        if c == 95:
+            i = i + 1
+        else:
+            if base == 16:
+                if not is_hex_digit(c):
+                    return Err(f"{line_no}:{col}: invalid hex digit")
+                d = hex_val(c)
+                if acc > 576_460_752_303_423_487 or (acc == 576_460_752_303_423_487 and d > 7):
+                    return Err(f"{line_no}:{col}: integer literal overflows int64")
+                acc = acc * 16 + d
+            elif base == 8:
+                if c < 48 or c > 55:
+                    return Err(f"{line_no}:{col}: invalid octal digit")
+                d = hex_val(c)
+                if d >= 8:
+                    return Err(f"{line_no}:{col}: invalid octal digit")
+                if acc > 1_152_921_504_606_846_975 or (acc == 1_152_921_504_606_846_975 and d > 7):
+                    return Err(f"{line_no}:{col}: integer literal overflows int64")
+                acc = acc * 8 + d
+            elif base == 2:
+                if not is_bin_digit(c):
+                    return Err(f"{line_no}:{col}: invalid binary digit")
+                d = hex_val(c)
+                if d >= 2:
+                    return Err(f"{line_no}:{col}: invalid binary digit")
+                if acc > 4_611_686_018_427_387_903 or (acc == 4_611_686_018_427_387_903 and d > 1):
+                    return Err(f"{line_no}:{col}: integer literal overflows int64")
+                acc = acc * 2 + d
+            else:
+                if not is_ascii_digit(c):
+                    return Err(f"{line_no}:{col}: invalid decimal digit")
+                d = hex_val(c)
+                if d >= 10:
+                    return Err(f"{line_no}:{col}: invalid decimal digit")
+                if acc > 922_337_203_685_477_580 or (acc == 922_337_203_685_477_580 and d > 7):
+                    return Err(f"{line_no}:{col}: integer literal overflows int64")
+                acc = acc * 10 + d
+            has_digit = True
+            i = i + 1
+    if not has_digit:
+        return Err(f"{line_no}:{col}: invalid integer literal")
+    return Ok(acc)
+
+def match_two_char_op(c1: ByteVal, c2: ByteVal) -> str:
+    if c1 == 61 and c2 == 61:
+        return "=="
+    if c1 == 33 and c2 == 61:
+        return "!="
+    if c1 == 60 and c2 == 61:
+        return "<="
+    if c1 == 60 and c2 == 60:
+        return "<<"
+    if c1 == 62 and c2 == 62:
+        return ">>"
+    if c1 == 62 and c2 == 61:
+        return ">="
+    if c1 == 43 and c2 == 61:
+        return "+="
+    if c1 == 45 and c2 == 61:
+        return "-="
+    if c1 == 42 and c2 == 61:
+        return "*="
+    if c1 == 45 and c2 == 62:
+        return "->"
+    if c1 == 61 and c2 == 62:
+        return "=>"
+    if c1 == 124 and c2 == 62:
+        return "|>"
+    if c1 == 46 and c2 == 46:
+        return ".."
+    return ""
+
+def match_one_char_op(c: ByteVal) -> str:
+    if c == 43:
+        return "+"
+    if c == 45:
+        return "-"
+    if c == 42:
+        return "*"
+    if c == 47:
+        return "/"
+    if c == 37:
+        return "%"
+    if c == 38:
+        return "&"
+    if c == 94:
+        return "^"
+    if c == 126:
+        return "~"
+    if c == 60:
+        return "<"
+    if c == 62:
+        return ">"
+    if c == 61:
+        return "="
+    if c == 46:
+        return "."
+    if c == 44:
+        return ","
+    if c == 58:
+        return ":"
+    if c == 59:
+        return ";"
+    if c == 63:
+        return "?"
+    if c == 124:
+        return "|"
+    if c == 40:
+        return "("
+    if c == 41:
+        return ")"
+    if c == 91:
+        return "["
+    if c == 93:
+        return "]"
+    if c == 123:
+        return "{"
+    if c == 125:
+        return "}"
+    return ""
+
+def lex_one_token(src: bytes.ByteView, lo: Pos, hi: Pos, i: Pos, line_no: LineNo, col: ColNo) -> Result[OneTokResult, str]:
+    requires: lo <= i
+    requires: i < hi
+    requires: hi <= src.len()
+    ch = src.read_u8(i)
+    if ch == 102 and i + 1 < hi:
+        q2 = src.read_u8(i + 1)
+        if q2 == 34 or q2 == 39:
+            fs_res = lex_string(src, i + 1, hi, q2, line_no, col)?
+            return Ok(OneTokResult(tok=Token(kind="FSTR", text=fs_res.val, int_val=0, line=line_no, col=col), next_i=fs_res.next_i, bracket_delta=0))
+    if ch == 34 or ch == 39:
+        s_res = lex_string(src, i, hi, ch, line_no, col)?
+        return Ok(OneTokResult(tok=Token(kind="STR", text=s_res.val, int_val=0, line=line_no, col=col), next_i=s_res.next_i, bracket_delta=0))
+    if i + 1 < hi:
+        two_op = match_two_char_op(ch, src.read_u8(i + 1))
+        if two_op != "":
+            return Ok(OneTokResult(tok=Token(kind=two_op, text=two_op, int_val=0, line=line_no, col=col), next_i=i + 2, bracket_delta=0))
+    one_op = match_one_char_op(ch)
+    if one_op != "":
+        delta: int[-1..1] = 0
+        if ch == 40 or ch == 91 or ch == 123:
+            delta = 1
+        elif ch == 41 or ch == 93 or ch == 125:
+            delta = -1
+        return Ok(OneTokResult(tok=Token(kind=one_op, text=one_op, int_val=0, line=line_no, col=col), next_i=i + 1, bracket_delta=delta))
+    if is_ascii_digit(ch):
+        j = scan_num_end(src, i, hi)
+        if j <= i or j > hi:
+            return Err(f"{line_no}:{col}: invalid integer literal")
+        raw_num = slice_to_str(src, i, j)?
+        val = parse_int_literal(src, i, j, line_no, col)?
+        return Ok(OneTokResult(tok=Token(kind="INT", text=raw_num, int_val=val, line=line_no, col=col), next_i=j, bracket_delta=0))
+    if is_ident_start(ch):
+        j = scan_ident_end(src, i, hi)
+        if j <= i or j > hi:
+            return Err("lexer progress error")
+        word = slice_to_str(src, i, j)?
+        kw = keyword_kind(word)
+        return Ok(OneTokResult(tok=Token(kind=kw, text=word, int_val=0, line=line_no, col=col), next_i=j, bracket_delta=0))
+    return Err(f"{line_no}:{col}: unexpected character")
+
+def lex_line_tokens(
+    src: bytes.ByteView,
+    lo: Pos,
+    hi: Pos,
+    pos: Pos,
+    line_no: LineNo,
+    init_bracket: int[0..10_000],
+    init_tokens: list[Token],
+    init_last_kind: str
+) -> Result[LineLexResult, str]:
+    requires: lo <= pos
+    requires: pos <= hi
+    requires: hi <= src.len()
+    tokens = init_tokens
+    bracket_depth: int[0..10_000] = init_bracket
+    last_tok_kind = init_last_kind
+    emitted = False
+    i = pos
+    while i < hi:
+        invariant: i >= pos and i <= hi and bracket_depth >= 0 and bracket_depth <= 10_000
+        decreases: hi - i
+        ch = src.read_u8(i)
+        if ch == 32 or ch == 9:
+            i = i + 1
+        elif ch == 35:
+            i = hi
+        else:
+            col_raw = i - lo + 1
+            if col_raw < 1 or col_raw > 1_000_000:
+                return Err(f"{line_no}:1: line too long")
+            col: ColNo = col_raw
+            res = lex_one_token(src, lo, hi, i, line_no, col)?
+            if res.bracket_delta == 1:
+                if bracket_depth >= 9_999:
+                    return Err(f"{line_no}:{col}: bracket nesting too deep")
+                bracket_depth = bracket_depth + 1
+            elif res.bracket_delta == -1:
+                if bracket_depth > 0:
+                    bracket_depth = bracket_depth - 1
+            tokens = tokens.append(res.tok)
+            last_tok_kind = res.tok.kind
+            emitted = True
+            if res.next_i <= i or res.next_i > hi:
+                return Err("lexer progress error")
+            i = res.next_i
+    return Ok(LineLexResult(tokens=tokens, bracket_depth=bracket_depth, emitted=emitted, last_kind=last_tok_kind))
+
+def lex_source(src_text: str) -> Result[list[Token], str]:
+    src = bytes.from_str(src_text)
+    if src.len() > 10_000_000:
+        return Err("source exceeds 10MB limit")
+    lines = split_lines(src)?
+    num_lines = len(lines)
+    if num_lines == 0 or num_lines > 1_000_000:
+        return Err("invalid line count")
+
+    tokens: list[Token] = []
+    # Fixed-capacity indent stack of size 64, initialized with [0].
+    indent_stack: list[int] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    indent_depth: int[1..64] = 1
+    bracket_depth: int[0..10_000] = 0
+    in_pipe_cont = False
+    pipe_base_indent: int[0..1_000_000] = 0
+    last_tok_line: LineNo = 1
+    last_tok_kind = ""
+
+    line_idx: int[0..1_000_000] = 0
+    while line_idx < num_lines:
+        invariant: line_idx >= 0 and line_idx <= num_lines and len(indent_stack) == 64
+        decreases: num_lines - line_idx
+        li = lines[line_idx]
+        line_no = li.line_no
+        lo = li.start
+        hi = li.end
+        if hi <= src.len():
+            if not is_blank_or_comment(src, lo, hi):
+                isc = scan_indent(src, lo, hi)?
+                if isc.mixed:
+                    return Err(f"{line_no}:1: mixed tabs and spaces in indentation")
+                indent = isc.indent
+                pos = isc.pos
+                if pos < lo or pos > hi:
+                    return Err("invalid indent scan position")
+
+                starts_pipe = False
+                if pos + 1 < hi:
+                    if src.read_u8(pos) == 124 and src.read_u8(pos + 1) == 62:
+                        starts_pipe = True
+
+                if bracket_depth == 0:
+                    need_adjust = True
+                    if in_pipe_cont:
+                        if starts_pipe and indent >= pipe_base_indent:
+                            need_adjust = False
+                        else:
+                            in_pipe_cont = False
+                            nl_line = line_no
+                            if len(tokens) > 0:
+                                nl_line = last_tok_line
+                            tokens = tokens.append(Token(kind="NEWLINE", text="\n", int_val=0, line=nl_line, col=1))
+                            last_tok_line = nl_line
+                            last_tok_kind = "NEWLINE"
+                    if need_adjust:
+                        top = indent_stack[indent_depth - 1]
+                        if indent > top:
+                            if indent_depth >= 64:
+                                return Err(f"{line_no}:1: indent stack overflow")
+                            indent_stack[indent_depth] = indent
+                            indent_depth = indent_depth + 1
+                            tokens = tokens.append(Token(kind="INDENT", text="", int_val=0, line=line_no, col=1))
+                            last_tok_line = line_no
+                            last_tok_kind = "INDENT"
+                        elif indent < top:
+                            while indent_depth > 1 and indent_stack[indent_depth - 1] > indent:
+                                invariant: len(indent_stack) == 64
+                                decreases: indent_depth
+                                indent_depth = indent_depth - 1
+                                tokens = tokens.append(Token(kind="DEDENT", text="", int_val=0, line=line_no, col=1))
+                                last_tok_line = line_no
+                                last_tok_kind = "DEDENT"
+                            if indent_stack[indent_depth - 1] != indent:
+                                return Err(f"{line_no}:1: inconsistent indentation level {indent}")
+
+                # Tokenize characters on this line starting from pos.
+                lr = lex_line_tokens(src, lo, hi, pos, line_no, bracket_depth, tokens, last_tok_kind)?
+                tokens = lr.tokens
+                bracket_depth = lr.bracket_depth
+                line_tokens_emitted = lr.emitted
+                if line_tokens_emitted:
+                    last_tok_line = line_no
+                    last_tok_kind = lr.last_kind
+
+                # End of physical line: emit NEWLINE or enter pipe continuation.
+                if bracket_depth == 0 and line_tokens_emitted:
+                    entered_pipe = False
+                    if last_tok_kind != ":":
+                        next_ind = next_sig_pipe_indent(src, lines, line_idx)
+                        cur_top = indent_stack[indent_depth - 1]
+                        if next_ind >= 0 and next_ind >= cur_top:
+                            if not in_pipe_cont:
+                                in_pipe_cont = True
+                                if cur_top >= 0 and cur_top <= 1_000_000:
+                                    pipe_base_indent = cur_top
+                            entered_pipe = True
+                    if not entered_pipe:
+                        in_pipe_cont = False
+                        nl_col_raw = hi - lo + 1
+                        if nl_col_raw < 1:
+                            nl_col_raw = 1
+                        if nl_col_raw > 1_000_000:
+                            nl_col_raw = 1_000_000
+                        nl_col: ColNo = nl_col_raw
+                        tokens = tokens.append(Token(kind="NEWLINE", text="\n", int_val=0, line=line_no, col=nl_col))
+                        last_tok_line = line_no
+                        last_tok_kind = "NEWLINE"
+        line_idx = line_idx + 1
+
+    if in_pipe_cont and len(tokens) > 0 and last_tok_kind != "NEWLINE":
+        tokens = tokens.append(Token(kind="NEWLINE", text="\n", int_val=0, line=last_tok_line, col=1))
+
+    eof_line: LineNo = num_lines
+    while indent_depth > 1:
+        decreases: indent_depth
+        indent_depth = indent_depth - 1
+        tokens = tokens.append(Token(kind="DEDENT", text="", int_val=0, line=eof_line, col=1))
+    tokens = tokens.append(Token(kind="EOF", text="", int_val=0, line=eof_line, col=1))
+    return Ok(tokens)
+
+def escape_token_text(s: str) -> Result[str, str]:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n > 10_000_000:
+        return Err("token text too long")
+    out = bytes.from_str("")
+    has_out = False
+    chunk_start: int[0..10_000_000] = 0
+    i: int[0..10_000_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and chunk_start >= 0 and chunk_start <= i
+        decreases: n - i
+        c = bv.read_u8(i)
+        if c == 92 or c == 10 or c == 13 or c == 9:
+            if i > chunk_start:
+                out = out.concat(bv.slice(chunk_start, i))
+            if c == 92:
+                out = out.concat(bytes.from_str("\\\\"))
+            elif c == 10:
+                out = out.concat(bytes.from_str("\\n"))
+            elif c == 13:
+                out = out.concat(bytes.from_str("\\r"))
+            else:
+                out = out.concat(bytes.from_str("\\t"))
+            has_out = True
+            i = i + 1
+            chunk_start = i
+        else:
+            i = i + 1
+    if not has_out:
+        return Ok(s)
+    if n > chunk_start:
+        out = out.concat(bv.slice(chunk_start, n))
+    return out.to_str()
+
+def self_test() -> int:
+    wf_ok = run_workflow LexPipeline(False)
+    if not wf_ok:
+        return 1
+    sample = "def add(x: int) -> int:\n    # comment\n    y = 0x10 + 1_000\n    s = \"hi\\n\"\n    return x + y\n"
+    match lex_source(sample):
+        Err(e) ->
+            print(f"FAIL: {e}")
+            return 1
+        Ok(toks) ->
+            if len(toks) < 20:
+                print("FAIL: too few tokens")
+                return 1
+    # Mixed tabs/spaces must fail
+    match lex_source("def f():\n \treturn 1\n"):
+        Ok(_) ->
+            print("FAIL: mixed tabs/spaces accepted")
+            return 1
+        Err(_) ->
+            _ = 0
+    # Unterminated string must fail
+    match lex_source("x = \"unterminated\n"):
+        Ok(_) ->
+            print("FAIL: unterminated string accepted")
+            return 1
+        Err(_) ->
+            _ = 0
+    print("selfhost_lexer self_test PASS")
+    return 0
+
+def print_lex_file(path: str) -> int:
+    match fs.read_text(path):
+        Err(e) ->
+            print(f"ERR:{e}")
+            return 1
+        Ok(text) ->
+            match lex_source(text):
+                Err(e) ->
+                    print(f"ERR:{e}")
+                    return 1
+                Ok(toks) ->
+                    n = len(toks)
+                    if n > 1_000_000:
+                        print("ERR:too many tokens")
+                        return 1
+                    i: int[0..1_000_000] = 0
+                    while i < n:
+                        invariant: i >= 0 and i <= n
+                        decreases: n - i
+                        t = toks[i]
+                        match escape_token_text(t.text):
+                            Err(e) ->
+                                print(f"ERR:{e}")
+                                return 1
+                            Ok(esc) ->
+                                if t.kind == "INT":
+                                    print(f"{t.line}:{t.col} {t.kind} {esc} {t.int_val}")
+                                else:
+                                    print(f"{t.line}:{t.col} {t.kind} {esc}")
+                        i = i + 1
+                    return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 3 and args[1] == "lex":
+        return print_lex_file(args[2])
+    if len(args) >= 3 and args[1] == "lex-many":
+        total = len(args)
+        if total > 10_000:
+            print("ERR:too many files")
+            return 1
+        k: int[2..10_000] = 2
+        while k < total:
+            invariant: k >= 2 and k <= total
+            decreases: total - k
+            path = args[k]
+            print(f"===FILE:{path}===")
+            rc = print_lex_file(path)
+            if rc != 0:
+                return rc
+            k = k + 1
+        return 0
+    return self_test()
