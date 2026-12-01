@@ -4435,6 +4435,21 @@ def f(mut b: MapBox) -> int:
 `,
 			want: "div_nonzero",
 		},
+		{
+			name: "contained aliased map fields break entity invariant",
+			src: `
+entity MapPair:
+    m1: map[str, int]
+    m2: map[str, int]
+    invariant: len(m2) > 0
+
+def f(mut rows: list[MapPair]) -> int:
+    if len(rows) > 0:
+        _ = rows[0].m1.delete("a")
+    return 0
+`,
+			want: "entity_element_invariant_1",
+		},
 	}
 	for _, tc := range neg {
 		t.Run(tc.name, func(t *testing.T) {
