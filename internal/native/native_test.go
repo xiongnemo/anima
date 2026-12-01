@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -448,7 +449,7 @@ func run(t *testing.T, name, src string, more ...string) (onVM, onNative string)
 	}
 	if len(more) > 0 {
 		args := append([]string{"-std=c11", "-O2", "-w", cFile}, more...)
-		args = append(args, "-lpthread", "-lssl", "-lcrypto", "-o", bin)
+		args = append(args, "-Wl,-Bstatic", "-lgc", "-Wl,-Bdynamic", "-lpthread", "-lssl", "-lcrypto", "-o", bin)
 		if out, err := exec.Command("gcc", args...).CombinedOutput(); err != nil {
 			t.Fatalf("gcc: %v\n%s", err, out)
 		}
@@ -579,4 +580,113 @@ int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void
 	if onVM != "40\n" || onNative != "40\n" {
 		t.Errorf("VM printed %q, native %q, want %q", onVM, onNative, "40\n")
 	}
+}
+
+// A native program gives back what it no longer holds, made on one thread
+// or on many: each of these makes some 200 MB and holds little of it at a
+// time.
+func TestNativeGivesBackWhatItNoLongerHolds(t *testing.T) {
+	for _, c := range []struct{ name, src, want string }{
+		{"views", `import std.bytes as bytes
+
+def main() -> int:
+    n: int[0..50000] = 0
+    seen = 0
+    kept = [0]
+    while n < 50000:
+        decreases: 50000 - n
+        v = bytes.random(4096)
+        s = "view " + str(v.len())
+        kept = [n, len(s)]
+        if v.len() == 4096 and seen < 50000:
+            seen += 1
+        n += 1
+    print(seen)
+    print(len(kept))
+    return 0
+`, "50000\n2\n"},
+		{"threads", `import std.concurrent as conc
+
+def churn(x: int) -> int:
+    i: int[0..2000] = 0
+    total: int[0..2000] = 0
+    keep = ["start"]
+    while i < 2000:
+        decreases: 2000 - i
+        s = "item " + str(x) + " " + str(i)
+        keep = [s, "pad"]
+        if len(keep) == 2 and total < 2000:
+            total += 1
+        i += 1
+    return total
+
+def feed(ch: conc.Channel[str], n: int) -> int:
+    k: int[0..500] = 0
+    while k < 500:
+        decreases: 500 - k
+        _ = ch.send("message " + str(n) + "/" + str(k))
+        k += 1
+    return k
+
+def main() -> int:
+    round: int[0..20] = 0
+    while round < 20:
+        decreases: 20 - round
+        xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        rs = conc.parallel_map(xs, (x) => churn(x))
+        print(len(rs))
+        round += 1
+    ch = conc.Channel[str](cap=64)
+    pool = conc.ThreadPool(4, 16)
+    f1 = pool.submit(() => feed(ch, 1))
+    f2 = pool.submit(() => feed(ch, 2))
+    got: int[0..1000] = 0
+    chars = 0
+    while got < 1000:
+        decreases: 1000 - got
+        match ch.recv():
+            Some(m) -> chars = len(m)
+            None -> got = got
+        got += 1
+    print(f1.await(), f2.await(), got)
+    pool.shutdown()
+    return 0
+`, strings.Repeat("16\n", 20) + "500 500 1000\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			prog, err := parser.Parse(c.name+".anm", c.src)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			info, err := sema.Check(prog)
+			if err != nil {
+				t.Fatalf("sema: %v", err)
+			}
+			if rep := spark.Verify(info); !rep.OK() {
+				t.Fatalf("spark: %v", rep.Errors())
+			}
+			bin := filepath.Join(t.TempDir(), c.name)
+			if err := BuildNative(info, bin, ""); err != nil {
+				t.Fatalf("build: %v", err)
+			}
+			cmd := exec.Command(bin)
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != c.want {
+				t.Fatalf("native: %v\n%s", err, out)
+			}
+			// A child's peak counts what it held before it ran the program
+			// (the test's own pages, when the child is forked with them), so
+			// the peak of a child that runs nothing is taken off.
+			if rss := maxrss(cmd) - maxrss(exec.Command("true")); rss > 64<<10 {
+				t.Fatalf("the program reached %d MB", rss>>10)
+			}
+		})
+	}
+}
+
+func maxrss(cmd *exec.Cmd) int64 {
+	if cmd.ProcessState == nil {
+		cmd.Run()
+	}
+	return cmd.ProcessState.SysUsage().(*syscall.Rusage).Maxrss
 }

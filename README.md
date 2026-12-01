@@ -53,7 +53,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 # Run on the bytecode VM
 ./anima run examples/secure_gateway.anm
 
-# Compile to a native executable (needs gcc and OpenSSL 3 headers)
+# Compile to a native executable (needs gcc, OpenSSL 3 headers and libgc: apt install libssl-dev libgc-dev)
 ./anima build -o /tmp/gateway examples/secure_gateway.anm && /tmp/gateway
 
 # Bytecode disassembly, UML views, FSP / PNML exports

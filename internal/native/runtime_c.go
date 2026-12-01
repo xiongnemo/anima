@@ -32,6 +32,58 @@ const runtimeHeader = `#define _POSIX_C_SOURCE 200809L
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/crypto.h>
+// Every value is the collector's (Boehm-Demers-Weiser): what no thread
+// can reach any more is given back, as on the VM. A thread is made with
+// GC_pthread_create (gc.h with GC_THREADS names pthread_create so), so its
+// stack is read for what it holds. What holds no pointer, text and bytes,
+// is made by an_bytes and not read.
+#define GC_THREADS
+#include <gc.h>
+#include <gc/gc_mark.h>
+#include <gc/gc_inline.h>
+static void *an_calloc(size_t m, size_t n) {
+    if (n != 0 && m > SIZE_MAX / n) {
+        fflush(stdout);
+        fprintf(stderr, "anima panic: out of memory\n");
+        exit(1);
+    }
+    return GC_MALLOC(m * n);
+}
+static void *an_bytes(size_t n) {
+    void *p = GC_MALLOC_ATOMIC(n);
+    if (p) memset(p, 0, n);
+    return p;
+}
+// GC_REALLOC and GC_FREE take the collector's lock, which every thread
+// then waits on: what grows is copied, and what is let go is left to the
+// collector.
+static void *an_realloc(void *p, size_t n) {
+    if (!p) return GC_MALLOC(n);
+    size_t have;
+    int kind = GC_get_kind_and_size(p, &have);
+    if (n <= have) return p;
+    void *q = kind == GC_I_PTRFREE ? an_bytes(n) : GC_MALLOC(n);
+    if (q) memcpy(q, p, have);
+    return q;
+}
+// One thread marks: with a marker for each core, the markers wait on each
+// other more than they mark (a pool of 16 threads making texts took three
+// times as long). The heap starts at 4 MB, not at a size it outgrows at
+// once. GC_MARKERS set by whoever runs the program is taken; set here, it
+// is not left for the program to read.
+static void an_gc_start(void) {
+    bool ours = getenv("GC_MARKERS") == NULL;
+    if (ours) setenv("GC_MARKERS", "1", 1);
+    GC_INIT();
+    if (ours) unsetenv("GC_MARKERS");
+    GC_expand_hp(4 << 20);
+}
+#define malloc(n) GC_MALLOC(n)
+#define calloc(m, n) an_calloc(m, n)
+#define realloc(p, n) an_realloc(p, n)
+#define free(p) ((void)(p))
+#define strdup(s) GC_STRDUP(s)
+#define strndup(s, n) GC_STRNDUP(s, n)
 
 typedef enum {
     VAL_VOID = 0,
@@ -464,7 +516,7 @@ static void buf_put(AnimaBuf *b, const char *s) {
     size_t n = strlen(s);
     if (b->len + n + 1 > b->cap) {
         b->cap = (b->len + n + 1) * 2;
-        b->p = realloc(b->p, b->cap);
+        b->p = b->p ? realloc(b->p, b->cap) : an_bytes(b->cap);
     }
     memcpy(b->p + b->len, s, n + 1);
     b->len += n;
@@ -473,7 +525,7 @@ static void buf_put(AnimaBuf *b, const char *s) {
 static void buf_putn(AnimaBuf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
         b->cap = (b->len + n + 1) * 2;
-        b->p = realloc(b->p, b->cap);
+        b->p = b->p ? realloc(b->p, b->cap) : an_bytes(b->cap);
     }
     memcpy(b->p + b->len, s, n);
     b->len += n;
@@ -598,7 +650,7 @@ static AnimaVal v_str_cat(AnimaVal a, AnimaVal b) {
     char *sa = v_to_cstr(a);
     char *sb = v_to_cstr(b);
     size_t la = strlen(sa), lb = strlen(sb);
-    char *out = malloc(la + lb + 1);
+    char *out = an_bytes(la + lb + 1);
     memcpy(out, sa, la);
     memcpy(out + la, sb, lb + 1);
     free(sa); free(sb);
@@ -801,7 +853,7 @@ static AnimaVal bytes_from_str(const char *s) {
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_BYTEVIEW;
     h->bytes_len = strlen(s);
-    h->bytes = malloc(h->bytes_len + 1);
+    h->bytes = an_bytes(h->bytes_len + 1);
     memcpy(h->bytes, s, h->bytes_len + 1);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h; return v;
 }
@@ -824,7 +876,7 @@ static AnimaVal bytes_from_hex(const char *hx) {
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_BYTEVIEW;
     h->bytes_len = n;
-    h->bytes = calloc(n + 1, 1);
+    h->bytes = an_bytes(n + 1);
     for (size_t i = 0; i < n; i++) {
         h->bytes[i] = (uint8_t)((hex_nibble(hx[2*i]) << 4) | hex_nibble(hx[2*i+1]));
     }
@@ -853,7 +905,7 @@ static AnimaVal bytes_view(const uint8_t *p, size_t n) {
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_BYTEVIEW;
     h->bytes_len = n;
-    h->bytes = calloc(n + 1, 1);
+    h->bytes = an_bytes(n + 1);
     if (p && n > 0) memcpy(h->bytes, p, n);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h; return v;
 }
@@ -896,7 +948,7 @@ static AnimaVal bytes_concat(AnimaVal a, AnimaVal b) {
 
 static AnimaVal bytes_to_hex(AnimaVal a) {
     size_t n = is_view(a) ? a.u.hdl->bytes_len : 0;
-    char *t = malloc(2 * n + 1);
+    char *t = an_bytes(2 * n + 1);
     for (size_t i = 0; i < n; i++) snprintf(t + 2 * i, 3, "%02x", a.u.hdl->bytes[i]);
     t[2 * n] = '\0';
     AnimaVal r = v_str(t);
@@ -945,7 +997,7 @@ static void hdl_close(AnimaVal hv);
 #define ERR_TEXT_NUL "text holds a NUL"
 static AnimaVal text_read(const char *p, size_t n) {
     if (n > 0 && memchr(p, '\0', n)) return v_err(ERR_TEXT_NUL);
-    char *t = malloc(n + 1);
+    char *t = an_bytes(n + 1);
     if (n > 0) memcpy(t, p, n);
     t[n] = '\0';
     AnimaVal r = v_ok(v_str(t));
@@ -974,7 +1026,7 @@ typedef struct { char **v; size_t n; } HttpVals;
 
 static void http_vals_add(HttpVals *vs, const char *s, size_t len) {
     vs->v = realloc(vs->v, (vs->n + 1) * sizeof(char *));
-    char *c = malloc(len + 1);
+    char *c = an_bytes(len + 1);
     if (len > 0) memcpy(c, s, len);
     c[len] = '\0';
     vs->v[vs->n++] = c;
@@ -2266,7 +2318,7 @@ static AnimaVal sock_no_host(const char *op, const char *host) {
 // host:port as Go joins them: an address with a colon goes in [ ].
 static char *sock_joined(const char *host, int64_t port) {
     size_t cap = strlen(host) + 32;
-    char *out = malloc(cap);
+    char *out = an_bytes(cap);
     snprintf(out, cap, strchr(host, ':') ? "[%s]:%lld" : "%s:%lld", host, (long long)port);
     return out;
 }
@@ -2299,7 +2351,7 @@ static AnimaVal sock_handle(HandleKind kind, int fd, const char *net, bool peer)
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = kind; h->fd = fd;
     size_t cap = strlen(net) + strlen(local) + strlen(remote) + 8;
-    h->where = malloc(cap);
+    h->where = an_bytes(cap);
     if (peer) snprintf(h->where, cap, "%s %s->%s", net, local, remote);
     else snprintf(h->where, cap, "%s %s", net, local);
     AnimaVal v = {0}; v.kind = VAL_HANDLE; v.u.hdl = h;
@@ -2463,7 +2515,7 @@ static AnimaVal hdl_stream_recv(AnimaVal hv, int64_t max_b) {
     if (max_b < 1) max_b = 1;
     if (max_b > SOCK_MAX_RECV_TEXT) max_b = SOCK_MAX_RECV_TEXT;
     int64_t deadline = mono_ms() + SOCK_IO_MS;
-    char *buf = malloc((size_t)max_b);
+    char *buf = an_bytes((size_t)max_b);
     for (;;) {
         ssize_t n = recv(h->fd, buf, (size_t)max_b, 0);
         if (n > 0) {
@@ -2564,7 +2616,7 @@ static AnimaVal hdl_udp_recv_from(AnimaVal hv, int64_t max_b, int64_t timeout_ms
     if (max_b < 1) max_b = 1;
     if (max_b > SOCK_MAX_DATAGRAM) max_b = SOCK_MAX_DATAGRAM;
     int64_t deadline = mono_ms() + timeout_ms;
-    uint8_t *buf = malloc((size_t)max_b);
+    uint8_t *buf = an_bytes((size_t)max_b);
     for (;;) {
         // A time that is up is up, whatever waits to be read.
         if (mono_ms() >= deadline) { free(buf); return sock_err("read", h->where, NULL, 0); }
@@ -2661,8 +2713,12 @@ static __thread struct {
 static void tls_why(const char *a, const char *b, const char *c, const char *d) {
     AnimaBuf w = {0};
     buf_put(&w, a); buf_put(&w, b); buf_put(&w, c); buf_put(&w, d);
-    free(tls_seen.why);
-    tls_seen.why = w.p;
+    // The collector does not read a thread's own variables: what one holds
+    // is kept until it is freed.
+    char *why = GC_MALLOC_ATOMIC_UNCOLLECTABLE(w.len + 1);
+    memcpy(why, w.p, w.len + 1);
+    GC_FREE(tls_seen.why);
+    tls_seen.why = why;
 }
 
 // A time as Go writes it (RFC 3339): Z for UTC, +hh:mm otherwise.
@@ -2946,12 +3002,12 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
             AnimaBuf why = {0};
             buf_put(&why, "tls: failed to verify certificate: x509: ");
             buf_put(&why, heard);
-            free(heard);
+            GC_FREE(heard);
             AnimaVal refused = http_late_or(who, deadline, why.p, NULL);
             free(why.p);
             return refused;
         }
-        free(heard);
+        GC_FREE(heard);
     }
 
     // The request is as long as its path and body make it.
@@ -3003,7 +3059,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
     free(req.p);
 
     size_t cap = 8192, total = 0;
-    char *raw = malloc(cap);
+    char *raw = an_bytes(cap);
     HttpAnswer ans = {0};
     int got = HTTP_MORE;
     while (!timed_out) {
@@ -3827,7 +3883,7 @@ static char *json_as_msg(const char *fmt, ...) {
     va_copy(aq, ap);
     int n = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    char *out = malloc((size_t)n + 1);
+    char *out = an_bytes((size_t)n + 1);
     vsnprintf(out, (size_t)n + 1, fmt, aq);
     va_end(aq);
     return out;
