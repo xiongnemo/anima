@@ -472,6 +472,26 @@ def main() -> int:
 	}
 }
 
+func TestIntermediateIntegerOverflowRejected(t *testing.T) {
+	src := `
+protocol IntOverflow:
+    role Node(1):
+        state x: int[0..1] = 0
+    network: async
+    bound: 3
+    action Node.wrap(self):
+        self.x = (9223372036854775807 + 1) + 9223372036854775807 + 1
+    invariant Dummy:
+        forall n in Node: n.x >= 0
+def main() -> int:
+    return 0
+`
+	rep := checkProto(t, src)
+	if rep.OK() {
+		t.Fatalf("expected intermediate int64 overflow to fail verification")
+	}
+}
+
 func TestProtocolSemaErrors(t *testing.T) {
 	cases := []struct {
 		name string

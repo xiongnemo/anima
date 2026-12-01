@@ -3,6 +3,7 @@ package dist
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -1187,6 +1188,9 @@ func (cp *compiledProto) evalExpr(s *state, e ast.Expr, nodeEnv map[string]int, 
 		}
 		switch x.Op {
 		case "-":
+			if v == math.MinInt64 {
+				return 0, fmt.Errorf("integer overflow in unary '-'")
+			}
 			return -v, nil
 		case "not":
 			if v == 0 {
@@ -1245,19 +1249,41 @@ func (cp *compiledProto) evalExpr(s *state, e ast.Expr, nodeEnv map[string]int, 
 		}
 		switch x.Op {
 		case "+":
+			if (rv > 0 && lv > math.MaxInt64-rv) || (rv < 0 && lv < math.MinInt64-rv) {
+				return 0, fmt.Errorf("integer overflow in %d + %d", lv, rv)
+			}
 			return lv + rv, nil
 		case "-":
+			if (rv < 0 && lv > math.MaxInt64+rv) || (rv > 0 && lv < math.MinInt64+rv) {
+				return 0, fmt.Errorf("integer overflow in %d - %d", lv, rv)
+			}
 			return lv - rv, nil
 		case "*":
-			return lv * rv, nil
+			if lv != 0 && rv != 0 {
+				if (lv == -1 && rv == math.MinInt64) || (rv == -1 && lv == math.MinInt64) {
+					return 0, fmt.Errorf("integer overflow in %d * %d", lv, rv)
+				}
+				res := lv * rv
+				if res/lv != rv {
+					return 0, fmt.Errorf("integer overflow in %d * %d", lv, rv)
+				}
+				return res, nil
+			}
+			return 0, nil
 		case "/":
 			if rv == 0 {
 				return 0, fmt.Errorf("division by zero in protocol expression")
+			}
+			if lv == math.MinInt64 && rv == -1 {
+				return 0, fmt.Errorf("integer overflow in %d / -1", lv)
 			}
 			return lv / rv, nil
 		case "%":
 			if rv == 0 {
 				return 0, fmt.Errorf("modulo by zero in protocol expression")
+			}
+			if lv == math.MinInt64 && rv == -1 {
+				return 0, fmt.Errorf("integer overflow in %d %% -1", lv)
 			}
 			return lv % rv, nil
 		case "&":
@@ -1270,7 +1296,11 @@ func (cp *compiledProto) evalExpr(s *state, e ast.Expr, nodeEnv map[string]int, 
 			if rv < 0 || rv >= 63 {
 				return 0, fmt.Errorf("shift amount %d out of range [0..62]", rv)
 			}
-			return lv << uint(rv), nil
+			res := lv << uint(rv)
+			if res>>uint(rv) != lv {
+				return 0, fmt.Errorf("integer overflow in %d << %d", lv, rv)
+			}
+			return res, nil
 		case ">>":
 			if rv < 0 || rv >= 63 {
 				return 0, fmt.Errorf("shift amount %d out of range [0..62]", rv)
