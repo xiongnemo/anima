@@ -722,6 +722,25 @@ func verifyProtocol(info *sema.ProgramInfo, p *ast.ProtocolDecl) ProtocolReport 
 		}
 	}
 
+	if budgetExceeded {
+		hasUnknown := false
+		for _, c := range pr.Checks {
+			if c.Status == StatusUnknown {
+				hasUnknown = true
+				break
+			}
+		}
+		if !hasUnknown {
+			pr.Checks = append(pr.Checks, CheckResult{
+				Name:    "state_budget",
+				Kind:    "bounds",
+				Span:    p.Span,
+				Status:  StatusUnknown,
+				Explain: fmt.Sprintf("state budget (%d) exhausted at depth %d before completing bound %d", cp.maxStates, maxDepth, cp.bound),
+			})
+		}
+	}
+
 	return pr
 }
 

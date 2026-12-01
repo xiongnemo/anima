@@ -344,6 +344,31 @@ def main() -> int:
 	if rep.Unknown == 0 || !rep.Protocols[0].BudgetExceeded {
 		t.Fatalf("expected Unknown>0 and BudgetExceeded=true, got unknown=%d budget=%v", rep.Unknown, rep.Protocols[0].BudgetExceeded)
 	}
+
+	// Even with no invariants and an already-witnessed reachable, budget exhaustion must fail.
+	reachOnly := `
+protocol TinyBudgetReachOnly:
+    role Node(3):
+        state x: int[0..5] = 0
+    network: async
+    max_inflight: 0
+    bound: 10
+    max_states: 100
+    action Node.inc(self):
+        when self.x < 5
+        self.x = self.x + 1
+    reachable ReachedOne:
+        exists n in Node: n.x == 1
+def main() -> int:
+    return 0
+`
+	rep2 := checkProto(t, reachOnly)
+	if rep2.OK() {
+		t.Fatalf("expected budget-exceeded reachable-only protocol to NOT report OK")
+	}
+	if rep2.Unknown == 0 || !rep2.Protocols[0].BudgetExceeded {
+		t.Fatalf("expected Unknown>0 and BudgetExceeded=true for reachable-only protocol")
+	}
 }
 
 func TestVacuousProtocolAndUnreachableRejected(t *testing.T) {
