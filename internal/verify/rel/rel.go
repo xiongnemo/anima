@@ -828,27 +828,35 @@ func verifyModel(info *sema.ProgramInfo, m *ast.ModelDecl) ModelReport {
 				anyAtom = append(anyAtom, enc.existVars[ent][0])
 			}
 		}
-		if len(anyAtom) > 0 {
-			enc.cnf.addClause(anyAtom...)
-		}
-		sat, model := smt.SolveCNF(enc.cnf.numVars, enc.cnf.clauses)
-		if sat {
-			mr.Checks = append(mr.Checks, CheckResult{
-				Name:    m.Name + ".satisfiable",
-				Kind:    "satisfiable",
-				Span:    m.Span,
-				Status:  StatusProved,
-				Explain: fmt.Sprintf("non-empty witness exists within scope %d", defaultScope),
-				Witness: enc.formatWitness(model),
-			})
-		} else {
+		if len(anyAtom) == 0 {
 			mr.Checks = append(mr.Checks, CheckResult{
 				Name:    m.Name + ".satisfiable",
 				Kind:    "satisfiable",
 				Span:    m.Span,
 				Status:  StatusFailed,
-				Explain: fmt.Sprintf("vacuous model: no non-empty instance satisfies facts and multiplicities within scope %d", defaultScope),
+				Explain: "vacuous model: model references no entities, so no non-empty instance can exist",
 			})
+		} else {
+			enc.cnf.addClause(anyAtom...)
+			sat, model := smt.SolveCNF(enc.cnf.numVars, enc.cnf.clauses)
+			if sat {
+				mr.Checks = append(mr.Checks, CheckResult{
+					Name:    m.Name + ".satisfiable",
+					Kind:    "satisfiable",
+					Span:    m.Span,
+					Status:  StatusProved,
+					Explain: fmt.Sprintf("non-empty witness exists within scope %d", defaultScope),
+					Witness: enc.formatWitness(model),
+				})
+			} else {
+				mr.Checks = append(mr.Checks, CheckResult{
+					Name:    m.Name + ".satisfiable",
+					Kind:    "satisfiable",
+					Span:    m.Span,
+					Status:  StatusFailed,
+					Explain: fmt.Sprintf("vacuous model: no non-empty instance satisfies facts and multiplicities within scope %d", defaultScope),
+				})
+			}
 		}
 	}
 

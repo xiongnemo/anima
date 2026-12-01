@@ -132,6 +132,24 @@ model ReverseVacuous:
 	}
 }
 
+func TestAtomlessModelRejectedAsVacuous(t *testing.T) {
+	src := `
+entity Plain:
+    x: int
+
+model EmptyModel:
+    scope 3
+`
+	rep := verifySrc(t, src)
+	if rep.OK() {
+		t.Fatalf("expected atomless EmptyModel to fail vacuity check")
+	}
+	errs := strings.Join(rep.Errors(), "\n")
+	if !strings.Contains(errs, "references no entities") {
+		t.Fatalf("expected atomless vacuous error, got:\n%s", errs)
+	}
+}
+
 func TestPigeonholeWithInjectiveAndPerEntityScope(t *testing.T) {
 	src := `
 entity User:
