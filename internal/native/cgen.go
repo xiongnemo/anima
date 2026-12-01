@@ -1241,7 +1241,7 @@ func (g *cgen) emitLambda(lam *ast.LambdaExpr) string {
 	var freeVars []string
 	collectFreeVarsExpr(lam.Body, bound, inScope, &freeVars, map[string]bool{})
 
-	fmt.Fprintf(g.fwdDecls, "static AnimaVal %s(AnimaVal *__upvals, int __argc, AnimaVal *__argv);\n", lname)
+	fmt.Fprintf(g.fwdDecls, "static AnimaVal %s(AnimaVal *__upvals, int an_argc, AnimaVal *an_argv);\n", lname)
 
 	prevCur := g.cur
 	prevVars := g.localVars
@@ -1258,11 +1258,11 @@ func (g *cgen) emitLambda(lam *ast.LambdaExpr) string {
 	for i, fv := range freeVars {
 		g.upvalMap[fv] = i
 	}
-	g.line("static AnimaVal %s(AnimaVal *__upvals, int __argc, AnimaVal *__argv) {", lname)
+	g.line("static AnimaVal %s(AnimaVal *__upvals, int an_argc, AnimaVal *an_argv) {", lname)
 	g.indent++
-	g.line("(void)__upvals; (void)__argc; (void)__argv;")
+	g.line("(void)__upvals; (void)an_argc; (void)an_argv;")
 	for i, p := range lam.Params {
-		g.line("AnimaVal %s = (%d < __argc) ? __argv[%d] : v_void();", cVarName(p), i, i)
+		g.line("AnimaVal %s = (%d < an_argc) ? an_argv[%d] : v_void();", cVarName(p), i, i)
 		g.localVars[p] = true
 	}
 	bodyC := g.emitExpr(lam.Body)
