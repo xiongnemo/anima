@@ -482,6 +482,15 @@ def safe_after_mut(mut b: Box) -> int:
     return b.v + 1
 `,
 		},
+		{
+			name:     "neg_old_map_membership_after_insert",
+			wantPass: false,
+			src: `def bad_old_in(mut m: map[str, int], k: str) -> int:
+    ensures: old(k in m)
+    m[k] = 1
+    return 0
+`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -504,6 +513,22 @@ def safe_after_mut(mut b: Box) -> int:
 			}
 		})
 	}
+
+	t.Run("selfhost_delete_literal_keeps_other_literal", func(t *testing.T) {
+		p := filepath.Join(tmp, "selfhost_delete_literal_keeps_other_literal.anm")
+		src := `def keep_other_key() -> int:
+    m = {"a": 1, "b": 2}
+    m.delete("a")
+    return m["b"]
+`
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+		out, runErr := exec.Command(cliBin, "--spark", p).CombinedOutput()
+		if runErr != nil || !strings.Contains(string(out), "failed=0 unknown=0") {
+			t.Fatalf("expected selfhost SPARK to preserve unrelated literal key across delete:\n%s", string(out))
+		}
+	})
 
 	// 5. Real example parity: examples/escrow_service.anm.
 	escrowPath := filepath.Join("..", "examples", "escrow_service.anm")
