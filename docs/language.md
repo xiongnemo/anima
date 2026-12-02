@@ -116,7 +116,7 @@ An entity is made by a call of its name, with one value for each of its fields: 
 - `mut` and `own` are for the parameters of a function, not for a field.
 - `p with {d: 3, s: "b"}` is a copy of the entity `p` with those fields replaced. Its base is an entity, and it names a field once, with a value of the field's type.
 - **A relation is a field.** `rel buyer -> 1 Customer` is a field of type `Customer`, `rel backup -> 0..1 Customer` one of type `Option[Customer]`, and any other multiplicity (`*`, `0..*`, `1..*`, `3`, `2..5`) one of type `list[Customer]`. It is given where the entity is made, read and assigned like any field, written and read by `json`, and may not be named like another field.
-- A multiplicity is `1`, `0..1`, `*`, or a count `n`, `n..m` or `n..*` with `n <= m` and `m >= 1`. How many entities a `list` relation holds is not checked yet: `1..*` and `2..5` say what the diagram shows, and nothing is assumed from them.
+- A multiplicity is `1`, `0..1`, `*`, or a count `n`, `n..m` or `n..*` with `n <= m` and `m >= 1`. List relation bounds (`1..*`, `n`, `n..m`, `0..m`, `n..*`) are enforced as entity invariants at construction, on update (`with` / assignment), and during `json.decode`.
 
 ## Lambdas
 

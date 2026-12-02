@@ -1,0 +1,191 @@
+(() => {
+  // 1. Theme toggle
+  const root = document.documentElement;
+  const saved = localStorage.getItem('anima-theme');
+  if (saved === 'light' || saved === 'dark') {
+    root.setAttribute('data-theme', saved);
+  }
+  const themeBtn = document.querySelector('[data-theme-toggle]');
+  function updateThemeLabel() {
+    if (!themeBtn) return;
+    const isLight = root.getAttribute('data-theme') === 'light';
+    themeBtn.textContent = isLight ? 'Dark' : 'Light';
+  }
+  updateThemeLabel();
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem('anima-theme', next);
+      updateThemeLabel();
+    });
+  }
+
+  // 2. Tab groups
+  document.querySelectorAll('[data-tabs]').forEach((group) => {
+    const buttons = group.querySelectorAll('[data-tab-btn]');
+    const panels = group.querySelectorAll('[data-tab-panel]');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-tab-btn');
+        buttons.forEach((b) => b.classList.toggle('active', b === btn));
+        panels.forEach((p) =>
+          p.classList.toggle('active', p.getAttribute('data-tab-panel') === target)
+        );
+      });
+    });
+  });
+
+  // 3. Lightweight Anima syntax highlighter (zero external deps)
+  const KEYWORDS = new Set([
+    'import', 'as', 'def', 'mut', 'own', 'if', 'elif', 'else', 'match', 'for', 'in',
+    'while', 'return', 'run_workflow', 'and', 'or', 'not', 'implies', 'True', 'False',
+    'None', 'with', 'type', 'entity', 'rel', 'invariant', 'requires', 'ensures',
+    'decreases', 'old', 'port', 'extern', 'protocol', 'machine', 'monitor', 'property',
+    'progress', 'system', 'compose', 'check', 'hide', 'priority_low', 'deadlock_free',
+    'satisfies', 'ltl', 'always', 'eventually', 'workflow', 'verify', 'pool', 'start',
+    'step', 'choice', 'merge', 'fork', 'branch', 'join', 'after', 'when', 'sync',
+    'acquire', 'release', 'call', 'done', 'model', 'scope', 'fact', 'assert', 'run',
+    'forall', 'all', 'exists', 'some', 'no', 'one', 'lone', 'role', 'state', 'message',
+    'network', 'max_inflight', 'max_crashes', 'bound', 'max_states', 'action', 'on',
+    'recv', 'send', 'broadcast', 'reachable', 'var'
+  ]);
+  const TYPES = new Set([
+    'int', 'bool', 'str', 'unit', 'list', 'map', 'Option', 'Result', 'ByteView',
+    'Some', 'Ok', 'Err'
+  ]);
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function highlightAnima(src) {
+    return src
+      .split('\n')
+      .map((line) => {
+        let out = '';
+        let i = 0;
+        while (i < line.length) {
+          const ch = line[i];
+          if (ch === '#') {
+            out += `<span class="tok-cmt">${escapeHtml(line.slice(i))}</span>`;
+            break;
+          }
+          if (ch === '"' || ch === "'" || (ch === 'f' && (line[i + 1] === '"' || line[i + 1] === "'"))) {
+            const start = i;
+            if (ch === 'f') i++;
+            const quote = line[i++];
+            while (i < line.length && line[i] !== quote) {
+              if (line[i] === '\\' && i + 1 < line.length) i += 2;
+              else i++;
+            }
+            if (i < line.length) i++;
+            out += `<span class="tok-str">${escapeHtml(line.slice(start, i))}</span>`;
+            continue;
+          }
+          if (/[0-9]/.test(ch)) {
+            const m = line.slice(i).match(/^(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9][0-9_]*)/);
+            if (m) {
+              out += `<span class="tok-num">${escapeHtml(m[0])}</span>`;
+              i += m[0].length;
+              continue;
+            }
+          }
+          if (/[A-Za-z_]/.test(ch)) {
+            const m = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+            const word = m[0];
+            if (KEYWORDS.has(word)) {
+              out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
+            } else if (TYPES.has(word)) {
+              out += `<span class="tok-type">${escapeHtml(word)}</span>`;
+            } else {
+              out += escapeHtml(word);
+            }
+            i += word.length;
+            continue;
+          }
+          out += escapeHtml(ch);
+          i++;
+        }
+        return out;
+      })
+      .join('\n');
+  }
+
+  document.querySelectorAll('pre > code.language-anima').forEach((el) => {
+    const raw = el.textContent;
+    el.dataset.rawCode = raw;
+    el.innerHTML = highlightAnima(raw);
+  });
+
+  // 4. Copy buttons on code blocks
+  document.querySelectorAll('pre').forEach((pre) => {
+    if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'code-wrap';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-btn';
+    btn.textContent = 'Copy';
+    btn.addEventListener('click', async () => {
+      const codeEl = pre.querySelector('code');
+      const text = (codeEl && codeEl.dataset.rawCode) || pre.textContent;
+      try {
+        await navigator.clipboard.writeText(text.trim());
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      } catch {
+        btn.textContent = 'Failed';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+      }
+    });
+    wrap.appendChild(btn);
+  });
+
+  // 5. Reference search filter & TOC active highlight
+  const searchInput = document.querySelector('[data-ref-search]');
+  const sections = Array.from(document.querySelectorAll('.docs-content .section-block'));
+  const tocLinks = Array.from(document.querySelectorAll('.toc-list a'));
+  const emptyNotice = document.querySelector('[data-search-empty]');
+
+  if (searchInput && sections.length > 0) {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === '/' && document.activeElement !== searchInput && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        e.preventDefault();
+        searchInput.focus();
+      }
+    });
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim().toLowerCase();
+      let shown = 0;
+      sections.forEach((sec) => {
+        const match = !q || sec.textContent.toLowerCase().includes(q);
+        sec.style.display = match ? '' : 'none';
+        if (match) shown++;
+      });
+      if (emptyNotice) {
+        emptyNotice.style.display = shown === 0 ? 'block' : 'none';
+      }
+    });
+  }
+
+  if (tocLinks.length > 0 && 'IntersectionObserver' in window) {
+    const map = new Map(tocLinks.map((a) => [a.getAttribute('href').slice(1), a]));
+    const obs = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            tocLinks.forEach((a) => a.classList.remove('active'));
+            const link = map.get(entry.target.id);
+            if (link) link.classList.add('active');
+          }
+        });
+      },
+      { rootMargin: '-15% 0px -70% 0px' }
+    );
+    sections.forEach((s) => obs.observe(s));
+  }
+})();

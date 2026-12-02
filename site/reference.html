@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima Language Reference</title>
+  <meta name="description" content="Complete Anima Language Reference: syntax, refinement types, SPARK contracts, entities &amp; relations, FSP/LTS concurrency, Petri workflows, Alloy relational models, distributed protocols, stdlib, and CLI." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./index.html#quickstart">Quick Start</a>
+        <a href="./index.html#kernels">Kernels</a>
+        <a href="./reference.html" class="active">Language Reference</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="Filter sections (press /)" aria-label="Filter reference sections" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#lexical">1. Lexical structure</a></li>
+        <li><a href="#modules">2. Modules &amp; imports</a></li>
+        <li><a href="#types">3. Types &amp; refinement ranges</a></li>
+        <li><a href="#expressions">4. Expressions &amp; operators</a></li>
+        <li><a href="#statements">5. Statements &amp; control flow</a></li>
+        <li><a href="#functions">6. Functions &amp; SPARK contracts</a></li>
+        <li><a href="#entities">7. Entities, relations &amp; ADTs</a></li>
+        <li><a href="#ownership">8. Ownership &amp; ports</a></li>
+        <li><a href="#concurrency">9. Concurrency (FSP / LTS)</a></li>
+        <li><a href="#workflows">10. Workflows (Petri / WF-nets)</a></li>
+        <li><a href="#relational">11. Relational models (Alloy)</a></li>
+        <li><a href="#protocols">12. Distributed protocols (BMC)</a></li>
+        <li><a href="#stdlib">13. Standard library</a></li>
+        <li><a href="#cli">14. CLI, LSP &amp; diagnostics</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Anima Language Reference</h1>
+      <p class="section-sub">
+        Authoritative guide to Anima (<code>.anm</code>): syntax, type system, five built-in verification kernels, standard library, and toolchain CLI. Markdown source: <a href="https://github.com/xiongnemo/anima/blob/main/docs/reference.md" target="_blank" rel="noopener">docs/reference.md</a>.
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        No sections matched your filter. Clear the search box to show all 14 sections.
+      </div>
+
+      <section id="lexical" class="section-block">
+        <h2>1. Lexical structure</h2>
+        <ul>
+          <li><strong>Encoding &amp; layout:</strong> UTF-8 source files with Python-style indentation (<code>INDENT</code> / <code>DEDENT</code>, 4 spaces recommended; tabs and mixed indentation are rejected).</li>
+          <li><strong>Comments:</strong> Line comments begin with <code>#</code> and run to the end of the line.</li>
+          <li><strong>Identifiers:</strong> ASCII letter or <code>_</code> followed by letters, digits, or <code>_</code>.</li>
+          <li><strong>Integer literals:</strong> Signed 64-bit integers supporting decimal (<code>42</code>, <code>1_000_000</code>), hex (<code>0xFF</code>), binary (<code>0b1010</code>), and octal (<code>0o755</code>).</li>
+          <li><strong>Strings &amp; f-strings:</strong> Double or single quoted (<code>"hi\n"</code>, <code>'hi'</code>), escapes <code>\n \r \t \\ \" \' \xNN</code> (no NUL bytes). Format strings: <code>f"balance={acc.balance}"</code> (escape braces via <code>{{</code> / <code>}}</code>).</li>
+          <li><strong>Booleans &amp; none:</strong> <code>True</code>, <code>False</code>, <code>None</code>.</li>
+        </ul>
+        <h3>Hard keywords</h3>
+        <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
+run_workflow  and  or  not  implies  True  False  None  with</code></pre>
+      </section>
+
+      <section id="modules" class="section-block">
+        <h2>2. Modules &amp; imports</h2>
+        <p>Standard modules and local <code>.anm</code> files are imported at the top of a file. Circular local imports are rejected, and all imported modules are verified together before execution.</p>
+<pre><code class="language-anima">import std.socket as sock
+import std.json as json
+import std.concurrent as conc
+import "./lexer.anm" as lex</code></pre>
+      </section>
+
+      <section id="types" class="section-block">
+        <h2>3. Types &amp; refinement ranges</h2>
+        <table>
+          <thead><tr><th>Type</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>int</code></td><td>Signed 64-bit integer; arithmetic overflow is statically rejected.</td></tr>
+            <tr><td><code>int[lo..hi]</code></td><td>Refinement integer range (<code>lo &lt;= x &lt;= hi</code>), proved at every declaration, assignment, and call.</td></tr>
+            <tr><td><code>bool</code></td><td>Boolean (<code>True</code> / <code>False</code>).</td></tr>
+            <tr><td><code>str</code></td><td>Immutable UTF-8 string (never contains NUL).</td></tr>
+            <tr><td><code>unit</code></td><td>Empty return type <code>()</code> (optional on procedures).</td></tr>
+            <tr><td><code>list[T]</code></td><td>Growable homogeneous list.</td></tr>
+            <tr><td><code>map[K, V]</code></td><td>Key-value map (<code>K</code> is <code>int</code>, <code>str</code>, or <code>bool</code>).</td></tr>
+            <tr><td><code>Option[T]</code></td><td><code>Some(T)</code> or <code>None</code>.</td></tr>
+            <tr><td><code>Result[T, E]</code></td><td><code>Ok(T)</code> or <code>Err(E)</code>.</td></tr>
+            <tr><td><code>ByteView</code></td><td>Immutable zero-copy byte slice (<code>std.bytes</code>).</td></tr>
+          </tbody>
+        </table>
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+type Port  = int[1..65535]
+
+i: int[0..10] = 0
+while i &lt; 10:
+    decreases: 10 - i
+    i = i + 1</code></pre>
+      </section>
+
+      <section id="expressions" class="section-block">
+        <h2>4. Expressions &amp; operators</h2>
+        <table>
+          <thead><tr><th>Level</th><th>Operators</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>|&gt;</code></td><td>Pipeline (<code>x |&gt; f(a)</code> desugars to <code>f(x, a)</code>)</td></tr>
+            <tr><td>2</td><td><code>implies</code></td><td>Boolean implication</td></tr>
+            <tr><td>3–5</td><td><code>or</code>, <code>and</code>, <code>not</code></td><td>Short-circuit logical operators</td></tr>
+            <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>Comparison and membership</td></tr>
+            <tr><td>7</td><td><code>with</code></td><td>Functional entity copy (<code>e with { f: v }</code>)</td></tr>
+            <tr><td>8–11</td><td><code>|</code>, <code>^</code>, <code>&amp;</code>, <code>&lt;&lt; &gt;&gt;</code></td><td>Bitwise ops (shift count proved in <code>0..63</code>)</td></tr>
+            <tr><td>12–13</td><td><code>+ -</code>, <code>* / %</code></td><td>Arithmetic (overflow &amp; divisor <code>!= 0</code> proved)</td></tr>
+            <tr><td>14–15</td><td><code>-x ~x</code>, <code>e? e[i] e.f e(...)</code></td><td>Unary ops, error propagation, indexing, calls</td></tr>
+          </tbody>
+        </table>
+<pre><code class="language-anima">double = (x) =&gt; x * 2
+total = [1, -2, 3, 4]
+    |&gt; filter((x) =&gt; x &gt; 0)
+    |&gt; map((x) =&gt; x * 10)
+    |&gt; fold(0, (acc, x) =&gt; acc + x)</code></pre>
+      </section>
+
+      <section id="statements" class="section-block">
+        <h2>5. Statements &amp; control flow</h2>
+<pre><code class="language-anima"># Bounded for loops
+for i in 0..10:
+    total += i
+for item in items:
+    print(item)
+
+# Verified while loop
+while n &gt; 0:
+    invariant: n &gt;= 0
+    decreases: n
+    n = n - 1
+
+# Exhaustive match (statement or expression)
+label = match res:
+    Ok(v)  -&gt; f"ok:{v}"
+    Err(e) -&gt; f"err:{e}"</code></pre>
+      </section>
+
+      <section id="functions" class="section-block">
+        <h2>6. Functions &amp; SPARK contracts</h2>
+        <p>Functions support <code>requires</code>, <code>ensures</code>, <code>decreases</code>, <code>old(...)</code>, and <code>result</code>. Every arithmetic operation, index, map lookup, and byte slice is proved safe; vacuous contracts are rejected.</p>
+<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    requires: acc.balance + acc.escrow &lt;= 1_000_000
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False</code></pre>
+        <ul>
+          <li><strong><code>mut</code> parameters:</strong> caller writes <code>mut arg</code>; the variable cannot be read elsewhere in the same statement to prevent aliasing bugs.</li>
+          <li><strong><code>own</code> parameters:</strong> transfers linear ownership of a handle into the callee.</li>
+        </ul>
+      </section>
+
+      <section id="entities" class="section-block">
+        <h2>7. Entities, relations &amp; algebraic types</h2>
+<pre><code class="language-anima">entity Customer:
+    id: int[1..100_000]
+
+entity Order:
+    amount: int[1..1_000_000]
+    rel buyer  -&gt; 1 Customer
+    rel backup -&gt; 0..1 Customer
+    rel items  -&gt; 1..* LineItem
+    invariant: amount &gt; 0
+
+type Shape =
+    | Circle(radius: int[1..1000])
+    | Rect(w: int[1..1000], h: int[1..1000])
+    | Empty</code></pre>
+        <ul>
+          <li><strong>Multiplicities:</strong> <code>1 T</code> is <code>T</code>; <code>0..1 T</code> is <code>Option[T]</code>; <code>*</code>, <code>0..*</code>, <code>1..*</code>, <code>n</code>, <code>n..m</code>, <code>n..*</code> are <code>list[T]</code> with length bounds enforced at construction, update (<code>with</code> / assignment), and <code>json.decode</code>.</li>
+        </ul>
+      </section>
+
+      <section id="ownership" class="section-block">
+        <h2>8. Ownership &amp; ports</h2>
+        <p>System handles (<code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code>) have a single linear owner and must be closed or transferred on every path, including early returns via <code>?</code>.</p>
+<pre><code class="language-anima">port AuditLog:
+    extern def open_log() -&gt; unit
+    extern def write_entry(amt: int, ok: bool) -&gt; unit
+    extern def close_log() -&gt; unit
+    protocol:
+        state Closed:
+            on open_log -&gt; Open
+        state Open:
+            on write_entry -&gt; Open
+            on close_log -&gt; Closed</code></pre>
+      </section>
+
+      <section id="concurrency" class="section-block">
+        <h2>9. Concurrency models (FSP / LTS)</h2>
+        <p>Processes (<code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>) are composed in a <code>system</code> and model-checked for <code>deadlock_free</code>, safety, fair progress (Tarjan SCC), and bounded FLTL (<code>ltl: always ...</code>, <code>ltl: always (a -&gt; eventually b)</code>). Export to LTSA via <code>anima export --fsp</code>.</p>
+<pre><code class="language-anima">monitor BridgeController:
+    var red:  int[0..2] = 0
+    var blue: int[0..2] = 0
+    invariant: red == 0 or blue == 0
+    state Active:
+        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:
+            red = red + 1
+        on red_exit when red &gt; 0 -&gt; Active:
+            red = red - 1
+        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:
+            blue = blue + 1
+        on blue_exit when blue &gt; 0 -&gt; Active:
+            blue = blue - 1
+
+system SingleLaneBridge:
+    compose:
+        red:  RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+      </section>
+
+      <section id="workflows" class="section-block">
+        <h2>10. Workflows (Petri / WF-nets)</h2>
+        <p>A <code>workflow</code> is checked as a Workflow Net for boundedness, 1-safety, and van der Aalst soundness, plus per-path SPARK contracts and handle ownership. Invoke with <code>run_workflow Name(args...)</code>; export ISO PNML with <code>anima export --pnml</code>.</p>
+<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -&gt; validate:
+        ok = lock_funds(mut acc, amt)
+
+    choice after validate:
+        when ok     -&gt; settle
+        when not ok -&gt; reject
+
+    fork settle:
+        branch vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch audit:
+            acquire slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release slot
+    join settled
+
+    step finish after settled -&gt; done:
+        return True
+    step reject -&gt; done:
+        return False</code></pre>
+      </section>
+
+      <section id="relational" class="section-block">
+        <h2>11. Bounded relational models (Alloy)</h2>
+        <p>A <code>model</code> compiles Alloy-style relational constraints over <code>entity</code> / <code>rel</code> graphs (<code>scope 1..8</code>, default 4) directly to CNF and solves them with Anima's built-in CDCL SAT solver.</p>
+<pre><code class="language-anima">entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+    rel files   -&gt; 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)
+
+    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+
+    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files</code></pre>
+        <ul>
+          <li><strong>Built-in predicates:</strong> <code>acyclic</code>, <code>irreflexive</code>, <code>reflexive</code>, <code>symmetric</code>, <code>antisymmetric</code>, <code>transitive</code>, <code>injective</code>, <code>surjective</code>, <code>functional</code>, <code>total</code>.</li>
+          <li><strong>Navigation &amp; closure:</strong> <code>.r</code>, <code>.~r</code> (transpose), <code>.^r</code> (transitive closure), <code>.*r</code> (reflexive-transitive closure).</li>
+          <li><strong>Quantifiers &amp; cardinality:</strong> <code>forall</code>/<code>all</code>, <code>exists</code>/<code>some</code>, <code>no</code>, <code>one</code>, <code>lone</code> (including multi-variable <code>forall a, b: E =&gt; ...</code>); <code>one(S)</code>, <code>lone(S)</code>, <code>some(S)</code>, <code>no(S)</code>, <code>empty(S)</code>, <code>nonempty(S)</code>.</li>
+        </ul>
+      </section>
+
+      <section id="protocols" class="section-block">
+        <h2>12. Distributed protocols (BMC)</h2>
+        <p>A <code>protocol</code> runs deterministic explicit-state BFS over finite-state roles and typed messages under configurable network faults (<code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code>, <code>partition</code>). Exhausting <code>max_states</code> fails verification as <code>UNKNOWN</code>.</p>
+<pre><code class="language-anima">protocol TwoPhaseCommit:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state yes_mask: int[0..3] = 0
+        state sent: bool = False
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
+
+    action Coordinator.send_prepare(self):
+        when not self.sent and self.phase == 0
+        self.sent = True
+        broadcast Participant: Prepare(r=0)
+
+    action Participant.vote_yes(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 1
+        send Coordinator[0]: VoteYes(from_id=self.id)
+
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):
+        when self.phase == 0
+        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)
+        if self.yes_mask == 3:
+            self.phase = 1
+            broadcast Participant: Commit(r=0)
+
+    action Participant.on_commit(self) on recv Commit(r):
+        self.phase = 2
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)
+
+    reachable CanCommit:
+        exists p in Participant: p.phase == 2</code></pre>
+      </section>
+
+      <section id="stdlib" class="section-block">
+        <h2>13. Standard library</h2>
+        <table>
+          <thead><tr><th>Module</th><th>Highlights</th></tr></thead>
+          <tbody>
+            <tr><td><code>std.fp</code> (prelude)</td><td><code>map</code>, <code>filter</code>, <code>fold</code>, <code>take</code>, <code>drop</code>, <code>any</code>, <code>all</code>, <code>sum</code>, <code>count</code>, <code>reverse</code>, <code>unwrap_or</code>, <code>and_then</code>, <code>len</code>, <code>str</code>, <code>abs</code>, <code>min</code>, <code>max</code>, <code>print</code>, <code>assert</code></td></tr>
+            <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code> (<code>with_lock</code>), <code>parallel_map</code></td></tr>
+            <tr><td><code>std.socket</code></td><td><code>TcpListener</code>, <code>TcpStream</code> (<code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>), <code>UdpSocket</code></td></tr>
+            <tr><td><code>std.requests</code></td><td>HTTP/HTTPS client (<code>get</code>, <code>post</code>, <code>request</code>)</td></tr>
+            <tr><td><code>std.json</code></td><td><code>encode</code>, <code>decode</code> (checks entity invariants &amp; <code>rel</code> bounds)</td></tr>
+            <tr><td><code>std.bytes</code></td><td>Immutable <code>ByteView</code> (<code>from_str</code>, <code>u16_be</code>, <code>u32_be</code>, <code>concat</code>, <code>slice</code>, <code>read_u8/u16_be/u32_be</code>, <code>to_hex</code>, <code>to_base64</code>)</td></tr>
+            <tr><td><code>std.crypto</code></td><td><code>sha1</code>, <code>sha256</code>, <code>hmac_sha256</code>, <code>random_bytes</code></td></tr>
+            <tr><td><code>std.fs</code></td><td><code>read_text</code>, <code>write_text</code>, <code>exists</code>, <code>open</code> (<code>File</code>)</td></tr>
+            <tr><td><code>std.cli</code>, <code>std.time</code></td><td><code>args()</code>, <code>env(name)</code>, <code>now_ms()</code>, <code>sleep_ms(ms)</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="cli" class="section-block">
+        <h2>14. CLI, LSP &amp; diagnostics</h2>
+<pre><code>anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
+anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
+anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
+anima disasm  &lt;file.anm&gt;
+anima uml     [--format mermaid|dot] &lt;file.anm&gt;
+anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;
+anima studio  [--addr 127.0.0.1:7788] &lt;file.anm&gt;
+anima lsp
+anima stdlib
+anima version</code></pre>
+        <ul>
+          <li><strong>Structured JSON diagnostics:</strong> <code>anima check --json</code> emits <code>anima.diagnostics/v1</code> JSON for CI and AI repair loops.</li>
+          <li><strong>Native compilation:</strong> <code>anima build</code> auto-detects <code>gcc</code>, <code>clang</code>, or MSVC <code>cl.exe</code> (override with <code>ANIMA_CC</code>).</li>
+          <li><strong>Editor integration:</strong> <code>anima lsp</code> powers the universal VS Code / VS Code Insiders / Cursor <code>.vsix</code> extension published with every GitHub Release.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Anima Language Reference</div>
+      <div>
+        <a href="./index.html">Home &amp; Quick Start</a> ·
+        <a href="https://github.com/xiongnemo/anima/tree/main/docs" target="_blank" rel="noopener">All Markdown Docs</a> ·
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
