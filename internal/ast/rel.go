@@ -43,7 +43,7 @@ type RelFormula interface {
 
 type RelQuantFormula struct {
 	Span   Span
-	Kind   string // "forall", "exists", "no"
+	Kind   string // "forall", "exists", "no", "one", "lone"
 	Var    string
 	Entity string
 	Body   RelFormula
@@ -107,6 +107,27 @@ type RelEmptyFormula struct {
 
 func (*RelEmptyFormula) relFormulaNode() {}
 func (f *RelEmptyFormula) GetSpan() Span { return f.Span }
+
+// RelSetEqFormula checks set equality (==) or inequality (!=) between two relational expressions.
+type RelSetEqFormula struct {
+	Span  Span
+	Left  RelExpr
+	Right RelExpr
+	Neg   bool
+}
+
+func (*RelSetEqFormula) relFormulaNode() {}
+func (f *RelSetEqFormula) GetSpan() Span { return f.Span }
+
+// RelCardFormula checks Alloy set multiplicity predicates: one(S), lone(S), some(S), no(S).
+type RelCardFormula struct {
+	Span Span
+	Kind string // "one", "lone", "some", "no"
+	Set  RelExpr
+}
+
+func (*RelCardFormula) relFormulaNode() {}
+func (f *RelCardFormula) GetSpan() Span { return f.Span }
 
 type RelPredFormula struct {
 	Span     Span

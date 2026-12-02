@@ -1,0 +1,15 @@
+# Negative Alloy model: contradictory facts (acyclic + self-loop)
+# Must be rejected by the Alloy vacuity checker.
+
+entity Node:
+    label: str
+    rel next -> 0..* Node
+
+model ContradictoryModel:
+    scope Node = 3
+    fact NoCycles: acyclic(Node.next)
+    fact MustLoop: forall n: Node => n in n.next
+    assert Anything: forall n: Node => n == n
+
+def main() -> int:
+    return 0

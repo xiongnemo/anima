@@ -421,6 +421,11 @@ func collectModelEntities(info *sema.ProgramInfo, m *ast.ModelDecl) map[string]b
 			walkExpr(x.Right, env)
 		case *ast.RelEmptyFormula:
 			walkExpr(x.Set, env)
+		case *ast.RelCardFormula:
+			walkExpr(x.Set, env)
+		case *ast.RelSetEqFormula:
+			walkExpr(x.Left, env)
+			walkExpr(x.Right, env)
 		case *ast.RelPredFormula:
 			set[x.Entity] = true
 		}
@@ -644,6 +649,24 @@ func (e *modelEncoder) evalFormula(f ast.RelFormula, env map[string]atomBinding)
 			return e.cnf.mkOr(terms...)
 		case "no":
 			return -e.cnf.mkOr(terms...)
+		case "lone":
+			var pairs []int
+			for i := 0; i < len(terms); i++ {
+				for j := i + 1; j < len(terms); j++ {
+					pairs = append(pairs, -e.cnf.mkAnd(terms[i], terms[j]))
+				}
+			}
+			return e.cnf.mkAnd(pairs...)
+		case "one":
+			atLeastOne := e.cnf.mkOr(terms...)
+			var pairs []int
+			pairs = append(pairs, atLeastOne)
+			for i := 0; i < len(terms); i++ {
+				for j := i + 1; j < len(terms); j++ {
+					pairs = append(pairs, -e.cnf.mkAnd(terms[i], terms[j]))
+				}
+			}
+			return e.cnf.mkAnd(pairs...)
 		}
 	case *ast.RelBinFormula:
 		l := e.evalFormula(x.Left, env)
@@ -692,6 +715,42 @@ func (e *modelEncoder) evalFormula(f ast.RelFormula, env map[string]atomBinding)
 			return any
 		}
 		return -any
+	case *ast.RelCardFormula:
+		_, vec := e.evalExpr(x.Set, env)
+		switch x.Kind {
+		case "no":
+			return -e.cnf.mkOr(vec...)
+		case "some":
+			return e.cnf.mkOr(vec...)
+		case "lone":
+			var pairs []int
+			for i := 0; i < len(vec); i++ {
+				for j := i + 1; j < len(vec); j++ {
+					pairs = append(pairs, -e.cnf.mkAnd(vec[i], vec[j]))
+				}
+			}
+			return e.cnf.mkAnd(pairs...)
+		case "one":
+			parts := []int{e.cnf.mkOr(vec...)}
+			for i := 0; i < len(vec); i++ {
+				for j := i + 1; j < len(vec); j++ {
+					parts = append(parts, -e.cnf.mkAnd(vec[i], vec[j]))
+				}
+			}
+			return e.cnf.mkAnd(parts...)
+		}
+	case *ast.RelSetEqFormula:
+		_, lv := e.evalExpr(x.Left, env)
+		_, rv := e.evalExpr(x.Right, env)
+		terms := make([]int, len(lv))
+		for i := range lv {
+			terms[i] = e.cnf.mkIff(lv[i], rv[i])
+		}
+		eq := e.cnf.mkAnd(terms...)
+		if x.Neg {
+			return -eq
+		}
+		return eq
 	case *ast.RelPredFormula:
 		return e.evalBuiltinPred(x)
 	}

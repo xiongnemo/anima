@@ -1,0 +1,69 @@
+# Classic LTSA / FSP Readers-Writers Lock (Magee & Kramer, Concurrency Ch. 7)
+# Proves mutual exclusion between readers and writers, deadlock freedom,
+# fair reader & writer progress (no writer starvation), and FLTL response.
+
+machine Reader:
+    state Idle:
+        on reader_enter -> Reading
+    state Reading:
+        on reader_exit -> Idle
+
+machine Writer:
+    state Idle:
+        on writer_enter -> Writing
+    state Writing:
+        on writer_exit -> Idle
+
+monitor FairRWLock:
+    readers: control int[0..2] = 0
+    writing: control int[0..1] = 0
+    # turn == 0 prefers readers, turn == 1 prefers writers so neither starves
+    turn: control int[0..1] = 0
+
+    state Ready:
+        invariant: writing == 0 or readers == 0
+
+        on reader_enter when writing == 0 and readers < 2 and turn == 0 -> Ready:
+            readers = readers + 1
+        on reader_exit when readers > 0 -> Ready:
+            readers = readers - 1
+            if readers == 0:
+                turn = 1
+        on writer_enter when writing == 0 and readers == 0 and turn == 1 -> Ready:
+            writing = 1
+        on writer_exit when writing == 1 -> Ready:
+            writing = 0
+            turn = 0
+
+property ReadWriteSafety:
+    state Idle:
+        on reader_enter -> Reading1
+        on writer_enter -> Writing
+    state Reading1:
+        on reader_enter -> Reading2
+        on reader_exit -> Idle
+    state Reading2:
+        on reader_exit -> Reading1
+    state Writing:
+        on writer_exit -> Idle
+
+progress ReaderProgress = {reader_enter}
+progress WriterProgress = {writer_enter}
+
+system FairReadersWriters:
+    compose:
+        r1: Reader
+        r2: Reader
+        w1: Writer
+        lock: FairRWLock
+    check:
+        deadlock_free
+        satisfies ReadWriteSafety
+        satisfies ReaderProgress
+        satisfies WriterProgress
+        ltl: always (reader_enter -> eventually reader_exit)
+        ltl: always (writer_enter -> eventually writer_exit)
+
+def main() -> int:
+    print("ReadersWriters verified: ReadWriteSafety + DeadlockFree + Fair Progress + LTL")
+    return 0

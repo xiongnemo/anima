@@ -209,7 +209,12 @@ The prover is pure Go, with no external solver:
 
 A top-level `model Name:` block checks Alloy-style structural properties over declared `entity` and `rel` graphs up to a finite atom scope per entity (`scope N` or `scope Entity=N, ...`, `1..8`, default `4`), compiled directly to CNF and solved by Anima's CDCL SAT solver:
 
-- `fact <formula>`: relational constraint assumed for all instances (including built-in predicates `acyclic`, `irreflexive`, `reflexive`, `symmetric`, `antisymmetric`, `transitive`, `injective`, `surjective`, `functional`, `total`, quantifiers `forall` / `exists` / `no`, navigation `.r` / `.~r` / `.^r` / `.*r`, set ops `|` / `&` / `-`, and `in` / `not in` / `subset` / `empty` / `nonempty`).
+- `fact <formula>`: relational constraint assumed for all instances:
+  - built-in predicates: `acyclic`, `irreflexive`, `reflexive`, `symmetric`, `antisymmetric`, `transitive`, `injective`, `surjective`, `functional`, `total`;
+  - quantifiers: `forall` / `all`, `exists` / `some`, `no`, `one`, `lone` (multi-variable `forall a, b: E => ...`, `exists a, b: E => ...`, `no a, b: E => ...`);
+  - navigation & closure: `.r`, reverse `.~r`, transitive closure `.^r`, reflexive-transitive closure `.*r`;
+  - set ops & predicates: `|` / `&` / `-`, `==` / `!=` (atom and set equality), `in` / `not in` / `subset`, `empty` / `nonempty`, and Alloy cardinality predicates `one(S)` / `lone(S)` / `some(S)` / `no(S)`.
+  - Note: Alloy 6 temporal operators (`after`, `'`) are not part of `model`; use `machine`/`monitor`/`system` (FSP/LTS + FLTL) or `protocol` for temporal/stateful evolution.
 - Non-vacuity: every `model` is automatically checked for at least one non-empty witness satisfying its `rel` multiplicities and `fact`s.
 - `assert Name: <formula>`: proved within scope (UNSAT for negation) or rejected with a concrete finite counterexample graph.
 - `run Name: <formula>`: verified to admit at least one concrete witness instance within scope.

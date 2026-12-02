@@ -1,0 +1,26 @@
+# Negative Alloy model: transitive role inheritance causes privilege escalation
+# An assertion claiming effective permissions equal direct permissions must fail
+# with a concrete witness showing a permission gained via ^inherits.
+
+entity Perm:
+    code: str
+
+entity Role:
+    title: str
+    rel inherits -> 0..* Role
+    rel perms -> 0..* Perm
+
+entity User:
+    handle: str
+    rel roles -> 1..* Role
+
+model BrokenRBAC:
+    scope User = 2
+    scope Role = 3
+    scope Perm = 2
+
+    fact AcyclicHierarchy: acyclic(Role.inherits)
+    assert OnlyDirectPerms: forall u: User => u.roles.*inherits.perms == u.roles.perms
+
+def main() -> int:
+    return 0

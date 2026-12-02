@@ -117,8 +117,8 @@ func TestSelfhostParserVerificationAndDifferentialParity(t *testing.T) {
 
 	// 4. Differential AST parity vs internal/parser.Parse across all 12 examples + selfhost/{lexer,sat,parser}.anm.
 	files, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(files) != 12 {
-		t.Fatalf("expected 12 examples, got %v (err=%v)", files, err)
+	if err != nil || len(files) != 15 {
+		t.Fatalf("expected 15 examples, got %v (err=%v)", files, err)
 	}
 	files = append(files, "../selfhost/lexer.anm", "../selfhost/sat.anm", "../selfhost/parser.anm")
 	sort.Strings(files)

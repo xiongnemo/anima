@@ -1,0 +1,35 @@
+# Classic Alloy RBAC (Role-Based Access Control) with Role Hierarchy
+# Demonstrates: transitive role inheritance (.^inherits, .*inherits),
+# reverse navigation (.~roles, .~perms), subset checks, cardinality predicates
+# (some), and bounded relational instance generation.
+
+entity Perm:
+    code: str
+
+entity Role:
+    title: str
+    rel inherits -> 0..* Role
+    rel perms -> 0..* Perm
+
+entity User:
+    handle: str
+    rel roles -> 1..* Role
+
+model RBAC:
+    scope User = 3
+    scope Role = 4
+    scope Perm = 4
+
+    fact AcyclicHierarchy: acyclic(Role.inherits)
+    fact EveryPermAssigned: forall p: Perm => some(p.~perms)
+
+    assert NoSelfInheritance: forall r: Role => r not in r.^inherits
+    assert EffectivePermsIncludeDirect: forall u: User => u.roles.perms subset u.roles.*inherits.perms
+    assert ReverseRoleMatch: forall u: User => forall r: Role => (r in u.roles <=> u in r.~roles)
+    assert InheritanceSound: forall u: User => forall r: Role => (r in u.roles.*inherits => r.perms subset u.roles.*inherits.perms)
+
+    run TransitiveGrant: exists u: User => exists p: Perm => p in u.roles.^inherits.perms and p not in u.roles.perms
+
+def main() -> int:
+    print("Alloy RBAC verified: AcyclicHierarchy + EffectivePerms + TransitiveGrant")
+    return 0

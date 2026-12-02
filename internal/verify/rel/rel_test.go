@@ -300,3 +300,25 @@ model M:
 		})
 	}
 }
+
+func TestAlloyQuantifiersCardinalityAndSetEquality(t *testing.T) {
+	src := `entity Node:
+    rel children -> 0..* Node
+
+model TreeProps:
+    scope Node = 3
+    fact Acyclic: acyclic(Node.children)
+    fact SingleParent: all n: Node => lone(n.~children)
+    fact UniqueRoot: one r: Node => all n: Node => n in r.*children
+
+    assert RootEqualsAll: all r: Node => (no(r.~children) => r.*children == Node)
+    assert DisjointKids: forall a, b: Node => (a != b => no(a.children & b.children))
+    assert NoSharedChild: no a, b: Node => (a != b and some(a.children & b.children))
+    assert LoneRoot: lone r: Node => no(r.~children)
+    run HasChild: some r: Node => some(r.children)
+`
+	rep := verifySrc(t, src)
+	if !rep.OK() {
+		t.Fatalf("expected TreeProps to pass, got failures: %+v", rep.Errors())
+	}
+}

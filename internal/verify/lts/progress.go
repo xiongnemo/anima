@@ -145,6 +145,46 @@ func CheckProgress(sys *SystemLTS, prog *ast.ProgressDecl) (sccCount int, cex *S
 // CheckLTL verifies bounded FLTL properties on SystemLTS.
 func CheckLTL(sys *SystemLTS, chk ast.SystemCheck) *SequenceTrace {
 	switch f := chk.LTL.(type) {
+	case *ast.LTLAlways:
+		// Always A: every reachable transition must match A (and at least one transition exists).
+		type node struct {
+			st    int
+			trace []TraceStep
+		}
+		vis := map[int]bool{sys.Init: true}
+		q := []node{{st: sys.Init}}
+		anyEdge := false
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			for _, e := range sys.Edges[cur.st] {
+				anyEdge = true
+				step := TraceStep{Action: e.Action, Actor: e.Actor, Receiver: e.Receiver, FromID: cur.st, ToID: e.Target, StateStr: strings.Join(sys.States[e.Target].Labels, ", ")}
+				tr := append(append([]TraceStep{}, cur.trace...), step)
+				if e.Action != f.Action && e.BaseAction != f.Action {
+					return &SequenceTrace{
+						Title:         fmt.Sprintf("LTL Violation (always %s)", f.Action),
+						Participants:  append([]string{}, sys.Instances...),
+						Steps:         tr,
+						CycleStartIdx: -1,
+						Violation:     fmt.Sprintf("LTL VIOLATED: action %q occurred, violating always %q", e.Action, f.Action),
+					}
+				}
+				if !vis[e.Target] {
+					vis[e.Target] = true
+					q = append(q, node{st: e.Target, trace: tr})
+				}
+			}
+		}
+		if !anyEdge {
+			return &SequenceTrace{
+				Title:         fmt.Sprintf("LTL Vacuous (always %s)", f.Action),
+				Participants:  append([]string{}, sys.Instances...),
+				CycleStartIdx: -1,
+				Violation:     fmt.Sprintf("LTL VACUOUS: no reachable transitions exist to satisfy always %q", f.Action),
+			}
+		}
+
 	case *ast.LTLNever:
 		// Never A: BFS for any edge matching A
 		type node struct {
