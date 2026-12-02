@@ -385,6 +385,115 @@ func mayHoldEntityIn(t sema.Type, depth int) bool {
 	return true
 }
 
+// typesMayAlias reports whether two values of types t1 and t2 can refer to,
+// or transitively reach, the same mutable heap object (entity, list, or map).
+// If either type is unknown or contains an uninstantiated generic/Any payload,
+// it conservatively returns true.
+func typesMayAlias(t1, t2 sema.Type) bool {
+	if !mayHoldEntity(t1) || !mayHoldEntity(t2) {
+		return false
+	}
+	r1 := make(map[string]bool)
+	if collectRefTypes(t1, r1, make(map[*sema.EntityType]bool), 0) {
+		return true
+	}
+	r2 := make(map[string]bool)
+	if collectRefTypes(t2, r2, make(map[*sema.EntityType]bool), 0) {
+		return true
+	}
+	for k := range r1 {
+		if r2[k] {
+			return true
+		}
+	}
+	return false
+}
+
+func normRefKey(t sema.Type) string {
+	switch x := t.(type) {
+	case *sema.IntType:
+		return "int"
+	case sema.BoolType:
+		return "bool"
+	case sema.StrType:
+		return "str"
+	case *sema.EntityType:
+		return "ent:" + x.Name
+	case *sema.ListType:
+		if x.Elem == nil {
+			return "list:?"
+		}
+		return "list:" + normRefKey(x.Elem)
+	case *sema.MapType:
+		if x.Key == nil || x.Val == nil {
+			return "map:?"
+		}
+		return "map:" + normRefKey(x.Key) + ":" + normRefKey(x.Val)
+	default:
+		if t == nil {
+			return "?"
+		}
+		return t.String()
+	}
+}
+
+func collectRefTypes(t sema.Type, out map[string]bool, seen map[*sema.EntityType]bool, depth int) bool {
+	if t == nil || depth > 8 {
+		return true
+	}
+	switch x := t.(type) {
+	case *sema.IntType, sema.BoolType, sema.StrType, *sema.HandleType, *sema.FuncType:
+		return false
+	case *sema.ListType:
+		if x.Elem == nil {
+			return true
+		}
+		out["list:"+normRefKey(x.Elem)] = true
+		return collectRefTypes(x.Elem, out, seen, depth+1)
+	case *sema.MapType:
+		if x.Key == nil || x.Val == nil {
+			return true
+		}
+		out["map:"+normRefKey(x.Key)+":"+normRefKey(x.Val)] = true
+		if collectRefTypes(x.Key, out, seen, depth+1) {
+			return true
+		}
+		return collectRefTypes(x.Val, out, seen, depth+1)
+	case *sema.EntityType:
+		out["ent:"+x.Name] = true
+		if seen[x] {
+			return false
+		}
+		seen[x] = true
+		for _, f := range x.Fields {
+			if collectRefTypes(f.Type, out, seen, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *sema.ADTType:
+		if len(x.TypeArgs) < len(x.TypeParams) {
+			return true
+		}
+		for _, a := range x.TypeArgs {
+			if collectRefTypes(a, out, seen, depth+1) {
+				return true
+			}
+		}
+		for _, vi := range x.Variants {
+			for _, f := range vi.Fields {
+				if _, isVar := f.Type.(sema.TypeVar); !isVar {
+					if collectRefTypes(f.Type, out, seen, depth+1) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	return true
+}
+
 // mayKeepArgument reports whether a function with these parameters and
 // result can leave an argument of type arg reachable after it returns:
 // inside a mut argument that has room for a reference, through a handle (a

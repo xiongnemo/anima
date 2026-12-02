@@ -422,6 +422,9 @@ func (v *verifier) checkMutAliases(groups [][]ast.Expr, env *symEnv, scope strin
 				if i == j || !mayHoldEntity(v.info.ExprTypes[o.Value]) || v.isFreshValue(o.Value) || unshared(o.Value) {
 					continue
 				}
+				if !typesMayAlias(v.info.ExprTypes[m.Value], v.info.ExprTypes[o.Value]) {
+					continue
+				}
 				v.record(fmt.Sprintf("%s.call_%s_mut_alias", scope, name), scope, e.GetSpan(), "a mut argument is not reachable from another argument", VCFailed,
 					fmt.Sprintf("in the call of %s, the mut argument %d and argument %d may be, or hold, the same entity", name, i+1, j+1), nil)
 				return true
