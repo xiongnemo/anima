@@ -491,6 +491,16 @@ def safe_after_mut(mut b: Box) -> int:
     return 0
 `,
 		},
+		{
+			name:     "neg_nested_map_delete_invalidates_inner",
+			wantPass: false,
+			src: `def bad_nested_delete(mut flags: map[bool, int], mut items: map[str, int]) -> int:
+    if "x" in items:
+        flags.delete(items.delete("x"))
+        return items["x"]
+    return 0
+`,
+		},
 	}
 
 	for _, tc := range cases {

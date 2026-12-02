@@ -1202,16 +1202,18 @@ def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -
     mname = expr_ident_name(prog, cal.left)
     if mname == "":
         return False
-    del_kr = ""
-    if e.items_len >= 1 and e.items_start >= 0 and e.items_start < len(prog.call_args):
-        ca = prog.call_args[e.items_start]
-        del_kr = expr_key_repr(prog, env, ca.val)
+    if e.items_len != 1 or e.items_start < 0 or e.items_start >= len(prog.call_args):
+        return False
+    ca = prog.call_args[e.items_start]
+    del_kr = expr_key_repr(prog, env, ca.val)
+    if not is_lit_key_repr(del_kr):
+        return False
     old_vm = ver_name(env, mname)
     old_pfx = f"{old_vm}["
     old_plen = len(old_pfx)
     _ = bump_ver(mut env, mname)
     new_vm = ver_name(env, mname)
-    if is_lit_key_repr(del_kr) and old_plen <= 1_000_000:
+    if old_plen <= 1_000_000:
         del_suf = f"{del_kr}]"
         carry: list[str] = []
         for mk in env.map_keys.keys():
