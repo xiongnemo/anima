@@ -166,6 +166,25 @@ func TestSelfhostParserVerificationAndDifferentialParity(t *testing.T) {
 		}
 	}
 
+	// 4b. Synthetic regression file covering unaliased quoted import and multiline sum type.
+	synthPath := filepath.Join(tmp, "synth_edge.anm")
+	synthSrc := "import \"./sub/util.anm\"\ntype Color =\n    | Red\n    | Green(shade: int[0..255])\n    | Blue\ndef main() -> int:\n    return 0\n"
+	if err := os.WriteFile(synthPath, []byte(synthSrc), 0o644); err != nil {
+		t.Fatalf("write synth_edge.anm: %v", err)
+	}
+	synthProg, err := parser.Parse(synthPath, synthSrc)
+	if err != nil {
+		t.Fatalf("Go parser.Parse failed on synth_edge.anm: %v", err)
+	}
+	synthWant := strings.Join(formatGoASTSummary(synthProg), "\n")
+	synthNat, err := exec.Command(nativeBin, "parse", synthPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Native selfhost parser failed on synth_edge.anm: %v\n%s", err, string(synthNat))
+	}
+	if strings.TrimSpace(string(synthNat)) != synthWant {
+		t.Fatalf("synth_edge.anm mismatch:\nwant:\n%s\ngot:\n%s", synthWant, strings.TrimSpace(string(synthNat)))
+	}
+
 	// 5. Malformed syntax must be rejected cleanly (all cases on native + representative case on VM).
 	badInputs := []struct {
 		name string
