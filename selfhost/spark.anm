@@ -73,6 +73,7 @@ entity SymEnv:
     map_keys: map[str, bool]
     vers: map[str, VerSlot]
     ver_alias: map[str, str]
+    var_ranges: map[str, RangeInfo]
     path_conds: list[PathCond]
     old_ints: map[str, smt.LinearTerm]
     old_bools: map[str, BoolSlot]
@@ -134,6 +135,7 @@ def new_sym_env() -> SymEnv:
         map_keys={},
         vers={},
         ver_alias={},
+        var_ranges={},
         path_conds=[],
         old_ints={},
         old_bools={},
@@ -182,6 +184,14 @@ def clone_ver_map(m: map[str, VerSlot]) -> map[str, VerSlot]:
             out[k] = VerSlot(v=m[k].v)
     return out
 
+def clone_range_map(m: map[str, RangeInfo]) -> map[str, RangeInfo]:
+    out: map[str, RangeInfo] = {}
+    for k in m.keys():
+        if k in m:
+            r = m[k]
+            out[k] = RangeInfo(has_range=r.has_range, lo=r.lo, hi=r.hi)
+    return out
+
 def bump_ver(mut env: SymEnv, name: str) -> int:
     if name == "":
         return 0
@@ -210,6 +220,7 @@ def clone_env(env: SymEnv) -> SymEnv:
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
         ver_alias=clone_str_map(env.ver_alias),
+        var_ranges=clone_range_map(env.var_ranges),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -229,6 +240,7 @@ def env_with_pc(env: SymEnv, cond_id: int) -> SymEnv:
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
         ver_alias=clone_str_map(env.ver_alias),
+        var_ranges=clone_range_map(env.var_ranges),
         path_conds=pcs,
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -749,6 +761,7 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
         ver_alias=clone_str_map(env.ver_alias),
+        var_ranges=clone_range_map(env.var_ranges),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -824,6 +837,7 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
         ver_alias=cenv_alias,
+        var_ranges=clone_range_map(env.var_ranges),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -1098,7 +1112,16 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
         _ = bump_ver(mut env, vn)
         if vn in env.int_terms:
             fv = fresh_var(mut ctx, vn)
-            env.int_terms[vn] = smt.term_var(fv)
+            nt = smt.term_var(fv)
+            env.int_terms[vn] = nt
+            if vn in env.var_ranges:
+                vr = env.var_ranges[vn]
+                if vr.has_range:
+                    rc = mk_range_cond(mut ctx, nt, vr.lo, vr.hi)
+                    _ = add_path_cond(mut env, rc)
+            else:
+                cf = smt.mk_fits_int64(mut ctx.ar, nt)
+                _ = add_path_cond(mut env, cf)
         if vn in env.bool_terms:
             fv = fresh_var(mut ctx, vn)
             bid = smt.mk_var(mut ctx.ar, fv)
@@ -1114,7 +1137,16 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
             if str_starts_with(k, pfx):
                 _ = bump_ver(mut env, k)
                 fv = fresh_var(mut ctx, k)
-                env.int_terms[k] = smt.term_var(fv)
+                nt = smt.term_var(fv)
+                env.int_terms[k] = nt
+                if k in env.var_ranges:
+                    vr = env.var_ranges[k]
+                    if vr.has_range:
+                        rc = mk_range_cond(mut ctx, nt, vr.lo, vr.hi)
+                        _ = add_path_cond(mut env, rc)
+                else:
+                    cf = smt.mk_fits_int64(mut ctx.ar, nt)
+                    _ = add_path_cond(mut env, cf)
         for k in env.bool_terms.keys():
             if str_starts_with(k, pfx):
                 _ = bump_ver(mut env, k)
@@ -1248,6 +1280,7 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
                     if st.name != "":
                         _ = bump_ver(mut env, st.name)
                         env.int_terms[st.name] = tr.term
+                        env.var_ranges[st.name] = RangeInfo(has_range=True, lo=ri.lo, hi=ri.hi)
                         rc = mk_range_cond(mut ctx, tr.term, ri.lo, ri.hi)
                         _ = add_path_cond(mut env, rc)
                     return 0
@@ -1343,6 +1376,7 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
         env.map_keys = acc.last_live.map_keys
         env.vers = acc.last_live.vers
         env.ver_alias = acc.last_live.ver_alias
+        env.var_ranges = acc.last_live.var_ranges
         env.path_conds = acc.last_live.path_conds
         env.old_ints = acc.last_live.old_ints
         env.old_bools = acc.last_live.old_bools
@@ -1654,6 +1688,7 @@ def bind_entity_param_fields(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env:
                 env.old_ints[fqn] = ft
                 fri = resolve_type_range(prog, ctx, fn.type_id, 16)
                 if fri.has_range:
+                    env.var_ranges[fqn] = RangeInfo(has_range=True, lo=fri.lo, hi=fri.hi)
                     frc = mk_range_cond(mut ctx, ft, fri.lo, fri.hi)
                     _ = add_path_cond(mut env, frc)
             elif is_list_type(prog, ctx, fn.type_id):
@@ -1677,6 +1712,7 @@ def bind_one_param(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, p
             env.old_ints[pn.name] = pt
             ri = resolve_type_range(prog, ctx, pn.type_id, 16)
             if ri.has_range:
+                env.var_ranges[pn.name] = RangeInfo(has_range=True, lo=ri.lo, hi=ri.hi)
                 prc = mk_range_cond(mut ctx, pt, ri.lo, ri.hi)
                 _ = add_path_cond(mut env, prc)
             else:
