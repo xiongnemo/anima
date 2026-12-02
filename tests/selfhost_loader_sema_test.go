@@ -145,8 +145,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 	// 6b. Loader & sema regression parity for imported ADT constructors and per-function shadowing.
 	adtMod := filepath.Join(tmp, "adt_mod.anm")
 	adtMain := filepath.Join(tmp, "adt_main.anm")
-	_ = os.WriteFile(adtMod, []byte("type Color =\n    | Red\n    | Rgb(r: int)\n\ndef helper() -> int:\n    return 7\n\ndef other(helper: int) -> int:\n    return helper\n\ndef caller() -> int:\n    return helper()\n"), 0644)
-	_ = os.WriteFile(adtMain, []byte("import \"./adt_mod.anm\" as m\n\ndef use_all() -> int:\n    c1 = m.Red\n    c2 = m.Rgb(1)\n    return m.caller() + m.other(3)\n"), 0644)
+	_ = os.WriteFile(adtMod, []byte("type Color =\n    | Red\n    | Rgb(r: int)\n\ndef helper() -> int:\n    return 7\n\ndef other(helper: int) -> int:\n    return helper\n\ndef caller() -> int:\n    return helper()\n\ndef match_shadow(c: Color) -> int:\n    v = match c:\n        Rgb(helper) -> helper\n        Red -> helper()\n    return v\n"), 0644)
+	_ = os.WriteFile(adtMain, []byte("import \"./adt_mod.anm\" as m\n\ndef use_all() -> int:\n    c1 = m.Red\n    c2 = m.Rgb(1)\n    return m.caller() + m.other(3) + m.match_shadow(c2)\n"), 0644)
 	if prog, err := loader.Load(adtMain); err != nil {
 		t.Fatalf("Go loader failed on adt_main: %v", err)
 	} else if _, err := sema.Check(prog); err != nil {
@@ -154,6 +154,16 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 	}
 	if out, err := exec.Command(cliBin, "--check", adtMain).CombinedOutput(); err != nil {
 		t.Fatalf("selfhost sema failed on adt_main: %v\n%s", err, string(out))
+	}
+	badAdtMain := filepath.Join(tmp, "adt_bad_main.anm")
+	_ = os.WriteFile(badAdtMain, []byte("import \"./adt_mod.anm\" as m\n\ndef bad() -> int:\n    c = m.Rgb()\n    return 0\n"), 0644)
+	if prog, err := loader.Load(badAdtMain); err != nil {
+		t.Fatalf("Go loader unexpectedly failed on adt_bad_main: %v", err)
+	} else if _, err := sema.Check(prog); err == nil {
+		t.Fatalf("expected Go sema to reject m.Rgb() with missing arg")
+	}
+	if out, err := exec.Command(cliBin, "--check", badAdtMain).CombinedOutput(); err == nil {
+		t.Fatalf("expected selfhost sema to reject m.Rgb() with missing arg, got:\n%s", string(out))
 	}
 
 	// 6c. Sema positive regression parity for reordered named args, user pipelines, and fs.write_atomic.
@@ -164,6 +174,7 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"pipe_user_call", "def inc(x: int) -> int:\n    return x + 1\ndef add(x: int, y: int) -> int:\n    return x + y\ndef main() -> int:\n    a: int = 1 |> inc()\n    b: int = a |> inc\n    return b |> add(2)\n"},
 		{"fs_write_atomic_int", "import std.fs as fs\ndef main() -> Result[int, str]:\n    return fs.write_atomic(\"a.txt\", \"hi\")\n"},
+		{"gather_int_futures", "import std.concurrent as conc\nimport std.requests as req\ndef work(x: int) -> int:\n    return x\ndef main() -> list[int]:\n    pool = conc.ThreadPool(1, 4)\n    f = pool.submit(() => work(1))\n    res: list[int] = req.gather([f])\n    pool.shutdown()\n    return res\n"},
 	}
 	for _, tc := range posCases {
 		posPath := filepath.Join(tmp, "pos_"+tc.name+".anm")
