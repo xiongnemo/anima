@@ -1850,6 +1850,30 @@ def name_acc_add(mut acc: NameAcc, name: str) -> int:
         acc.items = acc.items.append(StrChunk(text=name))
     return 0
 
+def collect_wf_one_stmt_vars(a: ast.ProgramArena, sid: int, mut acc: NameAcc, fuel: CGenFuel) -> int:
+    if fuel <= 0 or sid < 0 or sid >= len(a.stmts):
+        return 0
+    st = a.stmts[sid]
+    if (st.kind == "assign" or st.kind == "let") and st.name != "" and st.name != "_":
+        _ad = name_acc_add(mut acc, st.name)
+    elif st.kind == "if":
+        bst = st.body_start
+        bln = st.body_len
+        if bst >= 0 and bln > 0 and bst <= len(a.if_branches) and bln <= len(a.if_branches) - bst and bln <= 256:
+            bi: CGenIdx = 0
+            while bi < bln:
+                invariant: bi >= 0 and bi <= bln
+                decreases: bln - bi
+                if bst + bi >= 0 and bst + bi < len(a.if_branches):
+                    br = a.if_branches[bst + bi]
+                    _r = collect_wf_stmt_vars(a, br.body_start, br.body_len, mut acc, fuel - 1)
+                bi = bi + 1
+        if st.else_len > 0:
+            _re = collect_wf_stmt_vars(a, st.else_start, st.else_len, mut acc, fuel - 1)
+    elif st.kind == "while" or st.kind == "for":
+        _rw = collect_wf_stmt_vars(a, st.body_start, st.body_len, mut acc, fuel - 1)
+    return 0
+
 def collect_wf_stmt_vars(a: ast.ProgramArena, start: int, count: int, mut acc: NameAcc, fuel: CGenFuel) -> int:
     if fuel <= 0 or start < 0 or count <= 0 or start > len(a.stmt_ids) or count > len(a.stmt_ids) - start or count > 4096:
         return 0
@@ -1858,27 +1882,7 @@ def collect_wf_stmt_vars(a: ast.ProgramArena, start: int, count: int, mut acc: N
         invariant: i >= 0 and i <= count
         decreases: count - i
         if start + i >= 0 and start + i < len(a.stmt_ids):
-            sid = a.stmt_ids[start + i]
-            if sid >= 0 and sid < len(a.stmts):
-                st = a.stmts[sid]
-                if st.kind == "assign" and st.name != "" and st.name != "_":
-                    _ad = name_acc_add(mut acc, st.name)
-                elif st.kind == "if":
-                    bst = st.body_start
-                    bln = st.body_len
-                    if bst >= 0 and bln > 0 and bst <= len(a.if_branches) and bln <= len(a.if_branches) - bst and bln <= 256:
-                        bi: CGenIdx = 0
-                        while bi < bln:
-                            invariant: bi >= 0 and bi <= bln
-                            decreases: bln - bi
-                            if bst + bi >= 0 and bst + bi < len(a.if_branches):
-                                br = a.if_branches[bst + bi]
-                                _r = collect_wf_stmt_vars(a, br.body_start, br.body_len, mut acc, fuel - 1)
-                            bi = bi + 1
-                    if st.else_len > 0:
-                        _re = collect_wf_stmt_vars(a, st.else_start, st.else_len, mut acc, fuel - 1)
-                elif st.kind == "while" or st.kind == "for":
-                    _rw = collect_wf_stmt_vars(a, st.body_start, st.body_len, mut acc, fuel - 1)
+            _one = collect_wf_one_stmt_vars(a, a.stmt_ids[start + i], mut acc, fuel - 1)
         i = i + 1
     return 0
 
@@ -1970,7 +1974,7 @@ def collect_wf_fork_vars(a: ast.ProgramArena, wn: ast.WfNode, mut acc: NameAcc) 
                     if ost + oi >= 0 and ost + oi < len(a.wf_branch_ops):
                         op = a.wf_branch_ops[ost + oi]
                         if op.kind == "stmt" and op.stmt_id >= 0 and op.stmt_id < len(a.stmts):
-                            _cv = collect_wf_stmt_vars(a, op.stmt_id, mut acc, 32)
+                            _cv = collect_wf_one_stmt_vars(a, op.stmt_id, mut acc, 32)
                     oi = oi + 1
         bi = bi + 1
     return 0
