@@ -674,10 +674,7 @@ def check_expr(
         return rty
 
     if ek == "pipe":
-        _t = check_expr(a, mut info, env, ex.left, fuel - 1)
-        rt = check_expr(a, mut info, env, ex.right, fuel - 1)
-        _s = set_expr_type(mut info, eid, rt)
-        return rt
+        return check_pipe_expr(a, mut info, env, eid, fuel - 1)
 
     if ek == "lambda":
         # Lambda params are not stored as separate names in ExprNode; check body leniently
@@ -753,6 +750,125 @@ def check_expr(
 
     _s = set_expr_type(mut info, eid, "any")
     return "any"
+
+def check_pipe_expr(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    env: map[str, EnvSlot],
+    eid: int,
+    fuel: SemaFuel
+) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    ex = a.exprs[eid]
+    lt = check_expr(a, mut info, env, ex.left, fuel - 1)
+    rid = ex.right
+    if rid >= 0 and rid < len(a.exprs):
+        re = a.exprs[rid]
+        if re.kind == "ident" and (re.op in info.funcs):
+            nm = re.op
+            want_arity = 0
+            if nm in info.func_arity:
+                want_arity = info.func_arity[nm]
+            if want_arity != 1:
+                _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got 1")
+            else:
+                pkey0 = f"{nm}#0"
+                if pkey0 in info.func_param_mut and info.func_param_mut[pkey0]:
+                    _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" must be passed with 'mut'")
+                if pkey0 in info.func_param_types:
+                    want_t = info.func_param_types[pkey0]
+                    if not types_compatible(want_t, lt):
+                        _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" expects {want_t}, got {lt}")
+            rty = "any"
+            if nm in info.func_ret:
+                rty = info.func_ret[nm]
+            _s1 = set_expr_type(mut info, rid, f"fn->{rty}")
+            _s2 = set_expr_type(mut info, eid, rty)
+            return rty
+        if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
+            ce = a.exprs[re.left]
+            if ce.kind == "ident" and (ce.op in info.funcs):
+                nm = ce.op
+                st = re.items_start
+                ln = re.items_len
+                arg_tys: list[str] = []
+                if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 63:
+                    i: int[0..64] = 0
+                    while i < ln:
+                        invariant: i >= 0 and i <= ln
+                        decreases: ln - i
+                        if st + i >= 0 and st + i < len(a.call_args):
+                            ca = a.call_args[st + i]
+                            at = check_expr(a, mut info, env, ca.val, fuel - 1)
+                            arg_tys = arg_tys.append(at)
+                        i = i + 1
+                want_arity = 0
+                if nm in info.func_arity:
+                    want_arity = info.func_arity[nm]
+                if ln >= 0 and ln <= 63:
+                    got_arity = ln + 1
+                    if got_arity != want_arity:
+                        _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got {got_arity}")
+                    else:
+                        seen_params: map[int, bool] = {}
+                        seen_params[0] = True
+                        pkey0 = f"{nm}#0"
+                        if pkey0 in info.func_param_mut and info.func_param_mut[pkey0]:
+                            _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" must be passed with 'mut'")
+                        if pkey0 in info.func_param_types:
+                            want_t0 = info.func_param_types[pkey0]
+                            if not types_compatible(want_t0, lt):
+                                _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" expects {want_t0}, got {lt}")
+                        seen_named = False
+                        if st >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st:
+                            j: int[0..64] = 0
+                            while j < ln:
+                                invariant: j >= 0 and j <= ln
+                                decreases: ln - j
+                                if st + j >= 0 and st + j < len(a.call_args):
+                                    ca = a.call_args[st + j]
+                                    pidx = -1
+                                    if ca.name != "":
+                                        seen_named = True
+                                        nkey = f"{nm}.{ca.name}"
+                                        if nkey in info.func_param_names:
+                                            pidx = info.func_param_names[nkey]
+                                        else:
+                                            _e = add_err(mut info, ex.line, f"function \"{nm}\" has no parameter \"{ca.name}\"")
+                                    else:
+                                        if seen_named:
+                                            _e = add_err(mut info, ex.line, f"positional argument after named argument in call to \"{nm}\"")
+                                        else:
+                                            pidx = j + 1
+                                    if pidx >= 0:
+                                        if pidx in seen_params:
+                                            _e = add_err(mut info, ex.line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
+                                        else:
+                                            seen_params[pidx] = True
+                                            pkey = f"{nm}#{pidx}"
+                                            want_mut = False
+                                            if pkey in info.func_param_mut:
+                                                want_mut = info.func_param_mut[pkey]
+                                            if want_mut and not ca.is_mut:
+                                                _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
+                                            if not want_mut and ca.is_mut:
+                                                _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
+                                            if pkey in info.func_param_types and j < len(arg_tys):
+                                                want_t = info.func_param_types[pkey]
+                                                if not types_compatible(want_t, arg_tys[j]):
+                                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_tys[j]}")
+                                j = j + 1
+                rty = "any"
+                if nm in info.func_ret:
+                    rty = info.func_ret[nm]
+                _s1 = set_expr_type(mut info, rid, rty)
+                _s2 = set_expr_type(mut info, eid, rty)
+                return rty
+    rt = check_expr(a, mut info, env, ex.right, fuel - 1)
+    _s = set_expr_type(mut info, eid, rt)
+    return rt
 
 def check_call_expr(
     a: ast.ProgramArena,
