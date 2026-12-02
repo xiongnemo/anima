@@ -28,7 +28,7 @@ def collect_local_files(
 ) -> Result[int, str]:
     decreases: fuel
     if fuel == 0:
-        return Ok(0)
+        return Err(f"import nesting limit exceeded at {path}")
     cp = ldr.clean_path(path)
     if cp in mc.visited:
         return Ok(0)
