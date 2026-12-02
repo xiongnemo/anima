@@ -373,7 +373,7 @@ def main() -> int:
 	for i, want := range map[int]string{
 		0: "ok 200 True 2 ok",
 		5: "err text holds a NUL",
-		8: fmt.Sprintf("err Get \"http://127.0.0.1:%s/8\": net/http: HTTP/1.x transport connection broken: malformed MIME header line: X-A: a\\x00b", port),
+		8: fmt.Sprintf("err Get \"http://127.0.0.1:%s/8\": net/http: HTTP/1.x transport connection broken: malformed MIME header line: \"X-A: a\\x00b\"", port),
 	} {
 		if vm[i] != want {
 			t.Errorf("answer %d %q\n    is:   %q\n    want: %q", i, answers[i], vm[i], want)

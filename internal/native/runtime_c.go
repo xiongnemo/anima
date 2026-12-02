@@ -1572,7 +1572,7 @@ static int http_field(HttpAnswer *a, AnimaBuf *kv) {
         }
         // Go quotes no more than 80 bytes of such a line.
         if (len > 80) return http_fail(a, strdup("message too large"));
-        return http_fail(a, http_msg("malformed MIME header initial line: ", line, len, false));
+        return http_fail(a, http_msg("malformed MIME header initial line: ", line, len, true));
     }
     int r = http_line_at(a, i, &line, &len, &next);
     if (r == 0) return HTTP_MORE;
@@ -1614,7 +1614,7 @@ static int http_field(HttpAnswer *a, AnimaBuf *kv) {
         upper = kv->p[k] == '-';
     }
     for (size_t k = name_len + 1; ok && k < kv->len; k++) ok = http_value_byte((unsigned char)kv->p[k]);
-    if (!ok) return http_fail(a, http_msg("malformed MIME header line: ", kv->p, kv->len, false));
+    if (!ok) return http_fail(a, http_msg("malformed MIME header line: ", kv->p, kv->len, true));
     a->at = j;
     a->first_field = false;
     return HTTP_FIELD;
@@ -2085,7 +2085,8 @@ static void url_free(Url *u) {
 
 static char *url_host(Span h, Url *u) {
     long open = span_rfind(h, '[');
-    if (open >= 0) {
+    if (open > 0) return strdup("invalid IP-literal");
+    if (open == 0) {
         long close = span_rfind(h, ']');
         if (close < 0) return strdup("missing ']' in host");
         // What follows the ] is a port, so the [ is before it.
@@ -2109,8 +2110,11 @@ static char *url_host(Span h, Url *u) {
         free(plain.p);
         return bad;
     }
-    long colon = span_rfind(h, ':');
+    long colon = span_find(h, ':');
     if (colon >= 0) {
+        if (!(u->scheme.p && (strcmp(u->scheme.p, "http") == 0 || strcmp(u->scheme.p, "https") == 0))) {
+            colon = span_rfind(h, ':');
+        }
         Span port = {h.p + colon, h.n - (size_t)colon};
         if (!url_port_ok(port)) return url_why("invalid port ", port, " after host");
     }

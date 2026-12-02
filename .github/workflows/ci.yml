@@ -16,7 +16,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: "Install C11 & OpenSSL toolchain, plus Z3 as a test-only oracle"
         run: |
@@ -75,7 +75,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
 
       - name: Setup MSYS2 UCRT64 (gcc, libgc, openssl)
         id: msys2_gcc
