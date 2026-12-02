@@ -142,6 +142,46 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		t.Fatalf("expected selfhost loader to reject circular import, got:\n%s", string(out))
 	}
 
+	// 6b. Loader & sema regression parity for imported ADT constructors and per-function shadowing.
+	adtMod := filepath.Join(tmp, "adt_mod.anm")
+	adtMain := filepath.Join(tmp, "adt_main.anm")
+	_ = os.WriteFile(adtMod, []byte("type Color =\n    | Red\n    | Rgb(r: int)\n\ndef helper() -> int:\n    return 7\n\ndef other(helper: int) -> int:\n    return helper\n\ndef caller() -> int:\n    return helper()\n"), 0644)
+	_ = os.WriteFile(adtMain, []byte("import \"./adt_mod.anm\" as m\n\ndef use_all() -> int:\n    c1 = m.Red\n    c2 = m.Rgb(1)\n    return m.caller() + m.other(3)\n"), 0644)
+	if prog, err := loader.Load(adtMain); err != nil {
+		t.Fatalf("Go loader failed on adt_main: %v", err)
+	} else if _, err := sema.Check(prog); err != nil {
+		t.Fatalf("Go sema failed on adt_main: %v", err)
+	}
+	if out, err := exec.Command(cliBin, "--check", adtMain).CombinedOutput(); err != nil {
+		t.Fatalf("selfhost sema failed on adt_main: %v\n%s", err, string(out))
+	}
+
+	// 6c. Sema positive regression parity for reordered named args, user pipelines, and fs.write_atomic.
+	posCases := []struct {
+		name string
+		src  string
+	}{
+		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
+		{"pipe_user_call", "def inc(x: int) -> int:\n    return x + 1\ndef add(x: int, y: int) -> int:\n    return x + y\ndef main() -> int:\n    a: int = 1 |> inc()\n    b: int = a |> inc\n    return b |> add(2)\n"},
+		{"fs_write_atomic_int", "import std.fs as fs\ndef main() -> Result[int, str]:\n    return fs.write_atomic(\"a.txt\", \"hi\")\n"},
+	}
+	for _, tc := range posCases {
+		posPath := filepath.Join(tmp, "pos_"+tc.name+".anm")
+		if err := os.WriteFile(posPath, []byte(tc.src), 0644); err != nil {
+			t.Fatalf("write %s: %v", posPath, err)
+		}
+		prog, err := loader.Load(posPath)
+		if err != nil {
+			t.Fatalf("Go loader failed on pos case %s: %v", tc.name, err)
+		}
+		if _, err := sema.Check(prog); err != nil {
+			t.Fatalf("Go sema failed on pos case %s: %v", tc.name, err)
+		}
+		if out, err := exec.Command(cliBin, "--check", posPath).CombinedOutput(); err != nil {
+			t.Fatalf("selfhost sema failed on pos case %s: %v\n%s", tc.name, err, string(out))
+		}
+	}
+
 	// 7. Sema positive parity across ALL examples/*.anm and selfhost/*.anm.
 	var allFiles []string
 	for _, pattern := range []string{"../examples/*.anm", "../selfhost/*.anm"} {
@@ -188,6 +228,16 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"if_cond_not_bool", "def f() -> int:\n    if 42:\n        return 1\n    return 0\n"},
 		{"unknown_field", "entity Pt:\n    x: int\ndef f() -> int:\n    p = Pt(x=1)\n    return p.y\n"},
 		{"duplicate_func", "def f() -> int:\n    return 1\ndef f() -> int:\n    return 2\n"},
+		{"named_arg_unknown", "def g(a: int, b: str) -> int:\n    return a\ndef f() -> int:\n    return g(a=1, c=\"x\")\n"},
+		{"named_arg_type_mismatch", "def g(a: int, b: str) -> int:\n    return a\ndef f() -> int:\n    return g(b=1, a=\"x\")\n"},
+		{"pipe_wrong_type", "def inc(x: int) -> int:\n    return x + 1\ndef f() -> int:\n    return \"bad\" |> inc()\n"},
+		{"pipe_bare_wrong_type", "def inc(x: int) -> int:\n    return x + 1\ndef f() -> int:\n    return \"bad\" |> inc\n"},
+		{"fs_write_atomic_void", "import std.fs as fs\ndef f() -> Result[void, str]:\n    return fs.write_atomic(\"a.txt\", \"hi\")\n"},
+		{"entity_ctor_missing_field", "entity Pt:\n    x: int\n    y: int\ndef f() -> Pt:\n    return Pt(x=1)\n"},
+		{"entity_ctor_unknown_field", "entity Pt:\n    x: int\ndef f() -> Pt:\n    return Pt(x=1, z=2)\n"},
+		{"entity_ctor_wrong_type", "entity Pt:\n    x: int\ndef f() -> Pt:\n    return Pt(x=\"bad\")\n"},
+		{"option_payload_mismatch", "def f() -> Option[int]:\n    return Some(\"bad\")\n"},
+		{"result_payload_mismatch", "def f() -> Result[int, str]:\n    return Ok(\"bad\")\n"},
 	}
 	for _, tc := range negCases {
 		negPath := filepath.Join(tmp, "neg_"+tc.name+".anm")
