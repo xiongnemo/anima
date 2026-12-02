@@ -925,6 +925,56 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
 # Modified-variable collection (for loop havoc & if-branch merge)
 # ---------------------------------------------------------------------------
 
+def collect_mut_args_expr(prog: ast.ProgramArena, eid: int, mut acc: map[str, bool], fuel: SparkFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        return 0
+    e = prog.exprs[eid]
+    if e.kind == "call":
+        _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
+        nargs = e.items_len
+        if nargs < 0:
+            nargs = 0
+        if nargs > 256:
+            nargs = 256
+        ai: int[0..256] = 0
+        while ai < nargs:
+            invariant: ai >= 0 and ai <= nargs
+            decreases: nargs - ai
+            cidx = safe_off(e.items_start, ai)
+            if cidx >= 0 and cidx < len(prog.call_args):
+                ca = prog.call_args[cidx]
+                if ca.is_mut:
+                    aname = expr_ident_name(prog, ca.val)
+                    if aname != "":
+                        acc[aname] = True
+                _ = collect_mut_args_expr(prog, ca.val, mut acc, fuel - 1)
+            ai = ai + 1
+        return 0
+    if e.kind == "binary" or e.kind == "index" or e.kind == "range":
+        _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
+        _ = collect_mut_args_expr(prog, e.right, mut acc, fuel - 1)
+        return 0
+    if e.kind == "unary" or e.kind == "field" or e.kind == "try":
+        _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
+        return 0
+    if e.kind == "list":
+        n = e.items_len
+        if n < 0:
+            n = 0
+        if n > 256:
+            n = 256
+        i: int[0..256] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            eidx = safe_off(e.items_start, i)
+            if eidx >= 0 and eidx < len(prog.expr_ids):
+                _ = collect_mut_args_expr(prog, prog.expr_ids[eidx], mut acc, fuel - 1)
+            i = i + 1
+        return 0
+    return 0
+
 def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: map[str, bool], fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or count <= 0:
@@ -941,16 +991,25 @@ def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: ma
             sid = prog.stmt_ids[idx]
             if sid >= 0 and sid < len(prog.stmts):
                 st = prog.stmts[sid]
-                if st.kind == "let" and st.name != "":
-                    acc[st.name] = True
+                if st.kind == "let":
+                    if st.name != "":
+                        acc[st.name] = True
+                    _ = collect_mut_args_expr(prog, st.expr1, mut acc, fuel - 1)
+                elif st.kind == "expr":
+                    _ = collect_mut_args_expr(prog, st.expr1, mut acc, fuel - 1)
                 elif st.kind == "compound":
                     nm = expr_ident_name(prog, st.expr1)
                     if nm != "":
                         acc[nm] = True
+                    _ = collect_mut_args_expr(prog, st.expr2, mut acc, fuel - 1)
                 elif st.kind == "field_assign":
                     base = expr_ident_name(prog, st.expr1)
                     if base != "" and st.name != "":
                         acc[f"{base}.{st.name}"] = True
+                    _ = collect_mut_args_expr(prog, st.expr2, mut acc, fuel - 1)
+                elif st.kind == "index_assign":
+                    _ = collect_mut_args_expr(prog, st.expr2, mut acc, fuel - 1)
+                    _ = collect_mut_args_expr(prog, st.expr3, mut acc, fuel - 1)
                 elif st.kind == "if":
                     nb = st.body_len
                     if nb < 0:
@@ -988,6 +1047,20 @@ def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: ma
         i = i + 1
     return 0
 
+def str_starts_with(s: str, pre: str) -> bool:
+    ns = len(s)
+    np = len(pre)
+    if np > ns or np > 1_000_000:
+        return False
+    i: int[0..1_000_000] = 0
+    while i < np:
+        invariant: i >= 0 and i <= np
+        decreases: np - i
+        if s[i] != pre[i]:
+            return False
+        i = i + 1
+    return True
+
 def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> int:
     for vn in vars_map.keys():
         _ = bump_ver(mut env, vn)
@@ -1004,6 +1077,35 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
             env.list_lens[vn] = lt
             c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
             _ = add_path_cond(mut env, c_ge)
+        pfx = f"{vn}."
+        for k in env.int_terms.keys():
+            if str_starts_with(k, pfx):
+                _ = bump_ver(mut env, k)
+                fv = fresh_var(mut ctx, k)
+                env.int_terms[k] = smt.term_var(fv)
+        for k in env.bool_terms.keys():
+            if str_starts_with(k, pfx):
+                _ = bump_ver(mut env, k)
+                fv = fresh_var(mut ctx, k)
+                bid = smt.mk_var(mut ctx.ar, fv)
+                env.bool_terms[k] = BoolSlot(id=bid)
+        for k in env.list_lens.keys():
+            if str_starts_with(k, pfx):
+                _ = bump_ver(mut env, k)
+                fv = fresh_var(mut ctx, f"len_{k}")
+                lt = smt.term_var(fv)
+                env.list_lens[k] = lt
+                c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
+                _ = add_path_cond(mut env, c_ge)
+        for k in env.map_vars.keys():
+            if str_starts_with(k, pfx):
+                _ = bump_ver(mut env, k)
+    return 0
+
+def havoc_mut_calls_in_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, eid: int, fuel: SparkFuel) -> int:
+    muts: map[str, bool] = {}
+    _ = collect_mut_args_expr(prog, eid, mut muts, fuel)
+    _ = havoc_vars(mut ctx, mut env, muts)
     return 0
 
 # ---------------------------------------------------------------------------
@@ -1261,7 +1363,9 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         return 0
     st = prog.stmts[sid]
     if st.kind == "let":
-        return verify_stmt_let(prog, mut ctx, mut env, st, fuel - 1)
+        _ = verify_stmt_let(prog, mut ctx, mut env, st, fuel - 1)
+        _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
+        return 0
     if st.kind == "if":
         return verify_stmt_if(prog, mut ctx, mut env, st, fuel - 1)
     if st.kind == "while":
@@ -1429,6 +1533,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
 
     if st.kind == "expr":
         _ = check_expr_vcs(prog, mut ctx, env, st.expr1, fuel - 1)
+        _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
         return 0
 
     return 0
