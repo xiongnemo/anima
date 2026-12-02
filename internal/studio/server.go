@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -74,7 +75,7 @@ type evalResult struct {
 
 func evaluateSourceSnapshot(file, src string) evalResult {
 	res := evalResult{source: src}
-	prog, err := loader.LoadSource(file, src)
+	prog, err := loader.LoadSourceConfined(file, src, filepath.Dir(file))
 	if err != nil {
 		res.model = StudioModelJSON{ParseError: err.Error()}
 		return res

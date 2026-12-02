@@ -113,4 +113,15 @@ func TestLoadDiamondAndCycleErrors(t *testing.T) {
 	if _, err := Load(badPath); err == nil || !strings.Contains(err.Error(), "no exported symbol") {
 		t.Fatalf("expected missing symbol error, got: %v", err)
 	}
+
+	// Confined root rejects parent-directory traversal
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	subMain := filepath.Join(subDir, "entry.anm")
+	escapeSrc := "import \"../base.anm\" as b\ndef main() -> int:\n    return b.val()\n"
+	if _, err := LoadSourceConfined(subMain, escapeSrc, subDir); err == nil || !strings.Contains(err.Error(), "escapes allowed project root") {
+		t.Fatalf("expected confined root escape error, got: %v", err)
+	}
 }

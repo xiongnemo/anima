@@ -17,12 +17,13 @@ type loadedModule struct {
 }
 
 type linker struct {
-	visiting   map[string]bool
-	loaded     map[string]*loadedModule
-	nextModID  int
-	stdImports map[string]string // alias -> canonical std path
-	stdDecls   []*ast.ImportDecl
-	outDecls   []ast.Decl
+	allowedRoot string // when non-empty, local imports must stay within this directory
+	visiting    map[string]bool
+	loaded      map[string]*loadedModule
+	nextModID   int
+	stdImports  map[string]string // alias -> canonical std path
+	stdDecls    []*ast.ImportDecl
+	outDecls    []ast.Decl
 }
 
 // Load parses filePath and recursively resolves and links any local .anm imports.
@@ -37,6 +38,23 @@ func Load(filePath string) (*ast.Program, error) {
 // LoadSource parses src as filePath and recursively resolves any local .anm imports
 // relative to filepath.Dir(filePath).
 func LoadSource(filePath, src string) (*ast.Program, error) {
+	return loadSourceWithRoot(filePath, src, "")
+}
+
+// LoadSourceConfined parses src as filePath and recursively resolves local .anm imports,
+// rejecting any resolved path (including symlink targets) outside allowedRoot.
+func LoadSourceConfined(filePath, src, allowedRoot string) (*ast.Program, error) {
+	absAllowed, err := filepath.Abs(allowedRoot)
+	if err != nil {
+		return nil, err
+	}
+	if realAllowed, err := filepath.EvalSymlinks(absAllowed); err == nil {
+		absAllowed = realAllowed
+	}
+	return loadSourceWithRoot(filePath, src, absAllowed)
+}
+
+func loadSourceWithRoot(filePath, src, allowedRoot string) (*ast.Program, error) {
 	prog, err := parser.Parse(filePath, src)
 	if err != nil {
 		return nil, err
@@ -57,9 +75,10 @@ func LoadSource(filePath, src string) (*ast.Program, error) {
 		absRoot = filepath.Clean(filePath)
 	}
 	l := &linker{
-		visiting:   map[string]bool{absRoot: true},
-		loaded:     map[string]*loadedModule{},
-		stdImports: map[string]string{},
+		allowedRoot: allowedRoot,
+		visiting:    map[string]bool{absRoot: true},
+		loaded:      map[string]*loadedModule{},
+		stdImports:  map[string]string{},
 	}
 	if _, err := l.linkProgram(absRoot, prog, true); err != nil {
 		return nil, err
@@ -70,6 +89,21 @@ func LoadSource(filePath, src string) (*ast.Program, error) {
 	}
 	decls = append(decls, l.outDecls...)
 	return &ast.Program{File: prog.File, Decls: decls}, nil
+}
+
+func isWithinRoot(root, target string) bool {
+	checkPath := target
+	if realTarget, err := filepath.EvalSymlinks(target); err == nil {
+		checkPath = realTarget
+	}
+	rel, err := filepath.Rel(root, checkPath)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 func isStdImport(path string) bool {
@@ -175,6 +209,9 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		absTarget, err := filepath.Abs(target)
 		if err != nil {
 			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
+		}
+		if l.allowedRoot != "" && !isWithinRoot(l.allowedRoot, absTarget) {
+			return nil, fmt.Errorf("%s: import %q escapes allowed project root", imp.Span, imp.Path)
 		}
 		if l.visiting[absTarget] {
 			return nil, fmt.Errorf("%s: circular import involving %q", imp.Span, imp.Path)
