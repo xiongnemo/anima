@@ -127,6 +127,12 @@
     el.innerHTML = highlightAnima(raw);
   });
 
+  // Capture section text before injecting copy buttons so button labels do not pollute search.
+  const sections = Array.from(document.querySelectorAll('.docs-content .section-block'));
+  const sectionSearchText = new Map(
+    sections.map((sec) => [sec, sec.textContent.toLowerCase()])
+  );
+
   // 4. Copy buttons on code blocks
   document.querySelectorAll('pre').forEach((pre) => {
     if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) return;
@@ -155,7 +161,6 @@
 
   // 5. Reference search filter & TOC active highlight
   const searchInput = document.querySelector('[data-ref-search]');
-  const sections = Array.from(document.querySelectorAll('.docs-content .section-block'));
   const tocLinks = Array.from(document.querySelectorAll('.toc-list a'));
   const emptyNotice = document.querySelector('[data-search-empty]');
 
@@ -171,7 +176,8 @@
       const q = searchInput.value.trim().toLowerCase();
       let shown = 0;
       sections.forEach((sec) => {
-        const match = !q || sec.textContent.toLowerCase().includes(q);
+        const text = sectionSearchText.get(sec) || '';
+        const match = !q || text.includes(q);
         sec.style.display = match ? '' : 'none';
         if (match) shown++;
       });
