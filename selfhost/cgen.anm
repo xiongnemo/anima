@@ -722,8 +722,11 @@ def emit_lambda(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.E
                 pnames = pnames.append(pn)
             i = i + 1
 
+    outer_loc = clone_locals(g.local_vars)
+    for wk in g.wf_vars.keys():
+        outer_loc[wk] = LocalSlot(v=True)
     facc = NameAcc(items=[], seen={})
-    _sf = scan_free_expr(a, ex.right, bound, g.local_vars, g.upval_map, mut facc, fuel - 1)
+    _sf = scan_free_expr(a, ex.right, bound, outer_loc, g.upval_map, mut facc, fuel - 1)
     free_list: list[str] = []
     for fc in facc.items:
         free_list = free_list.append(fc.text)
@@ -736,11 +739,13 @@ def emit_lambda(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.E
     saved_ind = g.indent
     saved_loc = g.local_vars
     saved_upv = g.upval_map
+    saved_wf = g.wf_vars
 
     g.cur = buf_new()
     g.indent = 0
     g.local_vars = {}
     g.upval_map = {}
+    g.wf_vars = {}
 
     nfree = len(free_list)
     if nfree > 256:
@@ -778,6 +783,7 @@ def emit_lambda(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.E
     g.indent = saved_ind
     g.local_vars = saved_loc
     g.upval_map = saved_upv
+    g.wf_vars = saved_wf
     _la = buf_raw(mut g.lams, lam_code)
 
     if len(free_list) == 0:
