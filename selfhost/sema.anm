@@ -24,6 +24,9 @@ entity SemaInfo:
     entities: map[str, int]
     entity_fields: map[str, str]
     entity_field_count: map[str, int]
+    entity_field_index: map[str, int]
+    entity_field_name: map[str, str]
+    entity_field_type_by_idx: map[str, str]
     funcs: map[str, int]
     func_ret: map[str, str]
     func_arity: map[str, int]
@@ -61,6 +64,9 @@ def new_sema_info(num_exprs: int) -> SemaInfo:
         entities={},
         entity_fields={},
         entity_field_count={},
+        entity_field_index={},
+        entity_field_name={},
+        entity_field_type_by_idx={},
         funcs={},
         func_ret={},
         func_arity={},
@@ -751,6 +757,168 @@ def check_expr(
     _s = set_expr_type(mut info, eid, "any")
     return "any"
 
+def check_bound_func_arg(mut info: SemaInfo, line: int, nm: str, pidx: int, is_mut: bool, arg_ty: str) -> int:
+    if pidx < 0 or pidx > 64:
+        return 0
+    pkey = f"{nm}#{pidx}"
+    want_mut = False
+    if pkey in info.func_param_mut:
+        want_mut = info.func_param_mut[pkey]
+    if want_mut and not is_mut:
+        _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
+    if not want_mut and is_mut:
+        _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
+    if pkey in info.func_param_types:
+        want_t = info.func_param_types[pkey]
+        if not types_compatible(want_t, arg_ty):
+            _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_ty}")
+    return 0
+
+def resolve_func_arg_idx(mut info: SemaInfo, line: int, nm: str, ca_name: str, pos_idx: int, seen_named: bool) -> int:
+    if ca_name != "":
+        nkey = f"{nm}.{ca_name}"
+        if nkey in info.func_param_names:
+            return info.func_param_names[nkey]
+        _e = add_err(mut info, line, f"function \"{nm}\" has no parameter \"{ca_name}\"")
+        return -1
+    if seen_named:
+        _e = add_err(mut info, line, f"positional argument after named argument in call to \"{nm}\"")
+        return -1
+    return pos_idx
+
+def check_user_func_args(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    line: int,
+    nm: str,
+    st: int,
+    ln: int,
+    arg_tys: list[str],
+    has_piped: bool,
+    piped_ty: str
+) -> int:
+    want_arity = 0
+    if nm in info.func_arity:
+        want_arity = info.func_arity[nm]
+    if ln < 0 or ln > 63:
+        return 0
+    got_arity = ln
+    if has_piped:
+        got_arity = ln + 1
+    if got_arity != want_arity:
+        _e = add_err(mut info, line, f"function \"{nm}\" expects {want_arity} arguments, got {got_arity}")
+        return 0
+    seen_params: map[int, bool] = {}
+    if has_piped:
+        seen_params[0] = True
+        _b0 = check_bound_func_arg(mut info, line, nm, 0, False, piped_ty)
+    if st < 0 or st > len(a.call_args) or ln > len(a.call_args) - st:
+        return 0
+    seen_named = False
+    j: int[0..64] = 0
+    while j < ln:
+        invariant: j >= 0 and j <= ln
+        decreases: ln - j
+        if st + j >= 0 and st + j < len(a.call_args):
+            ca = a.call_args[st + j]
+            if ca.name != "":
+                seen_named = True
+            pos_i = j
+            if has_piped:
+                pos_i = j + 1
+            pidx = resolve_func_arg_idx(mut info, line, nm, ca.name, pos_i, seen_named)
+            if pidx >= 0 and pidx <= 64:
+                if pidx in seen_params:
+                    _e = add_err(mut info, line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
+                else:
+                    seen_params[pidx] = True
+                    aty = "any"
+                    if j < len(arg_tys):
+                        aty = arg_tys[j]
+                    _ba = check_bound_func_arg(mut info, line, nm, pidx, ca.is_mut, aty)
+        j = j + 1
+    return 0
+
+def check_one_entity_arg(
+    mut info: SemaInfo,
+    mut given: map[int, bool],
+    line: int,
+    nm: str,
+    fcount: int,
+    ln: int,
+    j: int,
+    ca_name: str,
+    is_mut: bool,
+    arg_ty: str
+) -> int:
+    if is_mut:
+        _e = add_err(mut info, line, f"field argument of entity \"{nm}\" cannot be passed with 'mut'")
+    fi = -1
+    if ca_name != "":
+        fikey = f"{nm}.{ca_name}"
+        if fikey in info.entity_field_index:
+            fi = info.entity_field_index[fikey]
+        else:
+            _e = add_err(mut info, line, f"entity \"{nm}\" has no field \"{ca_name}\"")
+    elif j >= 0 and j < fcount:
+        fi = j
+    else:
+        _e = add_err(mut info, line, f"entity \"{nm}\" has {fcount} fields, got {ln} arguments")
+    if fi < 0:
+        return 0
+    idx_key = f"{nm}#{fi}"
+    fname = ""
+    if idx_key in info.entity_field_name:
+        fname = info.entity_field_name[idx_key]
+    if fi in given:
+        _e = add_err(mut info, line, f"field \"{nm}.{fname}\" is given twice")
+        return 0
+    given[fi] = True
+    if idx_key in info.entity_field_type_by_idx:
+        want_ft = info.entity_field_type_by_idx[idx_key]
+        if not types_compatible(want_ft, arg_ty):
+            _e = add_err(mut info, line, f"field \"{nm}.{fname}\" expects {want_ft}, got {arg_ty}")
+    return 0
+
+def check_entity_ctor_args(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    line: int,
+    nm: str,
+    st: int,
+    ln: int,
+    arg_tys: list[str]
+) -> int:
+    fcount = 0
+    if nm in info.entity_field_count:
+        fcount = info.entity_field_count[nm]
+    given: map[int, bool] = {}
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+        j: int[0..64] = 0
+        while j < ln:
+            invariant: j >= 0 and j <= ln
+            decreases: ln - j
+            if st + j >= 0 and st + j < len(a.call_args):
+                ca = a.call_args[st + j]
+                aty = "any"
+                if j < len(arg_tys):
+                    aty = arg_tys[j]
+                _ea = check_one_entity_arg(mut info, mut given, line, nm, fcount, ln, j, ca.name, ca.is_mut, aty)
+            j = j + 1
+    if fcount > 0 and fcount <= 64:
+        k: int[0..64] = 0
+        while k < fcount:
+            invariant: k >= 0 and k <= fcount
+            decreases: fcount - k
+            if not (k in given):
+                idx_key = f"{nm}#{k}"
+                fname = ""
+                if idx_key in info.entity_field_name:
+                    fname = info.entity_field_name[idx_key]
+                _e = add_err(mut info, line, f"missing required field \"{nm}.{fname}\"")
+            k = k + 1
+    return 0
+
 def check_pipe_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -768,19 +936,8 @@ def check_pipe_expr(
         re = a.exprs[rid]
         if re.kind == "ident" and (re.op in info.funcs):
             nm = re.op
-            want_arity = 0
-            if nm in info.func_arity:
-                want_arity = info.func_arity[nm]
-            if want_arity != 1:
-                _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got 1")
-            else:
-                pkey0 = f"{nm}#0"
-                if pkey0 in info.func_param_mut and info.func_param_mut[pkey0]:
-                    _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" must be passed with 'mut'")
-                if pkey0 in info.func_param_types:
-                    want_t = info.func_param_types[pkey0]
-                    if not types_compatible(want_t, lt):
-                        _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" expects {want_t}, got {lt}")
+            empty_tys: list[str] = []
+            _cu = check_user_func_args(a, mut info, ex.line, nm, 0, 0, empty_tys, True, lt)
             rty = "any"
             if nm in info.func_ret:
                 rty = info.func_ret[nm]
@@ -804,62 +961,7 @@ def check_pipe_expr(
                             at = check_expr(a, mut info, env, ca.val, fuel - 1)
                             arg_tys = arg_tys.append(at)
                         i = i + 1
-                want_arity = 0
-                if nm in info.func_arity:
-                    want_arity = info.func_arity[nm]
-                if ln >= 0 and ln <= 63:
-                    got_arity = ln + 1
-                    if got_arity != want_arity:
-                        _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got {got_arity}")
-                    else:
-                        seen_params: map[int, bool] = {}
-                        seen_params[0] = True
-                        pkey0 = f"{nm}#0"
-                        if pkey0 in info.func_param_mut and info.func_param_mut[pkey0]:
-                            _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" must be passed with 'mut'")
-                        if pkey0 in info.func_param_types:
-                            want_t0 = info.func_param_types[pkey0]
-                            if not types_compatible(want_t0, lt):
-                                _e = add_err(mut info, ex.line, f"argument 1 of \"{nm}\" expects {want_t0}, got {lt}")
-                        seen_named = False
-                        if st >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st:
-                            j: int[0..64] = 0
-                            while j < ln:
-                                invariant: j >= 0 and j <= ln
-                                decreases: ln - j
-                                if st + j >= 0 and st + j < len(a.call_args):
-                                    ca = a.call_args[st + j]
-                                    pidx = -1
-                                    if ca.name != "":
-                                        seen_named = True
-                                        nkey = f"{nm}.{ca.name}"
-                                        if nkey in info.func_param_names:
-                                            pidx = info.func_param_names[nkey]
-                                        else:
-                                            _e = add_err(mut info, ex.line, f"function \"{nm}\" has no parameter \"{ca.name}\"")
-                                    else:
-                                        if seen_named:
-                                            _e = add_err(mut info, ex.line, f"positional argument after named argument in call to \"{nm}\"")
-                                        else:
-                                            pidx = j + 1
-                                    if pidx >= 0:
-                                        if pidx in seen_params:
-                                            _e = add_err(mut info, ex.line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
-                                        else:
-                                            seen_params[pidx] = True
-                                            pkey = f"{nm}#{pidx}"
-                                            want_mut = False
-                                            if pkey in info.func_param_mut:
-                                                want_mut = info.func_param_mut[pkey]
-                                            if want_mut and not ca.is_mut:
-                                                _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
-                                            if not want_mut and ca.is_mut:
-                                                _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
-                                            if pkey in info.func_param_types and j < len(arg_tys):
-                                                want_t = info.func_param_types[pkey]
-                                                if not types_compatible(want_t, arg_tys[j]):
-                                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_tys[j]}")
-                                j = j + 1
+                _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, True, lt)
                 rty = "any"
                 if nm in info.func_ret:
                     rty = info.func_ret[nm]
@@ -941,7 +1043,7 @@ def check_call_expr(
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm in info.entities:
-            # Entity constructor call
+            _ce = check_entity_ctor_args(a, mut info, ex.line, nm, st, ln, arg_tys)
             _s = set_expr_type(mut info, eid, nm)
             return nm
         if nm in info.variants:
@@ -949,51 +1051,7 @@ def check_call_expr(
             _s = set_expr_type(mut info, eid, vty)
             return vty
         if nm in info.funcs:
-            want_arity = 0
-            if nm in info.func_arity:
-                want_arity = info.func_arity[nm]
-            if ln != want_arity:
-                _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got {ln}")
-            elif st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
-                seen_params: map[int, bool] = {}
-                seen_named = False
-                j: int[0..64] = 0
-                while j < ln:
-                    invariant: j >= 0 and j <= ln
-                    decreases: ln - j
-                    if st + j >= 0 and st + j < len(a.call_args):
-                        ca = a.call_args[st + j]
-                        pidx = -1
-                        if ca.name != "":
-                            seen_named = True
-                            nkey = f"{nm}.{ca.name}"
-                            if nkey in info.func_param_names:
-                                pidx = info.func_param_names[nkey]
-                            else:
-                                _e = add_err(mut info, ex.line, f"function \"{nm}\" has no parameter \"{ca.name}\"")
-                        else:
-                            if seen_named:
-                                _e = add_err(mut info, ex.line, f"positional argument after named argument in call to \"{nm}\"")
-                            else:
-                                pidx = j
-                        if pidx >= 0:
-                            if pidx in seen_params:
-                                _e = add_err(mut info, ex.line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
-                            else:
-                                seen_params[pidx] = True
-                                pkey = f"{nm}#{pidx}"
-                                want_mut = False
-                                if pkey in info.func_param_mut:
-                                    want_mut = info.func_param_mut[pkey]
-                                if want_mut and not ca.is_mut:
-                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
-                                if not want_mut and ca.is_mut:
-                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
-                                if pkey in info.func_param_types and j < len(arg_tys):
-                                    want_t = info.func_param_types[pkey]
-                                    if not types_compatible(want_t, arg_tys[j]):
-                                        _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_tys[j]}")
-                    j = j + 1
+            _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, False, "")
             rty = "any"
             if nm in info.func_ret:
                 rty = info.func_ret[nm]
@@ -1284,6 +1342,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
         if d.kind == "entity":
             fst = d.fields_start
             fln = d.fields_len
+            info.entity_field_count[d.name] = fln
             if fst >= 0 and fln >= 0 and fst <= len(a.fields) and fln <= len(a.fields) - fst and fln <= 1000:
                 i: int[0..1000] = 0
                 while i < fln:
@@ -1293,6 +1352,9 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         fl = a.fields[fst + i]
                         fty = resolve_type_node(a, info, fl.type_id, 32)
                         info.entity_fields[f"{d.name}.{fl.name}"] = fty
+                        info.entity_field_index[f"{d.name}.{fl.name}"] = i
+                        info.entity_field_name[f"{d.name}#{i}"] = fl.name
+                        info.entity_field_type_by_idx[f"{d.name}#{i}"] = fty
                     i = i + 1
             rst = d.rels_start
             rln = d.rels_len
