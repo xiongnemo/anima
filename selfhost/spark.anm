@@ -932,6 +932,12 @@ def collect_mut_args_expr(prog: ast.ProgramArena, eid: int, mut acc: map[str, bo
     e = prog.exprs[eid]
     if e.kind == "call":
         _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
+        if e.left >= 0 and e.left < len(prog.exprs):
+            cal = prog.exprs[e.left]
+            if cal.kind == "field" and (cal.op == "delete" or cal.op == "remove"):
+                mname = expr_ident_name(prog, cal.left)
+                if mname != "":
+                    acc[mname] = True
         nargs = e.items_len
         if nargs < 0:
             nargs = 0
@@ -1060,6 +1066,19 @@ def str_starts_with(s: str, pre: str) -> bool:
             return False
         i = i + 1
     return True
+
+def str_suffix(s: str, start: int[0..1_000_000]) -> str:
+    ns = len(s)
+    if start >= ns or ns > 1_000_000:
+        return ""
+    out = ""
+    i: int[0..1_000_000] = start
+    while i < ns:
+        invariant: i >= start and i <= ns
+        decreases: ns - i
+        out = out + s[i]
+        i = i + 1
+    return out
 
 def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> int:
     for vn in vars_map.keys():
@@ -1419,9 +1438,23 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
             _ = check_expr_vcs(prog, mut ctx, env, st.expr2, fuel - 1)
             _ = check_expr_vcs(prog, mut ctx, env, st.expr3, fuel - 1)
             kr = expr_key_repr(prog, env, st.expr2)
-            if cname != "" and kr != "":
-                vm = ver_name(env, cname)
-                env.map_keys[f"{vm}[{kr}]"] = True
+            if cname != "":
+                old_vm = ver_name(env, cname)
+                old_pfx = f"{old_vm}["
+                old_plen = len(old_pfx)
+                _ = bump_ver(mut env, cname)
+                new_vm = ver_name(env, cname)
+                if old_plen <= 1_000_000:
+                    carry: list[str] = []
+                    for mk in env.map_keys.keys():
+                        if str_starts_with(mk, old_pfx):
+                            carry = carry.append(str_suffix(mk, old_plen))
+                    for suf in carry:
+                        env.map_keys[f"{new_vm}[{suf}"] = True
+                if kr != "":
+                    env.map_keys[f"{new_vm}[{kr}]"] = True
+                    in_new = smt.mk_var(mut ctx.ar, f"in({kr},{new_vm})")
+                    _ = add_path_cond(mut env, in_new)
         return 0
 
     if st.kind == "compound":
