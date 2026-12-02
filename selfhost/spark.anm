@@ -61,12 +61,17 @@ entity BoolSlot:
 entity PathCond:
     id: int
 
+entity VerSlot:
+    v: int[0..10_000_000]
+
 entity SymEnv:
     int_terms: map[str, smt.LinearTerm]
     bool_terms: map[str, BoolSlot]
     list_lens: map[str, smt.LinearTerm]
     entity_types: map[str, str]
+    map_vars: map[str, bool]
     map_keys: map[str, bool]
+    vers: map[str, VerSlot]
     path_conds: list[PathCond]
     old_ints: map[str, smt.LinearTerm]
     old_bools: map[str, BoolSlot]
@@ -124,7 +129,9 @@ def new_sym_env() -> SymEnv:
         bool_terms={},
         list_lens={},
         entity_types={},
+        map_vars={},
         map_keys={},
+        vers={},
         path_conds=[],
         old_ints={},
         old_bools={},
@@ -166,13 +173,38 @@ def clone_pc_list(xs: list[PathCond]) -> list[PathCond]:
         out = out.append(PathCond(id=v.id))
     return out
 
+def clone_ver_map(m: map[str, VerSlot]) -> map[str, VerSlot]:
+    out: map[str, VerSlot] = {}
+    for k in m.keys():
+        if k in m:
+            out[k] = VerSlot(v=m[k].v)
+    return out
+
+def bump_ver(mut env: SymEnv, name: str) -> int:
+    if name == "":
+        return 0
+    if name in env.vers:
+        cur = env.vers[name].v
+        if cur < 10_000_000:
+            env.vers[name] = VerSlot(v=cur + 1)
+    else:
+        env.vers[name] = VerSlot(v=1)
+    return 0
+
+def ver_name(env: SymEnv, name: str) -> str:
+    if name in env.vers:
+        return f"{name}@{env.vers[name].v}"
+    return f"{name}@0"
+
 def clone_env(env: SymEnv) -> SymEnv:
     return SymEnv(
         int_terms=clone_term_map(env.int_terms),
         bool_terms=clone_bool_slot_map(env.bool_terms),
         list_lens=clone_term_map(env.list_lens),
         entity_types=clone_str_map(env.entity_types),
+        map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
+        vers=clone_ver_map(env.vers),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -188,7 +220,9 @@ def env_with_pc(env: SymEnv, cond_id: int) -> SymEnv:
         bool_terms=clone_bool_slot_map(env.bool_terms),
         list_lens=clone_term_map(env.list_lens),
         entity_types=clone_str_map(env.entity_types),
+        map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
+        vers=clone_ver_map(env.vers),
         path_conds=pcs,
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -275,6 +309,10 @@ def is_bool_type(prog: ast.ProgramArena, ctx: SparkCtx, tid: int) -> bool:
 def is_list_type(prog: ast.ProgramArena, ctx: SparkCtx, tid: int) -> bool:
     nm = resolve_type_name(prog, ctx, tid, 16)
     return nm == "list" or nm == "str"
+
+def is_map_type(prog: ast.ProgramArena, ctx: SparkCtx, tid: int) -> bool:
+    nm = resolve_type_name(prog, ctx, tid, 16)
+    return nm == "map"
 
 # ---------------------------------------------------------------------------
 # SMT proof obligation discharge
@@ -384,6 +422,23 @@ def expr_ident_name(prog: ast.ProgramArena, eid: int) -> str:
         base = expr_ident_name(prog, e.left)
         if base != "":
             return f"{base}.{e.op}"
+    return ""
+
+def expr_key_repr(prog: ast.ProgramArena, env: SymEnv, eid: int) -> str:
+    if eid < 0 or eid >= len(prog.exprs):
+        return ""
+    e = prog.exprs[eid]
+    if e.kind == "str":
+        return f"str:{e.op}"
+    if e.kind == "int":
+        return f"int:{e.int_val}"
+    if e.kind == "bool":
+        if e.bool_val:
+            return "bool:True"
+        return "bool:False"
+    nm = expr_ident_name(prog, eid)
+    if nm != "":
+        return ver_name(env, nm)
     return ""
 
 def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, use_old: bool, check_vcs: bool, fuel: SparkFuel) -> TermResult:
@@ -541,10 +596,11 @@ def eval_bool_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 return rr
             return BoolResult(ok=True, expr_id=smt.mk_implies(mut ctx.ar, lr.expr_id, rr.expr_id))
         if e.op == "in":
-            kn = expr_ident_name(prog, e.left)
+            kr = expr_key_repr(prog, env, e.left)
             mn = expr_ident_name(prog, e.right)
-            if kn != "" and mn != "":
-                return BoolResult(ok=True, expr_id=smt.mk_var(mut ctx.ar, f"in({kn},{mn})"))
+            if kr != "" and mn != "":
+                vm = ver_name(env, mn)
+                return BoolResult(ok=True, expr_id=smt.mk_var(mut ctx.ar, f"in({kr},{vm})"))
             fv_in = fresh_var(mut ctx, "in")
             return BoolResult(ok=True, expr_id=smt.mk_var(mut ctx.ar, fv_in))
         if e.op == "<" or e.op == "<=" or e.op == ">" or e.op == ">=" or e.op == "==" or e.op == "!=":
@@ -587,6 +643,7 @@ def check_index_vc(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
         return 0
     e = prog.exprs[eid]
+    _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     cname = expr_ident_name(prog, e.left)
     if cname != "" and cname in env.list_lens:
         lterm = env.list_lens[cname]
@@ -596,17 +653,41 @@ def check_index_vc(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
             c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
             goal = smt.mk_and2(mut ctx.ar, c0, c1)
             return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
-    kn = expr_ident_name(prog, e.right)
-    if cname != "" and kn != "":
-        mk = f"{cname}[{kn}]"
-        if mk in env.map_keys:
-            _ = record_vc(mut ctx, "key_present", "PROVED", e.line, e.col, "")
-            return 1
-        in_var = smt.mk_var(mut ctx.ar, f"in({kn},{cname})")
-        if not (cname in env.list_lens):
-            if len(env.path_conds) > 0:
-                res = prove_goal(mut ctx, env, in_var, "key_present", e.line, e.col)
-                return res
+        return 0
+    if e.left >= 0 and e.left < len(prog.exprs):
+        le = prog.exprs[e.left]
+        if le.kind == "list":
+            lterm = smt.term_const(le.items_len)
+            ir = eval_int_term(prog, mut ctx, env, e.right, False, True, fuel - 1)
+            if ir.ok:
+                c0 = smt.mk_ge(mut ctx.ar, ir.term, smt.term_const(0))
+                c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
+                goal = smt.mk_and2(mut ctx.ar, c0, c1)
+                return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
+            return 0
+    _ = check_expr_vcs(prog, mut ctx, env, e.right, fuel - 1)
+    if cname != "" and (cname in env.map_vars or not (cname in env.list_lens)):
+        vm = ver_name(env, cname)
+        kr = expr_key_repr(prog, env, e.right)
+        if kr != "":
+            mk = f"{vm}[{kr}]"
+            if mk in env.map_keys:
+                _ = record_vc(mut ctx, "key_present", "PROVED", e.line, e.col, "")
+                return 1
+            in_var = smt.mk_var(mut ctx.ar, f"in({kr},{vm})")
+            return prove_goal(mut ctx, env, in_var, "key_present", e.line, e.col)
+        fv_k = fresh_var(mut ctx, "key")
+        kv = smt.mk_var(mut ctx.ar, fv_k)
+        return prove_goal(mut ctx, env, kv, "key_present", e.line, e.col)
+    if cname == "":
+        ir = eval_int_term(prog, mut ctx, env, e.right, False, True, fuel - 1)
+        if ir.ok:
+            fv_l = fresh_var(mut ctx, "len")
+            lt = smt.term_var(fv_l)
+            c0 = smt.mk_ge(mut ctx.ar, ir.term, smt.term_const(0))
+            c1 = smt.mk_lt(mut ctx.ar, ir.term, lt)
+            goal = smt.mk_and2(mut ctx.ar, c0, c1)
+            return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
     return 0
 
 def find_call_arg(prog: ast.ProgramArena, items_start: int, nargs: int[0..256], param_name: str, param_idx: int) -> int:
@@ -658,7 +739,9 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         bool_terms=clone_bool_slot_map(env.bool_terms),
         list_lens=clone_term_map(env.list_lens),
         entity_types=clone_str_map(env.entity_types),
+        map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
+        vers=clone_ver_map(env.vers),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -725,7 +808,9 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
         bool_terms=clone_bool_slot_map(env.bool_terms),
         list_lens=cenv_lens,
         entity_types=clone_str_map(env.entity_types),
+        map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
+        vers=clone_ver_map(env.vers),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -890,6 +975,7 @@ def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: ma
 
 def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> int:
     for vn in vars_map.keys():
+        _ = bump_ver(mut env, vn)
         if vn in env.int_terms:
             fv = fresh_var(mut ctx, vn)
             env.int_terms[vn] = smt.term_var(fv)
@@ -938,7 +1024,14 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
         if re.kind == "list":
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
             if st.name != "":
+                _ = bump_ver(mut env, st.name)
                 env.list_lens[st.name] = smt.term_const(re.items_len)
+            return 0
+        if re.kind == "map" or (st.type_id >= 0 and is_map_type(prog, ctx, st.type_id)):
+            _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+            if st.name != "":
+                _ = bump_ver(mut env, st.name)
+                env.map_vars[st.name] = True
             return 0
         if re.kind == "call" and re.left >= 0 and re.left < len(prog.exprs):
             cal = prog.exprs[re.left]
@@ -946,6 +1039,7 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
                 _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
                 bname = expr_ident_name(prog, cal.left)
                 if bname != "" and st.name != "":
+                    _ = bump_ver(mut env, st.name)
                     if bname in env.list_lens:
                         env.list_lens[st.name] = smt.term_add(env.list_lens[bname], smt.term_const(1))
                     else:
@@ -958,18 +1052,26 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
                 if ri.has_range:
                     _ = prove_range(mut ctx, env, tr.term, ri.lo, ri.hi, f"let_range_{st.name}", st.line, st.col)
                     if st.name != "":
+                        _ = bump_ver(mut env, st.name)
                         env.int_terms[st.name] = tr.term
                         rc = mk_range_cond(mut ctx, tr.term, ri.lo, ri.hi)
                         _ = add_path_cond(mut env, rc)
                     return 0
             if st.name != "":
+                _ = bump_ver(mut env, st.name)
                 env.int_terms[st.name] = tr.term
             return 0
         br = eval_bool_expr(prog, mut ctx, env, rhs_id, False, True, fuel - 1)
         if br.ok and st.name != "":
+            _ = bump_ver(mut env, st.name)
             env.bool_terms[st.name] = BoolSlot(id=br.expr_id)
             return 0
         _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+        if st.name != "":
+            _ = bump_ver(mut env, st.name)
+            rname = expr_ident_name(prog, rhs_id)
+            if rname != "" and rname in env.map_vars:
+                env.map_vars[st.name] = True
     return 0
 
 def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfAcc, body_start: int, bi: int[0..256], fuel: SparkFuel) -> int:
@@ -1046,7 +1148,9 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
         env.bool_terms = acc.last_live.bool_terms
         env.list_lens = acc.last_live.list_lens
         env.entity_types = acc.last_live.entity_types
+        env.map_vars = acc.last_live.map_vars
         env.map_keys = acc.last_live.map_keys
+        env.vers = acc.last_live.vers
         env.path_conds = acc.last_live.path_conds
         env.old_ints = acc.last_live.old_ints
         env.old_bools = acc.last_live.old_bools
@@ -1153,6 +1257,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         base = expr_ident_name(prog, st.expr1)
         if base != "" and st.name != "":
             fn = f"{base}.{st.name}"
+            _ = bump_ver(mut env, fn)
             tr = eval_int_term(prog, mut ctx, env, st.expr2, False, False, fuel - 1)
             if tr.ok:
                 env.int_terms[fn] = tr.term
@@ -1168,11 +1273,14 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
                 g_ib = smt.mk_and2(mut ctx.ar, c0, c1)
                 _ = prove_goal(mut ctx, env, g_ib, "index_bounds", st.line, st.col)
+            _ = check_expr_vcs(prog, mut ctx, env, st.expr3, fuel - 1)
         else:
-            kn = expr_ident_name(prog, st.expr2)
-            if cname != "" and kn != "":
-                env.map_keys[f"{cname}[{kn}]"] = True
-        _ = check_expr_vcs(prog, mut ctx, env, st.expr3, fuel - 1)
+            _ = check_expr_vcs(prog, mut ctx, env, st.expr2, fuel - 1)
+            _ = check_expr_vcs(prog, mut ctx, env, st.expr3, fuel - 1)
+            kr = expr_key_repr(prog, env, st.expr2)
+            if cname != "" and kr != "":
+                vm = ver_name(env, cname)
+                env.map_keys[f"{vm}[{kr}]"] = True
         return 0
 
     if st.kind == "compound":
@@ -1180,6 +1288,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         lr = eval_int_term(prog, mut ctx, env, st.expr1, False, False, fuel - 1)
         rr = eval_int_term(prog, mut ctx, env, st.expr2, False, True, fuel - 1)
         if lr.ok and rr.ok and nm != "":
+            _ = bump_ver(mut env, nm)
             if st.name == "+=":
                 nt = smt.term_add(lr.term, rr.term)
                 _ = prove_fits_int64(mut ctx, env, nt, "int64_overflow", st.line, st.col)
@@ -1333,6 +1442,8 @@ def bind_entity_param_fields(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env:
                 env.old_lens[fqn] = flt
                 c_ge = smt.mk_ge(mut ctx.ar, flt, smt.term_const(0))
                 _ = add_path_cond(mut env, c_ge)
+            elif is_map_type(prog, ctx, fn.type_id):
+                env.map_vars[fqn] = True
         fi = fi + 1
     return 0
 
@@ -1363,6 +1474,8 @@ def bind_one_param(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, p
             c_le = smt.mk_le(mut ctx.ar, lt, smt.term_const(1_000_000_000))
             _ = add_path_cond(mut env, c_ge)
             _ = add_path_cond(mut env, c_le)
+        elif is_map_type(prog, ctx, pn.type_id):
+            env.map_vars[pn.name] = True
         else:
             tnm = resolve_type_name(prog, ctx, pn.type_id, 16)
             if tnm in ctx.entities:
