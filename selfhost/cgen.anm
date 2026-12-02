@@ -307,6 +307,19 @@ def emit_json_type(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, tid: i
     _l = buf_line(mut g.lifted, 0, f"static const JType {nm} = {df};")
     return "&" + nm
 
+def emit_json_rel_type(mut g: CGen, mult: str, target: str) -> str:
+    enm = next_jtype_name(mut g)
+    _l0 = buf_line(mut g.lifted, 0, f"static const JType {enm} = {{JT_ENTITY, false, 0, 0, NULL, &__jent_{target}}};")
+    if mult == "1" or mult == "1..1":
+        return "&" + enm
+    if mult == "0..1" or mult == "?":
+        onm = next_jtype_name(mut g)
+        _l1 = buf_line(mut g.lifted, 0, f"static const JType {onm} = {{JT_OPTION, false, 0, 0, &{enm}, NULL}};")
+        return "&" + onm
+    lnm = next_jtype_name(mut g)
+    _l2 = buf_line(mut g.lifted, 0, f"static const JType {lnm} = {{JT_LIST, false, 0, 0, &{enm}, NULL}};")
+    return "&" + lnm
+
 def emit_json_entity(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode) -> int:
     _f = buf_line(mut g.fwd, 0, f"static const JEntity __jent_{d.name};")
     fitems: list[str] = []
@@ -322,6 +335,19 @@ def emit_json_entity(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: a
                 jtc = emit_json_type(mut g, a, info, fld.type_id, 32)
                 fitems = fitems.append(f"{{{c_escape_str(fld.name)}, {jtc}}}")
             i = i + 1
+    rst = d.rels_start
+    rln = d.rels_len
+    if rst >= 0 and rln >= 0 and rst <= len(a.fields) and rln <= len(a.fields) - rst and rln <= 1000:
+        ri: CGenIdx = 0
+        while ri < rln:
+            invariant: ri >= 0 and ri <= rln
+            decreases: rln - ri
+            if rst + ri >= 0 and rst + ri < len(a.fields):
+                rel = a.fields[rst + ri]
+                if rel.target in info.entities:
+                    rtc = emit_json_rel_type(mut g, rel.mult, rel.target)
+                    fitems = fitems.append(f"{{{c_escape_str(rel.name)}, {rtc}}}")
+            ri = ri + 1
     fcount = len(fitems)
     if fcount == 0:
         fitems = fitems.append("{NULL, NULL}")
