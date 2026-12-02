@@ -87,6 +87,10 @@ func goSMTSuiteExpected() map[string]string {
 			smt.Ge(a, smt.Const(1)), smt.Le(a, smt.Const(5)),
 			smt.Eq(b.Scale(2), smt.Const(1)),
 		)),
+		"max_int64_negate_unsat": goSMTStatus(smt.And(
+			smt.Ge(x, smt.Const(9223372036854775807)),
+			smt.Not(smt.Ge(x, smt.Const(9223372036854775807))),
+		)),
 	}
 }
 
@@ -360,6 +364,77 @@ def bad_caller(a: int[0..50]) -> int:
     return need_pos(a)
 `,
 		},
+		{
+			name:     "neg_map_unguarded_lit_key",
+			wantPass: false,
+			src: `def bad_map_lit(m: map[str, int]) -> int:
+    return m["missing"]
+`,
+		},
+		{
+			name:     "neg_map_self_assign_missing",
+			wantPass: false,
+			src: `def bad_map_self(mut m: map[str, int], k: str) -> int:
+    m[k] = m[k]
+    return 0
+`,
+		},
+		{
+			name:     "neg_map_stale_in_after_reassign",
+			wantPass: false,
+			src: `def bad_map_stale(m: map[str, int], k1: str, k2: str) -> int:
+    k = k1
+    if k in m:
+        k = k2
+        return m[k]
+    return 0
+`,
+		},
+		{
+			name:     "neg_match_arm_mutates_divisor",
+			wantPass: false,
+			src: `def bad_match_div(x: int[0..10]) -> int:
+    d: int[0..10] = 1
+    match x:
+        0 ->
+            d = 0
+        _ ->
+            d = 1
+    return 10 / d
+`,
+		},
+		{
+			name:     "neg_mut_call_invalidates_field",
+			wantPass: false,
+			src: `entity Box:
+    v: int[0..10]
+
+def zero_box(mut b: Box) -> int:
+    b.v = 0
+    return 0
+
+def bad_mut_div(mut b: Box) -> int:
+    requires: b.v > 0
+    _ = zero_box(mut b)
+    return 10 / b.v
+`,
+		},
+		{
+			name:     "neg_literal_list_oob",
+			wantPass: false,
+			src: `def bad_lit_idx() -> int:
+    return [1, 2][2]
+`,
+		},
+		{
+			name:     "neg_list_reassign_stale_len",
+			wantPass: false,
+			src: `def bad_list_reassign(ys: list[int]) -> int:
+    xs = [1, 2, 3]
+    xs = ys
+    return xs[2]
+`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -392,5 +467,5 @@ def bad_caller(a: int[0..50]) -> int:
 		t.Fatalf("escrow_service.anm parity failed: goPass=%v (proved=%d failed=%d unknown=%d), selfPass=%v\n%s",
 			goPass, goRep.Proved, goRep.Failed, goRep.Unknown, selfPass, string(out))
 	}
-	fmt.Printf("selfhost SMT+SPARK parity: 12/12 SMT cases + %d/%d SPARK cases + escrow_service.anm matched Go 100%%\n", len(cases), len(cases))
+	fmt.Printf("selfhost SMT+SPARK parity: %d/%d SMT cases + %d/%d SPARK cases + escrow_service.anm matched Go 100%%\n", len(expectedSMT), len(expectedSMT), len(cases), len(cases))
 }
