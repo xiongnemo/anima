@@ -325,7 +325,7 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
         if fn_name == "read_text":
             return "Result[str,str]"
         if fn_name == "write_atomic":
-            return "Result[void,str]"
+            return "Result[int,str]"
         if fn_name == "open":
             return "Result[handle:fs.File,str]"
         if fn_name == "exists":
