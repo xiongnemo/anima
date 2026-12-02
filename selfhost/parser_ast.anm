@@ -2323,9 +2323,12 @@ def parse_wf_branch_ops(mut a: ast.ProgramArena, toks: list[lex.Token], pos: Tok
                 if p > n:
                     return Err("eol bounds")
             elif k == "IDENT" and w == "call":
-                p = skip_to_eol(toks, p, n)
-                if p > n:
-                    return Err("eol bounds")
+                p = p + 1
+                sr = parse_stmt(mut a, toks, p, n, fuel - 1)?
+                if sr.next_pos <= p or sr.next_pos > n:
+                    return Err("wf branch call stmt progress error")
+                ops = ops.append(ast.WfBranchOp(kind="stmt", target="", stmt_id=sr.id))
+                p = sr.next_pos
             elif k == "IDENT" and w == "step":
                 p = skip_to_eol(toks, p, n)
                 if p > n:
