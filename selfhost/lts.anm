@@ -1894,6 +1894,29 @@ def find_wf_after_name(prog: ast.ProgramArena, decl: ast.DeclNode, after_name: s
             if nd.kind == "step" and nd.after == after_name:
                 return nd.name
         i1 = i1 + 1
+    i2: int[0..1024] = 0
+    while i2 < nn:
+        invariant: i2 >= 0 and i2 <= nn
+        decreases: nn - i2
+        idx = safe_off(decl.fields_start, i2)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "merge" and after_name != nd.name:
+                na = nd.body_len
+                if na < 0:
+                    na = 0
+                if na > 64:
+                    na = 64
+                ai: int[0..64] = 0
+                while ai < na:
+                    invariant: ai >= 0 and ai <= na
+                    decreases: na - ai
+                    sidx = safe_off(nd.body_start, ai)
+                    if sidx >= 0 and sidx < len(prog.str_pool):
+                        if prog.str_pool[sidx] == after_name:
+                            return nd.name
+                    ai = ai + 1
+        i2 = i2 + 1
     return ""
 
 def find_wf_first_join(prog: ast.ProgramArena, decl: ast.DeclNode) -> str:
@@ -2193,22 +2216,54 @@ def compile_workflow_lts(prog: ast.ProgramArena, decl: ast.DeclNode) -> Componen
             jn = prog.wf_nodes[join_i]
             act = f"join_{jn.name}"
             alpha = add_unique_str(alpha, act)
+            jch_i = -1
             nxt = jn.target
             if nxt == "":
-                nxt = find_wf_after_name(prog, decl, jn.name, False)
-            tid = 1
-            if nxt != "" and nxt != "done" and nxt != "END":
-                if not (nxt in st_map):
-                    st_map[nxt] = len(states)
-                    states = states.append(nxt)
-                    term = term.append(False)
-                    edges = edges.append(CompEdgeList(edges=[]))
-                if not (nxt in seen_todo):
-                    seen_todo[nxt] = True
-                    todo = todo.append(nxt)
-                tid = st_map[nxt]
-            if frm >= 0 and frm < len(edges):
-                edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+                jch_i = find_wf_choice_after(prog, decl, jn.name)
+                if jch_i < 0:
+                    nxt = find_wf_after_name(prog, decl, jn.name, False)
+            if jch_i >= 0 and jch_i < len(prog.wf_nodes):
+                jch = prog.wf_nodes[jch_i]
+                jna = jch.body_len
+                if jna < 0:
+                    jna = 0
+                if jna > 64:
+                    jna = 64
+                jai: int[0..64] = 0
+                while jai < jna:
+                    invariant: jai >= 0 and jai <= jna
+                    decreases: jna - jai
+                    aidx = safe_off(jch.body_start, jai)
+                    if aidx >= 0 and aidx < len(prog.wf_choice_arms):
+                        tgt = prog.wf_choice_arms[aidx].target
+                        tid = 1
+                        if tgt != "" and tgt != "done" and tgt != "END":
+                            if not (tgt in st_map):
+                                st_map[tgt] = len(states)
+                                states = states.append(tgt)
+                                term = term.append(False)
+                                edges = edges.append(CompEdgeList(edges=[]))
+                            if not (tgt in seen_todo):
+                                seen_todo[tgt] = True
+                                todo = todo.append(tgt)
+                            tid = st_map[tgt]
+                        if frm >= 0 and frm < len(edges):
+                            edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+                    jai = jai + 1
+            else:
+                tid = 1
+                if nxt != "" and nxt != "done" and nxt != "END":
+                    if not (nxt in st_map):
+                        st_map[nxt] = len(states)
+                        states = states.append(nxt)
+                        term = term.append(False)
+                        edges = edges.append(CompEdgeList(edges=[]))
+                    if not (nxt in seen_todo):
+                        seen_todo[nxt] = True
+                        todo = todo.append(nxt)
+                    tid = st_map[nxt]
+                if frm >= 0 and frm < len(edges):
+                    edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
         elif merge_i >= 0 and merge_i < len(prog.wf_nodes):
             mg = prog.wf_nodes[merge_i]
             mch_i = -1
