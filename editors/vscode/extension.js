@@ -233,9 +233,13 @@ function getAppSetting(key, fallback) {
   return fallback;
 }
 
-async function resolveServerPath(forceDownload = false) {
+function isCustomServerPath(configured) {
+  return Boolean(configured && configured !== 'anima' && configured !== 'anima.exe');
+}
+
+async function resolveServerPath(forceDownload = false, beforeInstall = null) {
   const configured = getAppSetting('serverPath', 'anima');
-  if (!forceDownload && configured && configured !== 'anima' && configured !== 'anima.exe') {
+  if (isCustomServerPath(configured)) {
     outputChannel.appendLine(`[anima-lsp] using configured anima.serverPath: ${configured}`);
     return configured;
   }
@@ -273,6 +277,7 @@ async function resolveServerPath(forceDownload = false) {
             storageDir,
             channel,
             log: (msg) => outputChannel.appendLine(msg),
+            beforeInstall,
           })
       );
       outputChannel.appendLine(`[anima-lsp] installed ${result.tag} at ${result.binaryPath}`);
@@ -284,16 +289,32 @@ async function resolveServerPath(forceDownload = false) {
 }
 
 async function startClient(forceDownload = false) {
-  if (client) client.stop();
+  let stoppedForInstall = false;
   try {
-    const serverPath = await resolveServerPath(forceDownload);
-    client = new AnimaLSPClient(serverPath, outputChannel);
-    await client.start();
+    const serverPath = await resolveServerPath(forceDownload, () => {
+      // Stop the old process only after download + SHA-256 verification + extraction
+      // succeed, so a failed update never disables the running server while still
+      // releasing the executable lock on Windows before overwrite.
+      if (client) {
+        client.stop();
+        client = null;
+        stoppedForInstall = true;
+      }
+    });
+    if (client && !stoppedForInstall) {
+      client.stop();
+      client = null;
+    }
+    const nextClient = new AnimaLSPClient(serverPath, outputChannel);
+    client = nextClient;
+    await nextClient.start();
+    return true;
   } catch (err) {
     outputChannel.appendLine(`[anima-lsp] start failed: ${err.message}`);
     vscode.window.showErrorMessage(
       `Anima Language Server failed to start: ${err.message}`
     );
+    return false;
   }
 }
 
@@ -307,12 +328,21 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('anima.restartServer', async () => {
-      await startClient(false);
-      vscode.window.showInformationMessage('Anima Language Server restarted.');
+      if (await startClient(false)) {
+        vscode.window.showInformationMessage('Anima Language Server restarted.');
+      }
     }),
     vscode.commands.registerCommand('anima.updateServer', async () => {
-      await startClient(true);
-      vscode.window.showInformationMessage('Anima binary updated and Language Server restarted.');
+      const configured = getAppSetting('serverPath', 'anima');
+      if (isCustomServerPath(configured)) {
+        vscode.window.showInformationMessage(
+          `Custom "anima.serverPath" (${configured}) is active. Clear it in Settings to use the managed GitHub Release binary.`
+        );
+        return;
+      }
+      if (await startClient(true)) {
+        vscode.window.showInformationMessage('Anima binary updated and Language Server restarted.');
+      }
     })
   );
 

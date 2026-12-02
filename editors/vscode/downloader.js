@@ -289,6 +289,7 @@ async function downloadLatestBinary({
   platform = process.platform,
   arch = process.arch,
   log = () => {},
+  beforeInstall = null,
 }) {
   const target = platformTarget(platform, arch);
   log(`[anima-lsp] checking releases (${channel}) for ${repo}`);
@@ -334,6 +335,9 @@ async function downloadLatestBinary({
     }
 
     const finalPath = path.join(binDir, target.binaryName);
+    if (typeof beforeInstall === 'function') {
+      await beforeInstall(finalPath);
+    }
     if (fs.existsSync(finalPath)) {
       fs.unlinkSync(finalPath);
     }
