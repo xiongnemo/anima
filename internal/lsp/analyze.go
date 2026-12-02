@@ -48,13 +48,15 @@ type docSnapshot struct {
 	Lines       []string
 	Symbols     map[string]symbolEntry
 	SymbolOrder []string
+	Outline     []symbolEntry
 	Imports     map[string]importEntry
 	Diagnostics []Diagnostic
+	ParseFailed bool
 }
 
 var errLocRe = regexp.MustCompile(`^(?:in imported module [^:]+:\s*)?(.+?):(\d+):(\d+):\s*(.+)$`)
 
-func analyzeDocument(uri, text string) *docSnapshot {
+func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	filePath := URIToPath(uri)
 	snap := &docSnapshot{
 		URI:     uri,
@@ -69,8 +71,15 @@ func analyzeDocument(uri, text string) *docSnapshot {
 	rawProg, parseErr := parser.Parse(filePath, text)
 	if rawProg != nil {
 		indexProgramSymbols(snap, rawProg, uri, filePath)
+	} else if prev != nil {
+		// Preserve last-known symbols, outline, and imports during incomplete edits (e.g. typing `u.`).
+		snap.Symbols = prev.Symbols
+		snap.SymbolOrder = prev.SymbolOrder
+		snap.Outline = prev.Outline
+		snap.Imports = prev.Imports
 	}
 	if parseErr != nil {
+		snap.ParseFailed = true
 		snap.Diagnostics = append(snap.Diagnostics, errorToDiagnostic(parseErr.Error(), "anima-parser", filePath, snap.Lines))
 		return snap
 	}

@@ -148,6 +148,7 @@ func (s *Server) handleMessage(req *rpcMessage) {
 			return
 		}
 		s.updateAndPublish(p.TextDocument.URI, text)
+		s.recheckImporters(URIToPath(p.TextDocument.URI))
 
 	case "textDocument/didClose":
 		var p DidCloseTextDocumentParams
@@ -202,7 +203,11 @@ func (s *Server) handleMessage(req *rpcMessage) {
 }
 
 func (s *Server) updateAndPublish(uri, text string) {
-	snap := analyzeDocument(uri, text)
+	s.mu.Lock()
+	prev := s.docs[uri]
+	s.mu.Unlock()
+
+	snap := analyzeDocument(uri, text, prev)
 	s.mu.Lock()
 	s.docs[uri] = snap
 	s.mu.Unlock()
@@ -215,6 +220,44 @@ func (s *Server) updateAndPublish(uri, text string) {
 		URI:         uri,
 		Diagnostics: diags,
 	})
+}
+
+// recheckImporters re-verifies any open document that imports savedPath.
+func (s *Server) recheckImporters(savedPath string) {
+	type target struct {
+		uri  string
+		text string
+	}
+	var toRecheck []target
+	s.mu.Lock()
+	for uri, doc := range s.docs {
+		if sameFile(doc.Path, savedPath) {
+			continue
+		}
+		for _, imp := range doc.Imports {
+			if imp.IsLocal && imp.TargetFS != "" && sameFile(imp.TargetFS, savedPath) {
+				toRecheck = append(toRecheck, target{uri: uri, text: doc.Text})
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, t := range toRecheck {
+		s.updateAndPublish(t.uri, t.text)
+	}
+}
+
+// getImportedDoc prefers an open in-memory document snapshot over reading from disk.
+func (s *Server) getImportedDoc(targetFS string) *docSnapshot {
+	s.mu.Lock()
+	for _, doc := range s.docs {
+		if sameFile(doc.Path, targetFS) {
+			s.mu.Unlock()
+			return doc
+		}
+	}
+	s.mu.Unlock()
+	return loadImportedSymbols(targetFS)
 }
 
 func (s *Server) getDoc(uri string) *docSnapshot {
@@ -280,7 +323,7 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 	if qual != "" {
 		if imp, ok := snap.Imports[qual]; ok {
 			if imp.IsLocal && imp.TargetFS != "" {
-				if modSnap := loadImportedSymbols(imp.TargetFS); modSnap != nil {
+				if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
 					if sym, ok := modSnap.Symbols[word]; ok {
 						return &Hover{Contents: MarkupContent{Kind: "markdown", Value: sym.Doc}}
 					}
@@ -344,7 +387,7 @@ func (s *Server) handleDefinition(p TextDocumentPositionParams) *Location {
 	// Qualified reference: alias.symbol -> jump into imported .anm file
 	if qual != "" {
 		if imp, ok := snap.Imports[qual]; ok && imp.IsLocal && imp.TargetFS != "" {
-			if modSnap := loadImportedSymbols(imp.TargetFS); modSnap != nil {
+			if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
 				if sym, ok := modSnap.Symbols[word]; ok {
 					return &Location{
 						URI:   sym.URI,
@@ -431,7 +474,7 @@ func (s *Server) handleCompletion(p TextDocumentPositionParams) CompletionList {
 			alias := prefixText[qStart:dot]
 			if imp, ok := snap.Imports[alias]; ok {
 				if imp.IsLocal && imp.TargetFS != "" {
-					if modSnap := loadImportedSymbols(imp.TargetFS); modSnap != nil {
+					if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
 						items := make([]CompletionItem, 0, len(modSnap.SymbolOrder))
 						for _, name := range modSnap.SymbolOrder {
 							sym := modSnap.Symbols[name]
