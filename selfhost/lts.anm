@@ -2433,6 +2433,8 @@ def collect_cands_for_edge(
     hd = split_dot_head(act)
     tl = split_dot_tail(act)
     target_mon = hd
+    if target_mon == "" and e.target_mon != "":
+        target_mon = e.target_mon
 
     # Case 1: tau
     if act == "tau":
@@ -2497,7 +2499,7 @@ def collect_cands_for_edge(
                         ish = str_in_list(hide_set, qual) or str_in_list(hide_set, base)
                         isl = str_in_list(prio_low, qual) or str_in_list(prio_low, base)
                         out = out.append(CandTrans(action=qual, base=base, actor=im.name, receiver=insts[midx].name, next_vec=nv, hidden=ish, is_low=isl))
-            return out
+        return out
 
     # Case 4: Standard FSP multi-way rendezvous across peers sharing act
     peers: list[int] = []
@@ -2665,6 +2667,22 @@ def compose_system(prog: ast.ProgramArena, la: LtsAst, sys: LtsSystemDecl) -> Sy
             return SystemLTS(name=sys.name, instances=[], states=[], init=0, edges=[], err=im.comp.err)
         inames = inames.append(im.name)
         init_vec = init_vec.append(im.comp.init)
+
+    # Validate that every dotted/monitor target referenced by an actor is bound or present in the system.
+    for im in insts:
+        if not im.is_monitor and not im.is_bound:
+            for cel in im.comp.edges:
+                for ce in cel.edges:
+                    act_c = done_as(im.relabels, ce)
+                    tmon = split_dot_head(act_c)
+                    if tmon == "" and ce.target_mon != "":
+                        tmon = ce.target_mon
+                    if tmon != "":
+                        has_bind = bind_lookup(im.binds, tmon) != ""
+                        has_inst = find_inst_by_name(insts, tmon) >= 0
+                        has_mon = find_monitor_by_type(insts, tmon) >= 0
+                        if not has_bind and not has_inst and not has_mon:
+                            return SystemLTS(name=sys.name, instances=inames, states=[], init=0, edges=[], err=f"system {sys.name}: {im.name} calls unbound target {tmon}")
 
     hide_set = collect_str_slice(la, sys.hide_start, sys.hide_len)
     prio_low = collect_str_slice(la, sys.prio_start, sys.prio_len)
