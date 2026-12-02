@@ -72,6 +72,7 @@ entity SymEnv:
     map_vars: map[str, bool]
     map_keys: map[str, bool]
     vers: map[str, VerSlot]
+    ver_alias: map[str, str]
     path_conds: list[PathCond]
     old_ints: map[str, smt.LinearTerm]
     old_bools: map[str, BoolSlot]
@@ -132,6 +133,7 @@ def new_sym_env() -> SymEnv:
         map_vars={},
         map_keys={},
         vers={},
+        ver_alias={},
         path_conds=[],
         old_ints={},
         old_bools={},
@@ -192,6 +194,8 @@ def bump_ver(mut env: SymEnv, name: str) -> int:
     return 0
 
 def ver_name(env: SymEnv, name: str) -> str:
+    if name in env.ver_alias:
+        return env.ver_alias[name]
     if name in env.vers:
         return f"{name}@{env.vers[name].v}"
     return f"{name}@0"
@@ -205,6 +209,7 @@ def clone_env(env: SymEnv) -> SymEnv:
         map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
+        ver_alias=clone_str_map(env.ver_alias),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -223,6 +228,7 @@ def env_with_pc(env: SymEnv, cond_id: int) -> SymEnv:
         map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
+        ver_alias=clone_str_map(env.ver_alias),
         path_conds=pcs,
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -742,6 +748,7 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
+        ver_alias=clone_str_map(env.ver_alias),
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -779,6 +786,7 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
     for k in env.list_lens.keys():
         if k in env.list_lens:
             cenv_lens[k] = smt.term_clone(env.list_lens[k])
+    cenv_alias: map[str, str] = {}
     np = fd.params_len
     if np < 0:
         np = 0
@@ -800,8 +808,12 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
                     if ri.has_range:
                         _ = prove_range(mut ctx, env, ar_t.term, ri.lo, ri.hi, f"call_arg_{fname}_{pn.name}", e.line, e.col)
                 aname = expr_ident_name(prog, arg_eid)
-                if aname != "" and aname in env.list_lens:
-                    cenv_lens[pn.name] = env.list_lens[aname]
+                if aname != "":
+                    cenv_alias[pn.name] = ver_name(env, aname)
+                    if aname in env.list_lens:
+                        cenv_lens[pn.name] = env.list_lens[aname]
+                else:
+                    cenv_alias[pn.name] = f"#arg_{pi}"
         pi = pi + 1
     cenv = SymEnv(
         int_terms=cenv_ints,
@@ -811,6 +823,7 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
         map_vars=clone_bool_map(env.map_vars),
         map_keys=clone_bool_map(env.map_keys),
         vers=clone_ver_map(env.vers),
+        ver_alias=cenv_alias,
         path_conds=clone_pc_list(env.path_conds),
         old_ints=clone_term_map(env.old_ints),
         old_bools=clone_bool_slot_map(env.old_bools),
@@ -1309,6 +1322,7 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
         env.map_vars = acc.last_live.map_vars
         env.map_keys = acc.last_live.map_keys
         env.vers = acc.last_live.vers
+        env.ver_alias = acc.last_live.ver_alias
         env.path_conds = acc.last_live.path_conds
         env.old_ints = acc.last_live.old_ints
         env.old_bools = acc.last_live.old_bools
