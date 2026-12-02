@@ -85,3 +85,13 @@ model Broken:
 		t.Fatalf("unexpected decoded report: %+v", decoded)
 	}
 }
+
+func TestSparkCodeIgnoresFunctionName(t *testing.T) {
+	rep := Check("fn_name.anm", "def overflow(x: int[0..10]) -> int[0..10]:\n    ensures: result > 5\n    return x\n")
+	if rep.OK || len(rep.Diagnostics) == 0 {
+		t.Fatalf("expected failure: %+v", rep)
+	}
+	if rep.Diagnostics[0].Code != "spark_postcondition" {
+		t.Fatalf("expected spark_postcondition, got %q (%+v)", rep.Diagnostics[0].Code, rep.Diagnostics[0])
+	}
+}

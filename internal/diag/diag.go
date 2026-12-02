@@ -316,6 +316,9 @@ func kernelOrder(k string) int {
 }
 
 func sparkCode(vcName string) string {
+	if idx := strings.LastIndexByte(vcName, '.'); idx >= 0 {
+		vcName = vcName[idx+1:]
+	}
 	n := strings.ToLower(vcName)
 	switch {
 	case strings.Contains(n, "overflow"):
@@ -324,15 +327,15 @@ func sparkCode(vcName string) string {
 		return "spark_termination"
 	case strings.Contains(n, "loop_inv"):
 		return "spark_loop_invariant"
-	case strings.Contains(n, "ensures") || strings.Contains(n, "post"):
+	case strings.HasPrefix(n, "ensures"):
 		return "spark_postcondition"
-	case strings.Contains(n, "requires") || strings.Contains(n, "pre"):
+	case strings.Contains(n, "_requires_") || strings.HasPrefix(n, "requires"):
 		return "spark_precondition"
 	case strings.Contains(n, "index") || strings.Contains(n, "bounds") || strings.Contains(n, "range"):
 		return "spark_bounds"
 	case strings.Contains(n, "vacu"):
 		return "spark_vacuity"
-	case strings.Contains(n, "invariant"):
+	case strings.Contains(n, "invariant") || strings.Contains(n, "_inv_"):
 		return "spark_invariant"
 	}
 	return "spark_vc_failed"
