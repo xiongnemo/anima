@@ -13,15 +13,38 @@ set -euo pipefail
 
 package="github.com/xiongnemo/anima/internal/version"
 
-# Exclude prerelease/marker tags containing '-' so only exact vMAJOR.MINOR.PATCH
-# tags act as bases.
-tag=$(git describe --tags --abbrev=0 --match='v[0-9]*' --exclude='*-*' HEAD 2>/dev/null || true)
-if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  tag=""
+# Select the nearest exact vMAJOR.MINOR.PATCH tag merged into HEAD (prerelease
+# tags containing '-' are ignored). On an exact tag push pointing at HEAD,
+# prefer GITHUB_REF_NAME directly so co-located tags cannot shadow it.
+head_sha=$(git rev-parse HEAD 2>/dev/null || echo "")
+tag=""
+commits=""
+
+if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  tag_sha=$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}" 2>/dev/null || true)
+  if [ -n "$tag_sha" ] && [ "$tag_sha" = "$head_sha" ]; then
+    tag="${GITHUB_REF_NAME}"
+    commits=0
+  fi
+fi
+
+if [ -z "$tag" ]; then
+  best_tag=""
+  best_count=""
+  while IFS= read -r candidate; do
+    [[ "$candidate" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    count=$(git rev-list --count "${candidate}..HEAD" 2>/dev/null || true)
+    [[ "$count" =~ ^[0-9]+$ ]] || continue
+    if [ -z "$best_count" ] || [ "$count" -lt "$best_count" ]; then
+      best_tag="$candidate"
+      best_count="$count"
+    fi
+  done < <(git tag --merged HEAD --sort=-v:refname --list 'v*' 2>/dev/null || true)
+  tag="$best_tag"
+  commits="$best_count"
 fi
 
 if [ -n "$tag" ]; then
-  commits=$(git rev-list --count "${tag}..HEAD")
   IFS='.' read -r maj min pat <<< "${tag#v}"
   base="v${maj}.${min}.$((pat + commits))"
 else
