@@ -435,6 +435,53 @@ def bad_mut_div(mut b: Box) -> int:
     return xs[2]
 `,
 		},
+		{
+			name:     "neg_map_write_guard_contradiction",
+			wantPass: false,
+			src: `def bad_map_write_div(mut m: map[str, int], k: str, z: int[0..10]) -> int:
+    if not (k in m):
+        m[k] = 1
+        if k in m:
+            return 10 / z
+    return 0
+`,
+		},
+		{
+			name:     "neg_wrong_map_call_requires",
+			wantPass: false,
+			src: `def need_k(m: map[str, int], k: str) -> int:
+    requires: k in m
+    return m[k]
+
+def bad_map_arg(m: map[str, int], m2: map[str, int], k: str) -> int:
+    if k in m:
+        return need_k(m2, k)
+    return 0
+`,
+		},
+		{
+			name:     "pos_map_literal_initial_keys",
+			wantPass: true,
+			src: `def read_lit() -> int:
+    m = {"a": 1, "b": 2}
+    return m["a"]
+`,
+		},
+		{
+			name:     "pos_mut_call_preserves_field_range",
+			wantPass: true,
+			src: `entity Box:
+    v: int[0..10]
+
+def touch_box(mut b: Box) -> int:
+    b.v = 5
+    return 0
+
+def safe_after_mut(mut b: Box) -> int:
+    _ = touch_box(mut b)
+    return b.v + 1
+`,
+		},
 	}
 
 	for _, tc := range cases {
