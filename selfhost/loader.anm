@@ -432,7 +432,7 @@ def mark_shadowed_expr(sub: ast.ProgramArena, eid: int, locs: map[str, bool], mu
                 if st + i >= 0 and st + i < len(sub.match_arms):
                     arm = sub.match_arms[st + i]
                     arm_locs: map[str, bool] = {}
-                    for lk in locs:
+                    for lk in locs.keys():
                         arm_locs[lk] = True
                     _cp = collect_pat_locals(sub, arm.pat, mut arm_locs, fuel - 1)
                     _r = mark_shadowed_expr(sub, arm.guard, arm_locs, mut shadowed, fuel - 1)
