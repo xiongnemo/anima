@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/xiongnemo/anima/internal/diag"
 	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/lsp"
 	"github.com/xiongnemo/anima/internal/native"
@@ -74,7 +75,7 @@ func printUsage() {
 	fmt.Print(`Anima — Executable Formally Verified Unified Modeling & Systems Language
 
 Usage:
-  anima check   [--explain] [--json] [--save-cex trace.json] <file.anm>
+  anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
   anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
   anima build   [-o out_bin] [--emit-c out.c] <file.anm>
   anima disasm  <file.anm>
@@ -133,7 +134,8 @@ func (p *pipelineResult) AllOK() bool {
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	explain := fs.Bool("explain", false, "print detailed proof steps and formulas")
-	jsonOut := fs.Bool("json", false, "output structured JSON report")
+	jsonOut := fs.Bool("json", false, "output structured anima.diagnostics/v1 JSON report")
+	jsonModel := fs.Bool("json-model", false, "output the full Studio model JSON (UML, LTS, Petri, reports)")
 	saveCex := fs.String("save-cex", "", "write first LTS counterexample SequenceTrace to JSON")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
@@ -144,6 +146,15 @@ func cmdCheck(args []string) int {
 	res, err := runFrontendAndVerify(file)
 	if err != nil {
 		if *jsonOut {
+			src, rerr := os.ReadFile(file)
+			if rerr != nil {
+				rep := &diag.Report{Schema: diag.Schema, File: file, Stage: "parse", Summary: map[string]diag.KernelSummary{},
+					Diagnostics: []diag.Diagnostic{{ID: "parser-001", Kernel: diag.KernelParser, Severity: "error", Status: "error", Code: "io_error", Message: rerr.Error()}}}
+				writeJSON(rep)
+				return 1
+			}
+			writeJSON(diag.Check(file, string(src)))
+		} else if *jsonModel {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "error": err.Error()})
 		} else {
 			fmt.Fprintf(os.Stderr, "[FAIL] %v\n", err)
@@ -175,6 +186,16 @@ func cmdCheck(args []string) int {
 	}
 
 	if *jsonOut {
+		rep := &diag.Report{Schema: diag.Schema, File: file, Stage: "verify", Summary: map[string]diag.KernelSummary{}, Diagnostics: []diag.Diagnostic{}}
+		diag.FromReports(rep, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
+		diag.Finalize(rep)
+		writeJSON(rep)
+		if !rep.OK {
+			return 1
+		}
+		return 0
+	}
+	if *jsonModel {
 		_ = json.NewEncoder(os.Stdout).Encode(studio.BuildStudioModel(res.info, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep, ""))
 		if !res.AllOK() {
 			return 1
@@ -572,6 +593,12 @@ func cmdLSP(_ []string) int {
 		return 1
 	}
 	return 0
+}
+
+func writeJSON(v any) {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(v)
 }
 
 func cmdStdlib() int {

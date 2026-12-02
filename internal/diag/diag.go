@@ -1,0 +1,360 @@
+// Package diag produces the stable, machine-readable diagnostics protocol
+// (`anima.diagnostics/v1`) used by `anima check --json` and external
+// AI verification/repair loops.
+package diag
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/loader"
+	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/dist"
+	"github.com/xiongnemo/anima/internal/verify/lts"
+	"github.com/xiongnemo/anima/internal/verify/petri"
+	"github.com/xiongnemo/anima/internal/verify/rel"
+	"github.com/xiongnemo/anima/internal/verify/spark"
+)
+
+const Schema = "anima.diagnostics/v1"
+
+// Kernel names are stable identifiers.
+const (
+	KernelParser    = "parser"
+	KernelSema      = "sema"
+	KernelSpark     = "spark"
+	KernelLTS       = "lts"
+	KernelTypestate = "typestate"
+	KernelPetri     = "petri"
+	KernelRel       = "rel"
+	KernelDist      = "dist"
+)
+
+type Location struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+	Col  int    `json:"col"`
+}
+
+type TraceStep struct {
+	Index  int    `json:"index"`
+	Actor  string `json:"actor,omitempty"`
+	Action string `json:"action"`
+	Kind   string `json:"kind,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Counterexample is a kernel-independent witness of a failed check.
+// Exactly one of Assignment, Trace, or Instance is populated, selected by Kind.
+type Counterexample struct {
+	Kind       string           `json:"kind"` // "assignment" | "trace" | "instance"
+	Assignment map[string]int64 `json:"assignment,omitempty"`
+	Trace      []TraceStep      `json:"trace,omitempty"`
+	CycleStart *int             `json:"cycle_start,omitempty"`
+	Instance   string           `json:"instance,omitempty"`
+}
+
+type Diagnostic struct {
+	ID             string          `json:"id"`
+	Kernel         string          `json:"kernel"`
+	Severity       string          `json:"severity"` // "error"
+	Status         string          `json:"status"`   // "failed" | "unknown" | "error"
+	Code           string          `json:"code"`
+	Scope          string          `json:"scope,omitempty"`
+	Message        string          `json:"message"`
+	Location       *Location       `json:"location,omitempty"`
+	Formula        string          `json:"formula,omitempty"`
+	Counterexample *Counterexample `json:"counterexample,omitempty"`
+}
+
+type KernelSummary struct {
+	Proved  int `json:"proved"`
+	Failed  int `json:"failed"`
+	Unknown int `json:"unknown"`
+}
+
+type Report struct {
+	Schema      string                   `json:"schema"`
+	File        string                   `json:"file"`
+	OK          bool                     `json:"ok"`
+	Stage       string                   `json:"stage"` // "parse" | "sema" | "verify"
+	Summary     map[string]KernelSummary `json:"summary"`
+	Diagnostics []Diagnostic             `json:"diagnostics"`
+}
+
+var errLocRe = regexp.MustCompile(`^(?:parse error: |semantic error: )?(?:in imported module [^:]+:\s*)?(.+?\.anm):(\d+):(\d+):\s*(.+)$`)
+
+func locFromSpan(sp ast.Span) *Location {
+	if sp.Line == 0 && sp.File == "" {
+		return nil
+	}
+	return &Location{File: sp.File, Line: sp.Line, Col: sp.Col}
+}
+
+func frontendDiag(kernel, code string, err error) Diagnostic {
+	d := Diagnostic{Kernel: kernel, Severity: "error", Status: "error", Code: code, Message: err.Error()}
+	if m := errLocRe.FindStringSubmatch(err.Error()); m != nil {
+		line, _ := strconv.Atoi(m[2])
+		col, _ := strconv.Atoi(m[3])
+		d.Location = &Location{File: m[1], Line: line, Col: col}
+		d.Message = m[4]
+	}
+	return d
+}
+
+// Check runs the full frontend and all verification kernels on src.
+func Check(filePath, src string) *Report {
+	rep := &Report{Schema: Schema, File: filePath, Summary: map[string]KernelSummary{}, Diagnostics: []Diagnostic{}}
+	prog, err := loader.LoadSource(filePath, src)
+	if err != nil {
+		rep.Stage = "parse"
+		rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelParser, "parse_error", err))
+		Finalize(rep)
+		return rep
+	}
+	info, err := sema.Check(prog)
+	if err != nil {
+		rep.Stage = "sema"
+		rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelSema, "semantic_error", err))
+		Finalize(rep)
+		return rep
+	}
+	rep.Stage = "verify"
+	FromReports(rep, spark.Verify(info), lts.Verify(info), petri.Verify(info), rel.Verify(info), dist.Verify(info))
+	Finalize(rep)
+	return rep
+}
+
+// FromReports appends diagnostics and summaries from kernel reports.
+func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report, rr *rel.Report, dr *dist.Report) {
+	if sp != nil {
+		rep.Summary[KernelSpark] = KernelSummary{Proved: sp.Proved, Failed: sp.Failed, Unknown: sp.Unknown}
+		for _, vc := range sp.VCs {
+			if vc.Status == spark.VCProved {
+				continue
+			}
+			d := Diagnostic{
+				Kernel:   KernelSpark,
+				Severity: "error",
+				Status:   "failed",
+				Code:     sparkCode(vc.Name),
+				Scope:    vc.Scope + "." + vc.Name,
+				Message:  vc.Explain,
+				Location: locFromSpan(vc.Span),
+				Formula:  vc.Formula,
+			}
+			if vc.Status == spark.VCUnknown {
+				d.Status = "unknown"
+			}
+			if len(vc.Counterexample) > 0 {
+				asg := make(map[string]int64, len(vc.Counterexample))
+				for k, v := range vc.Counterexample {
+					asg[k] = v
+				}
+				d.Counterexample = &Counterexample{Kind: "assignment", Assignment: asg}
+			}
+			rep.Diagnostics = append(rep.Diagnostics, d)
+		}
+	}
+	if lr != nil {
+		var ls KernelSummary
+		for _, e := range lr.BuildErrors {
+			ls.Failed++
+			rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelLTS, "lts_build_error", fmt.Errorf("%s", e)))
+		}
+		for _, te := range lr.TypestateErrors {
+			rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
+				Kernel: KernelTypestate, Severity: "error", Status: "failed", Code: "typestate_violation",
+				Message: te.Message, Location: locFromSpan(te.Span),
+			})
+		}
+		if len(lr.TypestateErrors) > 0 {
+			rep.Summary[KernelTypestate] = KernelSummary{Failed: len(lr.TypestateErrors)}
+		}
+		for _, s := range lr.Systems {
+			ls.Proved += len(s.ChecksRun) - len(s.Failures)
+			if ls.Proved < 0 {
+				ls.Proved = 0
+			}
+			for _, f := range s.Failures {
+				ls.Failed++
+				cex := &Counterexample{Kind: "trace"}
+				for i, st := range f.Steps {
+					cex.Trace = append(cex.Trace, TraceStep{Index: i, Action: st.Action})
+				}
+				if f.CycleStartIdx >= 0 {
+					c := f.CycleStartIdx
+					cex.CycleStart = &c
+				}
+				rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
+					Kernel: KernelLTS, Severity: "error", Status: "failed", Code: ltsCode(f.Violation),
+					Scope: s.SystemName, Message: f.Title + ": " + f.Violation, Counterexample: cex,
+				})
+			}
+		}
+		rep.Summary[KernelLTS] = ls
+	}
+	if pr != nil {
+		var ps KernelSummary
+		for _, e := range pr.CallErrors {
+			ps.Failed++
+			rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelPetri, "petri_call_error", fmt.Errorf("%s", e)))
+		}
+		for _, w := range pr.Workflows {
+			if len(w.Errors) == 0 {
+				ps.Proved++
+				continue
+			}
+			for _, e := range w.Errors {
+				ps.Failed++
+				rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
+					Kernel: KernelPetri, Severity: "error", Status: "failed", Code: "workflow_unsound",
+					Scope: w.Name, Message: e,
+				})
+			}
+		}
+		rep.Summary[KernelPetri] = ps
+	}
+	if rr != nil {
+		rep.Summary[KernelRel] = KernelSummary{Proved: rr.Proved, Failed: rr.Failed}
+		for _, m := range rr.Models {
+			for _, c := range m.Checks {
+				if c.Status == rel.StatusProved {
+					continue
+				}
+				d := Diagnostic{
+					Kernel: KernelRel, Severity: "error", Status: "failed", Code: "rel_" + c.Kind + "_failed",
+					Scope: m.Name + "." + c.Name, Message: c.Explain, Location: locFromSpan(c.Span),
+				}
+				if c.Witness != "" {
+					d.Counterexample = &Counterexample{Kind: "instance", Instance: c.Witness}
+				}
+				rep.Diagnostics = append(rep.Diagnostics, d)
+			}
+		}
+	}
+	if dr != nil {
+		rep.Summary[KernelDist] = KernelSummary{Proved: dr.Proved, Failed: dr.Failed, Unknown: dr.Unknown}
+		for _, p := range dr.Protocols {
+			for _, c := range p.Checks {
+				if c.Status == dist.StatusProved {
+					continue
+				}
+				d := Diagnostic{
+					Kernel: KernelDist, Severity: "error", Status: "failed", Code: "protocol_" + c.Kind + "_failed",
+					Scope: p.Name + "." + c.Name, Message: c.Explain, Location: locFromSpan(c.Span),
+				}
+				if c.Status != dist.StatusFailed {
+					d.Status = "unknown"
+				}
+				if c.Trace != nil {
+					cex := &Counterexample{Kind: "trace"}
+					for i, st := range c.Trace.Steps {
+						detail := st.Message
+						if st.Target != "" {
+							detail = strings.TrimSpace(st.Target + " " + detail)
+						}
+						cex.Trace = append(cex.Trace, TraceStep{Index: i, Actor: st.Actor, Action: st.Action, Kind: st.Kind, Detail: detail})
+					}
+					d.Counterexample = cex
+				}
+				rep.Diagnostics = append(rep.Diagnostics, d)
+			}
+		}
+	}
+}
+
+func Finalize(rep *Report) {
+	sort.SliceStable(rep.Diagnostics, func(i, j int) bool {
+		a, b := rep.Diagnostics[i], rep.Diagnostics[j]
+		if a.Kernel != b.Kernel {
+			return kernelOrder(a.Kernel) < kernelOrder(b.Kernel)
+		}
+		la, lb := 0, 0
+		if a.Location != nil {
+			la = a.Location.Line
+		}
+		if b.Location != nil {
+			lb = b.Location.Line
+		}
+		return la < lb
+	})
+	for i := range rep.Diagnostics {
+		rep.Diagnostics[i].ID = fmt.Sprintf("%s-%03d", rep.Diagnostics[i].Kernel, i+1)
+		if rep.Diagnostics[i].Location != nil && rep.Diagnostics[i].Location.File != "" {
+			rep.Diagnostics[i].Location.File = filepath.ToSlash(rep.Diagnostics[i].Location.File)
+		}
+	}
+	rep.OK = len(rep.Diagnostics) == 0
+}
+
+func kernelOrder(k string) int {
+	switch k {
+	case KernelParser:
+		return 0
+	case KernelSema:
+		return 1
+	case KernelSpark:
+		return 2
+	case KernelLTS:
+		return 3
+	case KernelTypestate:
+		return 4
+	case KernelPetri:
+		return 5
+	case KernelRel:
+		return 6
+	case KernelDist:
+		return 7
+	}
+	return 8
+}
+
+func sparkCode(vcName string) string {
+	if idx := strings.LastIndexByte(vcName, '.'); idx >= 0 {
+		vcName = vcName[idx+1:]
+	}
+	n := strings.ToLower(vcName)
+	switch {
+	case n == "int64_overflow" || strings.HasSuffix(n, "_overflow"):
+		return "spark_overflow"
+	case n == "requires_satisfiable" || n == "invariant_satisfiable":
+		return "spark_vacuity"
+	case strings.HasPrefix(n, "loop_decreases_") || strings.HasPrefix(n, "rec_decreases_"):
+		return "spark_termination"
+	case strings.HasPrefix(n, "loop_inv_"):
+		return "spark_loop_invariant"
+	case strings.HasPrefix(n, "ensures_"):
+		return "spark_postcondition"
+	case strings.HasPrefix(n, "call_") && strings.Contains(n, "_requires_"):
+		return "spark_precondition"
+	case strings.HasSuffix(n, "_invariant") ||
+		(strings.HasPrefix(n, "construct_") && strings.Contains(n, "_inv_")) ||
+		(strings.HasPrefix(n, "entity_") && strings.Contains(n, "_invariant_")):
+		return "spark_invariant"
+	case strings.HasSuffix(n, "_range") || strings.HasSuffix(n, "_bounds") ||
+		strings.HasPrefix(n, "let_") || strings.HasPrefix(n, "assign_") || strings.HasPrefix(n, "index_"):
+		return "spark_bounds"
+	}
+	return "spark_vc_failed"
+}
+
+func ltsCode(violation string) string {
+	v := strings.ToUpper(strings.TrimSpace(violation))
+	switch {
+	case strings.HasPrefix(v, "LTL"):
+		return "lts_ltl"
+	case strings.HasPrefix(v, "DEADLOCK"):
+		return "lts_deadlock"
+	case strings.HasPrefix(v, "PROGRESS"):
+		return "lts_progress"
+	case strings.HasPrefix(v, "SAFETY") || strings.HasPrefix(v, "PROPERTY") || strings.Contains(v, "ERROR"):
+		return "lts_safety"
+	}
+	return "lts_check_failed"
+}
