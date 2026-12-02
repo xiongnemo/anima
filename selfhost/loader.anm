@@ -532,6 +532,12 @@ def merge_module_arena(
     m_params = out.params
     m_fields = out.fields
     m_decls = out.decls
+    m_str_pool = out.str_pool
+    m_wf_pools = out.wf_pools
+    m_wf_nodes = out.wf_nodes
+    m_wf_choice_arms = out.wf_choice_arms
+    m_wf_branches = out.wf_branches
+    m_wf_branch_ops = out.wf_branch_ops
 
     type_off = len(m_types)
     tid_off = len(m_type_ids)
@@ -549,6 +555,34 @@ def merge_module_arena(
     wfield_off = len(m_with_fields)
     param_off = len(m_params)
     field_off = len(m_fields)
+    str_off = len(m_str_pool)
+    wf_pool_off = len(m_wf_pools)
+    wf_node_off = len(m_wf_nodes)
+    wf_charm_off = len(m_wf_choice_arms)
+    wf_br_off = len(m_wf_branches)
+    wf_bop_off = len(m_wf_branch_ops)
+
+    for sp in sub.str_pool:
+        m_str_pool = m_str_pool.append(sp)
+    for wp in sub.wf_pools:
+        m_wf_pools = m_wf_pools.append(wp)
+    for wca in sub.wf_choice_arms:
+        m_wf_choice_arms = m_wf_choice_arms.append(ast.WfChoiceArm(is_else=wca.is_else, guard_id=off_id(wca.guard_id, expr_off), target=wca.target))
+    for wbo in sub.wf_branch_ops:
+        m_wf_branch_ops = m_wf_branch_ops.append(ast.WfBranchOp(kind=wbo.kind, target=wbo.target, stmt_id=off_id(wbo.stmt_id, stmt_off)))
+    for wbr in sub.wf_branches:
+        m_wf_branches = m_wf_branches.append(ast.WfBranchNode(name=wbr.name, ops_start=off_id(wbr.ops_start, wf_bop_off), ops_len=wbr.ops_len))
+    for wn in sub.wf_nodes:
+        wbs = wn.body_start
+        if wn.kind == "start" or wn.kind == "step":
+            wbs = off_id(wn.body_start, sid_off)
+        elif wn.kind == "choice":
+            wbs = off_id(wn.body_start, wf_charm_off)
+        elif wn.kind == "fork":
+            wbs = off_id(wn.body_start, wf_br_off)
+        elif wn.kind == "merge":
+            wbs = off_id(wn.body_start, str_off)
+        m_wf_nodes = m_wf_nodes.append(ast.WfNode(kind=wn.kind, name=wn.name, after=wn.after, target=wn.target, body_start=wbs, body_len=wn.body_len))
 
     # 1. Types (rewrite names & child indices)
     for tn in sub.types:
@@ -828,6 +862,11 @@ def merge_module_arena(
                         else:
                             pref_v = f"{prefix}{vn}"
                 dextra = pref_v
+            df_start = off_id(d.fields_start, field_off)
+            dr_start = off_id(d.rels_start, field_off)
+            if d.kind == "workflow":
+                df_start = off_id(d.fields_start, wf_node_off)
+                dr_start = off_id(d.rels_start, wf_pool_off)
             m_decls = m_decls.append(ast.DeclNode(
                 kind=d.kind,
                 name=dname,
@@ -835,9 +874,9 @@ def merge_module_arena(
                 ret_type=off_id(d.ret_type, type_off),
                 params_start=off_id(d.params_start, param_off),
                 params_len=d.params_len,
-                fields_start=off_id(d.fields_start, field_off),
+                fields_start=df_start,
                 fields_len=d.fields_len,
-                rels_start=off_id(d.rels_start, field_off),
+                rels_start=dr_start,
                 rels_len=d.rels_len,
                 req_start=off_id(d.req_start, eid_off),
                 req_len=d.req_len,
@@ -869,7 +908,12 @@ def merge_module_arena(
         fstr_parts=m_fstr_parts,
         map_entries=m_map_entries,
         with_fields=m_with_fields,
-        str_pool=out.str_pool,
+        str_pool=m_str_pool,
+        wf_pools=m_wf_pools,
+        wf_nodes=m_wf_nodes,
+        wf_choice_arms=m_wf_choice_arms,
+        wf_branches=m_wf_branches,
+        wf_branch_ops=m_wf_branch_ops,
         error=""
     ))
 

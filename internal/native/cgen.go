@@ -67,6 +67,12 @@ func BuildNative(info *sema.ProgramInfo, outBinary string, emitCPath string) err
 	if outBinary == "" {
 		return nil
 	}
+	return CompileCFile(cFile, outBinary)
+}
+
+// CompileCFile compiles an existing C11 source file into an executable using
+// the detected native toolchain (gcc, clang, or MSVC).
+func CompileCFile(cFile string, outBinary string) error {
 	absOut, err := filepath.Abs(outBinary)
 	if err != nil {
 		absOut = outBinary

@@ -134,6 +134,33 @@ entity DeclNode:
     line: int
     col: int
 
+entity WfPoolNode:
+    name: str
+    cap: int
+
+entity WfChoiceArm:
+    is_else: bool
+    guard_id: int
+    target: str
+
+entity WfBranchOp:
+    kind: str
+    target: str
+    stmt_id: int
+
+entity WfBranchNode:
+    name: str
+    ops_start: int
+    ops_len: int
+
+entity WfNode:
+    kind: str
+    name: str
+    after: str
+    target: str
+    body_start: int
+    body_len: int
+
 entity ProgramArena:
     decls: list[DeclNode]
     params: list[ParamNode]
@@ -153,6 +180,11 @@ entity ProgramArena:
     map_entries: list[MapEntryNode]
     with_fields: list[WithFieldNode]
     str_pool: list[str]
+    wf_pools: list[WfPoolNode]
+    wf_nodes: list[WfNode]
+    wf_choice_arms: list[WfChoiceArm]
+    wf_branches: list[WfBranchNode]
+    wf_branch_ops: list[WfBranchOp]
     error: str
 
 def new_arena() -> ProgramArena:
@@ -175,6 +207,11 @@ def new_arena() -> ProgramArena:
         map_entries=[],
         with_fields=[],
         str_pool=[],
+        wf_pools=[],
+        wf_nodes=[],
+        wf_choice_arms=[],
+        wf_branches=[],
+        wf_branch_ops=[],
         error="",
     )
 

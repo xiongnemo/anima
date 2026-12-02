@@ -2214,6 +2214,382 @@ def parse_def_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, 
     _ = ast.add_decl(mut a, ast.DeclNode(kind="def", name=name, extra="", ret_type=ret_id, params_start=pr.start, params_len=pr.count, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=rq_s, req_len=len(reqs), ens_start=en_s, ens_len=len(enss), decreases_id=dec_id, body_start=bd_s, body_len=len(sids), tok_start=pos, tok_end=p, line=ln, col=cl))
     return Ok(p)
 
+def parse_wf_choice_arms(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[BlockRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf choice nesting limit")
+    p: TokPos = pos
+    arms: list[ast.WfChoiceArm] = []
+    if tok_kind(toks, p, n) == "INDENT":
+        if p < n:
+            p = p + 1
+        while p < n and tok_kind(toks, p, n) != "DEDENT" and tok_kind(toks, p, n) != "EOF":
+            invariant: p >= 0 and p <= n
+            decreases: n - p
+            p0 = p
+            k = tok_kind(toks, p, n)
+            w = tok_text(toks, p, n)
+            if k == "NEWLINE":
+                p = p + 1
+            elif k == "else" or (k == "IDENT" and w == "else"):
+                p = p + 1
+                tgt = ""
+                if tok_kind(toks, p, n) == "->":
+                    if p < n:
+                        p = p + 1
+                    if is_ident_like(tok_kind(toks, p, n)):
+                        tgt = tok_text(toks, p, n)
+                        if p < n:
+                            p = p + 1
+                arms = arms.append(ast.WfChoiceArm(is_else=True, guard_id=-1, target=tgt))
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+            elif k == "IDENT" and w == "when":
+                p = p + 1
+                gr = parse_expr(mut a, toks, p, n, fuel - 1)?
+                if gr.next_pos <= p or gr.next_pos > n:
+                    return Err("wf when expr progress error")
+                p = gr.next_pos
+                tgt = ""
+                if tok_kind(toks, p, n) == "->":
+                    if p < n:
+                        p = p + 1
+                    if is_ident_like(tok_kind(toks, p, n)):
+                        tgt = tok_text(toks, p, n)
+                        if p < n:
+                            p = p + 1
+                arms = arms.append(ast.WfChoiceArm(is_else=False, guard_id=gr.id, target=tgt))
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+            else:
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+            if p <= p0:
+                p = p0 + 1
+        if tok_kind(toks, p, n) == "DEDENT" and p < n:
+            p = p + 1
+    st = len(a.wf_choice_arms)
+    for arm in arms:
+        a.wf_choice_arms = a.wf_choice_arms.append(arm)
+    return Ok(BlockRes(start=st, count=len(arms), next_pos=p))
+
+def parse_wf_branch_ops(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[BlockRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf branch ops nesting limit")
+    p: TokPos = pos
+    ops: list[ast.WfBranchOp] = []
+    if tok_kind(toks, p, n) == "INDENT":
+        if p < n:
+            p = p + 1
+        while p < n and tok_kind(toks, p, n) != "DEDENT" and tok_kind(toks, p, n) != "EOF":
+            invariant: p >= 0 and p <= n
+            decreases: n - p
+            p0 = p
+            k = tok_kind(toks, p, n)
+            w = tok_text(toks, p, n)
+            if k == "NEWLINE":
+                p = p + 1
+            elif k == "IDENT" and (w == "acquire" or w == "release"):
+                p = p + 1
+                tgt = ""
+                if is_ident_like(tok_kind(toks, p, n)):
+                    tgt = tok_text(toks, p, n)
+                    if p < n:
+                        p = p + 1
+                ops = ops.append(ast.WfBranchOp(kind=w, target=tgt, stmt_id=-1))
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+            elif k == "IDENT" and w == "sync":
+                p = p + 1
+                tgt = ""
+                if is_ident_like(tok_kind(toks, p, n)):
+                    tgt = tok_text(toks, p, n)
+                    if p < n:
+                        p = p + 1
+                    if tok_kind(toks, p, n) == "." and p + 1 < n:
+                        tgt = f"{tgt}.{tok_text(toks, p + 1, n)}"
+                        p = p + 2
+                ops = ops.append(ast.WfBranchOp(kind="sync", target=tgt, stmt_id=-1))
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+            elif k == "IDENT" and w == "call":
+                p = p + 1
+                sr = parse_stmt(mut a, toks, p, n, fuel - 1)?
+                if sr.next_pos <= p or sr.next_pos > n:
+                    return Err("wf branch call stmt progress error")
+                ops = ops.append(ast.WfBranchOp(kind="stmt", target="", stmt_id=sr.id))
+                p = sr.next_pos
+            elif k == "IDENT" and w == "step":
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+                if tok_kind(toks, p, n) == "INDENT":
+                    p = skip_indented_block(toks, p, n)?
+                    if p > n:
+                        return Err("block bounds")
+            else:
+                sr = parse_stmt(mut a, toks, p, n, fuel - 1)?
+                if sr.next_pos <= p or sr.next_pos > n:
+                    return Err("wf branch stmt progress error")
+                ops = ops.append(ast.WfBranchOp(kind="stmt", target="", stmt_id=sr.id))
+                p = sr.next_pos
+            if p <= p0:
+                p = p0 + 1
+        if tok_kind(toks, p, n) == "DEDENT" and p < n:
+            p = p + 1
+    st = len(a.wf_branch_ops)
+    for op in ops:
+        a.wf_branch_ops = a.wf_branch_ops.append(op)
+    return Ok(BlockRes(start=st, count=len(ops), next_pos=p))
+
+def parse_wf_fork_branches(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[BlockRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf fork nesting limit")
+    p: TokPos = pos
+    brs: list[ast.WfBranchNode] = []
+    if tok_kind(toks, p, n) == "INDENT":
+        if p < n:
+            p = p + 1
+        while p < n and tok_kind(toks, p, n) != "DEDENT" and tok_kind(toks, p, n) != "EOF":
+            invariant: p >= 0 and p <= n
+            decreases: n - p
+            p0 = p
+            k = tok_kind(toks, p, n)
+            w = tok_text(toks, p, n)
+            if k == "NEWLINE":
+                p = p + 1
+            elif k == "IDENT" and w == "branch":
+                p = p + 1
+                bname = ""
+                if is_ident_like(tok_kind(toks, p, n)):
+                    bname = tok_text(toks, p, n)
+                    if p < n:
+                        p = p + 1
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+                opr = parse_wf_branch_ops(mut a, toks, p, n, fuel - 1)?
+                if opr.next_pos < p or opr.next_pos > n:
+                    return Err("wf branch ops bounds error")
+                p = opr.next_pos
+                brs = brs.append(ast.WfBranchNode(name=bname, ops_start=opr.start, ops_len=opr.count))
+            else:
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+                if tok_kind(toks, p, n) == "INDENT":
+                    p = skip_indented_block(toks, p, n)?
+                    if p > n:
+                        return Err("block bounds")
+            if p <= p0:
+                p = p0 + 1
+        if tok_kind(toks, p, n) == "DEDENT" and p < n:
+            p = p + 1
+    st = len(a.wf_branches)
+    for br in brs:
+        a.wf_branches = a.wf_branches.append(br)
+    return Ok(BlockRes(start=st, count=len(brs), next_pos=p))
+
+entity WfNodeRes:
+    node: ast.WfNode
+    next_pos: int
+
+def parse_wf_start_or_step(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, is_start: bool, fuel: Fuel) -> Result[WfNodeRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf step nesting limit")
+    p: TokPos = pos
+    if p < n:
+        p = p + 1
+    sname = "start"
+    aft = ""
+    if not is_start:
+        sname = ""
+        if is_ident_like(tok_kind(toks, p, n)):
+            sname = tok_text(toks, p, n)
+            if p < n:
+                p = p + 1
+        if tok_kind(toks, p, n) == "IDENT" and tok_text(toks, p, n) == "after":
+            if p < n:
+                p = p + 1
+            if is_ident_like(tok_kind(toks, p, n)):
+                aft = tok_text(toks, p, n)
+                if p < n:
+                    p = p + 1
+    tgt = ""
+    if tok_kind(toks, p, n) == "->":
+        if p < n:
+            p = p + 1
+        if is_ident_like(tok_kind(toks, p, n)):
+            tgt = tok_text(toks, p, n)
+            if p < n:
+                p = p + 1
+    p = skip_to_eol(toks, p, n)
+    if p > n:
+        return Err("eol bounds")
+    bst = 0
+    bln = 0
+    if tok_kind(toks, p, n) == "INDENT":
+        br = parse_block(mut a, toks, p, n, fuel - 1)?
+        if br.next_pos <= p or br.next_pos > n:
+            return Err("wf body progress error")
+        bst = br.start
+        bln = br.count
+        p = br.next_pos
+    nk = "step"
+    if is_start:
+        nk = "start"
+    return Ok(WfNodeRes(node=ast.WfNode(kind=nk, name=sname, after=aft, target=tgt, body_start=bst, body_len=bln), next_pos=p))
+
+def parse_wf_choice_node(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[WfNodeRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf choice nesting limit")
+    p: TokPos = pos
+    if p < n:
+        p = p + 1
+    cname = ""
+    aft = ""
+    if tok_kind(toks, p, n) == "IDENT" and tok_text(toks, p, n) == "after":
+        if p < n:
+            p = p + 1
+        if is_ident_like(tok_kind(toks, p, n)):
+            aft = tok_text(toks, p, n)
+            if p < n:
+                p = p + 1
+    elif is_ident_like(tok_kind(toks, p, n)):
+        cname = tok_text(toks, p, n)
+        if p < n:
+            p = p + 1
+        if tok_kind(toks, p, n) == "IDENT" and tok_text(toks, p, n) == "after":
+            if p < n:
+                p = p + 1
+            if is_ident_like(tok_kind(toks, p, n)):
+                aft = tok_text(toks, p, n)
+                if p < n:
+                    p = p + 1
+    p = skip_to_eol(toks, p, n)
+    if p > n:
+        return Err("eol bounds")
+    cr = parse_wf_choice_arms(mut a, toks, p, n, fuel - 1)?
+    if cr.next_pos < p or cr.next_pos > n:
+        return Err("wf choice arms bounds error")
+    return Ok(WfNodeRes(node=ast.WfNode(kind="choice", name=cname, after=aft, target="", body_start=cr.start, body_len=cr.count), next_pos=cr.next_pos))
+
+def parse_wf_fork_node(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[WfNodeRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    decreases: fuel
+    if fuel == 0:
+        return Err("wf fork nesting limit")
+    p: TokPos = pos
+    if p < n:
+        p = p + 1
+    fname = ""
+    if is_ident_like(tok_kind(toks, p, n)):
+        fname = tok_text(toks, p, n)
+        if p < n:
+            p = p + 1
+    aft = ""
+    if tok_kind(toks, p, n) == "IDENT" and tok_text(toks, p, n) == "after":
+        if p < n:
+            p = p + 1
+        if is_ident_like(tok_kind(toks, p, n)):
+            aft = tok_text(toks, p, n)
+            if p < n:
+                p = p + 1
+    p = skip_to_eol(toks, p, n)
+    if p > n:
+        return Err("eol bounds")
+    fr = parse_wf_fork_branches(mut a, toks, p, n, fuel - 1)?
+    if fr.next_pos < p or fr.next_pos > n:
+        return Err("wf fork branches bounds error")
+    return Ok(WfNodeRes(node=ast.WfNode(kind="fork", name=fname, after=aft, target="", body_start=fr.start, body_len=fr.count), next_pos=fr.next_pos))
+
+def parse_wf_join_or_merge(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, is_merge: bool) -> Result[WfNodeRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    p: TokPos = pos
+    if p < n:
+        p = p + 1
+    nm = ""
+    if is_ident_like(tok_kind(toks, p, n)):
+        nm = tok_text(toks, p, n)
+        if p < n:
+            p = p + 1
+    afts: list[str] = []
+    if is_merge and tok_kind(toks, p, n) == "IDENT" and tok_text(toks, p, n) == "after":
+        if p < n:
+            p = p + 1
+        while p < n and tok_kind(toks, p, n) != "NEWLINE" and tok_kind(toks, p, n) != "->" and tok_kind(toks, p, n) != ":" and tok_kind(toks, p, n) != "EOF":
+            invariant: p >= 0 and p <= n
+            decreases: n - p
+            if is_ident_like(tok_kind(toks, p, n)):
+                afts = afts.append(tok_text(toks, p, n))
+            p = p + 1
+    tgt = ""
+    if tok_kind(toks, p, n) == "->":
+        if p < n:
+            p = p + 1
+        if is_ident_like(tok_kind(toks, p, n)):
+            tgt = tok_text(toks, p, n)
+            if p < n:
+                p = p + 1
+    p = skip_to_eol(toks, p, n)
+    if is_merge:
+        ast_st = len(a.str_pool)
+        for af in afts:
+            a.str_pool = a.str_pool.append(af)
+        return Ok(WfNodeRes(node=ast.WfNode(kind="merge", name=nm, after="", target=tgt, body_start=ast_st, body_len=len(afts)), next_pos=p))
+    return Ok(WfNodeRes(node=ast.WfNode(kind="join", name=nm, after="", target=tgt, body_start=0, body_len=0), next_pos=p))
+
+entity WfPoolRes:
+    pool: ast.WfPoolNode
+    next_pos: int
+
+def parse_wf_pool(toks: list[lex.Token], pos: TokPos, n: TokPos) -> Result[WfPoolRes, str]:
+    requires: pos <= n
+    requires: n <= len(toks)
+    p: TokPos = pos
+    if p < n:
+        p = p + 1
+    pname = ""
+    if is_ident_like(tok_kind(toks, p, n)):
+        pname = tok_text(toks, p, n)
+        if p < n:
+            p = p + 1
+    cap = 1
+    while p < n and tok_kind(toks, p, n) != "NEWLINE" and tok_kind(toks, p, n) != "EOF" and tok_kind(toks, p, n) != "=":
+        invariant: p >= 0 and p <= n
+        decreases: n - p
+        p = p + 1
+    if tok_kind(toks, p, n) == "=" and p < n:
+        p = p + 1
+        if tok_kind(toks, p, n) == "INT" or tok_kind(toks, p, n) == "-":
+            cr = parse_signed_int(toks, p, n)?
+            if cr.next_pos > p and cr.next_pos <= n:
+                cap = cr.val
+                p = cr.next_pos
+    p = skip_to_eol(toks, p, n)
+    return Ok(WfPoolRes(pool=ast.WfPoolNode(name=pname, cap=cap), next_pos=p))
+
 def parse_workflow_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[TokPos, str]:
     requires: pos <= n
     requires: n <= len(toks)
@@ -2246,9 +2622,68 @@ def parse_workflow_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: Tok
     p = skip_to_eol(toks, p, n)
     if p > n:
         return Err("skip_to_eol out of bounds")
+    pools: list[ast.WfPoolNode] = []
+    nodes: list[ast.WfNode] = []
     if tok_kind(toks, p, n) == "INDENT":
-        p = skip_indented_block(toks, p, n)?
-    _ = ast.add_decl(mut a, ast.DeclNode(kind="workflow", name=name, extra="", ret_type=ret_id, params_start=pr.start, params_len=pr.count, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+        if p < n:
+            p = p + 1
+        while p < n and tok_kind(toks, p, n) != "DEDENT" and tok_kind(toks, p, n) != "EOF":
+            invariant: p >= 0 and p <= n
+            decreases: n - p
+            p0 = p
+            k = tok_kind(toks, p, n)
+            w = tok_text(toks, p, n)
+            if k == "NEWLINE":
+                p = p + 1
+            elif k == "IDENT" and w == "pool":
+                plr = parse_wf_pool(toks, p, n)?
+                if plr.next_pos <= p or plr.next_pos > n:
+                    return Err("wf pool progress error")
+                pools = pools.append(plr.pool)
+                p = plr.next_pos
+            elif k == "IDENT" and (w == "start" or w == "step"):
+                nr = parse_wf_start_or_step(mut a, toks, p, n, w == "start", fuel - 1)?
+                if nr.next_pos <= p or nr.next_pos > n:
+                    return Err("wf step progress error")
+                nodes = nodes.append(nr.node)
+                p = nr.next_pos
+            elif k == "IDENT" and w == "choice":
+                nr = parse_wf_choice_node(mut a, toks, p, n, fuel - 1)?
+                if nr.next_pos <= p or nr.next_pos > n:
+                    return Err("wf choice progress error")
+                nodes = nodes.append(nr.node)
+                p = nr.next_pos
+            elif k == "IDENT" and w == "fork":
+                nr = parse_wf_fork_node(mut a, toks, p, n, fuel - 1)?
+                if nr.next_pos <= p or nr.next_pos > n:
+                    return Err("wf fork progress error")
+                nodes = nodes.append(nr.node)
+                p = nr.next_pos
+            elif k == "IDENT" and (w == "join" or w == "merge"):
+                nr = parse_wf_join_or_merge(mut a, toks, p, n, w == "merge")?
+                if nr.next_pos <= p or nr.next_pos > n:
+                    return Err("wf join/merge progress error")
+                nodes = nodes.append(nr.node)
+                p = nr.next_pos
+            else:
+                p = skip_to_eol(toks, p, n)
+                if p > n:
+                    return Err("eol bounds")
+                if tok_kind(toks, p, n) == "INDENT":
+                    p = skip_indented_block(toks, p, n)?
+                    if p > n:
+                        return Err("block bounds")
+            if p <= p0:
+                p = p0 + 1
+        if tok_kind(toks, p, n) == "DEDENT" and p < n:
+            p = p + 1
+    pool_st = len(a.wf_pools)
+    for pl in pools:
+        a.wf_pools = a.wf_pools.append(pl)
+    node_st = len(a.wf_nodes)
+    for nd in nodes:
+        a.wf_nodes = a.wf_nodes.append(nd)
+    _ = ast.add_decl(mut a, ast.DeclNode(kind="workflow", name=name, extra="", ret_type=ret_id, params_start=pr.start, params_len=pr.count, fields_start=node_st, fields_len=len(nodes), rels_start=pool_st, rels_len=len(pools), req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
     return Ok(p)
 
 def parse_named_block_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, kind: str) -> Result[TokPos, str]:
