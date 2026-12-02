@@ -69,7 +69,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
 ## Documentation
 
-> **Web docs & Quickstart:** [xiongnemo.github.io/anima](https://xiongnemo.github.io/anima/) (Landing page + searchable Language Reference)
+> **Web docs & Quickstart:** [anima.anzupop.com](https://anima.anzupop.com/) (Landing page + searchable Language Reference & Standard Library)
 
 | Document | What it covers |
 |---|---|

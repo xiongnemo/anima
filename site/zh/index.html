@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima — 形式化验证系统与建模语言</title>
+  <meta name="description" content="Anima 是一门代码与形式化模型同源的系统与建模语言：内置五大零外部依赖验证核，程序在证明通过之前绝不运行。" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#quickstart">快速开始</a>
+        <a href="#kernels">验证核</a>
+        <a href="#examples">示例</a>
+        <a href="./reference.html">语言参考</a>
+        <a href="./stdlib.html">标准库</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="../index.html" data-lang-switch="en" lang="en">EN</a>
+        <button class="theme-btn" type="button" data-theme-toggle>浅色</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge">单文件静态二进制 · 零外部求解器 · 五大内置验证核</div>
+          <h1>代码即模型。<br />先证明，再运行。</h1>
+          <p class="lead">
+            Anima 将数据契约、状态机、Petri 工作流、Alloy 关系模型和分布式协议检查直接写进同一个 <code>.anm</code> 源文件。五大内置验证核全部通过之前，程序绝不会运行或编译。
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#quickstart">快速开始</a>
+            <a class="btn btn-secondary" href="./reference.html">语言参考</a>
+            <a class="btn btn-secondary" href="./stdlib.html">标准库</a>
+            <a class="btn btn-secondary" href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">下载二进制与 VSIX</a>
+          </div>
+          <div class="hero-pills">
+            <span>字节码 VM + 原生 C11</span>
+            <span>Windows · Linux · macOS</span>
+            <span>内置 LSP 与 Web Studio</span>
+          </div>
+        </div>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="contracts">数据契约</button>
+            <button class="tab-btn" type="button" data-tab-btn="lts">FSP / LTS</button>
+            <button class="tab-btn" type="button" data-tab-btn="workflow">工作流</button>
+            <button class="tab-btn" type="button" data-tab-btn="alloy">Alloy 模型</button>
+            <button class="tab-btn" type="button" data-tab-btn="protocol">分布式 BMC</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="contracts">
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+
+entity Account:
+    balance: Money
+    escrow:  Money
+    invariant: balance + escrow &lt;= 1_000_000
+
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False</code></pre>
+            <div class="code-caption">
+              SPARK 最弱前置条件验证器调用内置 SMT 求解器，静态证明范围、溢出、实体不变式与 <code>ensures</code>。
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="lts">
+<pre><code class="language-anima">property OneWaySafety:
+    state Empty:
+        on red_enter  -&gt; RedBusy
+        on blue_enter -&gt; BlueBusy
+    state RedBusy:
+        on red_exit -&gt; Empty
+    state BlueBusy:
+        on blue_exit -&gt; Empty
+
+progress RedProgress = {red_enter}
+
+system SingleLaneBridge:
+    compose:
+        red:  RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+            <div class="code-caption">
+              FSP/LTSA 风格并行组合检查：无死锁、安全性属性、公平进展性（Tarjan SCC）与有界 FLTL。
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="workflow">
+<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:
+    verify: sound, 1_safe
+    pool verifier_slot: int[0..2] = 2
+
+    start -&gt; check_and_lock:
+        ok = lock_funds(mut acc, amt)
+
+    choice after check_and_lock:
+        when ok     -&gt; parallel_settle
+        when not ok -&gt; reject_tx
+
+    fork parallel_settle:
+        branch commit_vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch risk_audit:
+            acquire verifier_slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release verifier_slot
+    join settle_done</code></pre>
+            <div class="code-caption">
+              编译为 Workflow Net（Petri 网），证明有界性、1-安全性与 van der Aalst 健全性（Soundness）。
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="alloy">
+<pre><code class="language-anima">entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+    rel files   -&gt; 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+
+    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs
+    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))</code></pre>
+            <div class="code-caption">
+              Alloy/Kodkod 风格有界关系分析，编译为 CNF 后由内置 CDCL SAT 求解器直接求解。
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="protocol">
+<pre><code class="language-anima">protocol TwoPhaseCommit:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state yes_mask: int[0..3] = 0
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)</code></pre>
+            <div class="code-caption">
+              在异步、丢包、重复、乱序、节点崩溃与网络分区模型下做显式状态 BFS，并生成最短 Mermaid 反例时序图。
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="band">
+      <div class="container">
+        <h2 class="section-title">快速开始</h2>
+        <p class="section-sub">
+          安装单文件静态 <code>anima</code> 二进制，或直接装通用 VS Code / Cursor 插件（<code>.vsix</code>），一分钟内完成首次验证与运行。
+        </p>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="vsix">VS Code / Insiders / Cursor</button>
+            <button class="tab-btn" type="button" data-tab-btn="release">GitHub Release</button>
+            <button class="tab-btn" type="button" data-tab-btn="linux">Linux (.deb / .rpm / .apk)</button>
+            <button class="tab-btn" type="button" data-tab-btn="source">源码编译</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="vsix">
+<pre><code># 1. 从 GitHub Releases 下载 anima-lang_&lt;version&gt;.vsix：
+#    https://github.com/xiongnemo/anima/releases
+
+# 2. 安装到 VS Code、VS Code Insiders 或 Cursor：
+code --install-extension anima-lang_*.vsix
+code-insiders --install-extension anima-lang_*.vsix
+cursor --install-extension anima-lang_*.vsix
+
+# 打开任意 .anm 文件即可生效：优先复用 PATH 中的 anima，
+# 若本机未安装则自动下载对应平台 Release 并校验 SHA-256。</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="release">
+<pre><code># 从 GitHub Releases 下载对应平台压缩包：
+# https://github.com/xiongnemo/anima/releases
+# (windows/linux/darwin × amd64/arm64 + checksums_&lt;version&gt;.txt)
+
+# 验证安装：
+anima --version</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="linux">
+<pre><code># Debian / Ubuntu:
+sudo dpkg -i anima_*_linux_amd64.deb
+
+# Fedora / Rocky / RHEL:
+sudo rpm -i anima_*_linux_amd64.rpm
+
+# Alpine:
+sudo apk add --allow-untrusted anima_*_linux_amd64.apk
+
+# 亦同步发布至 https://package.anzupop.com/</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="source">
+<pre><code>git clone https://github.com/xiongnemo/anima.git
+cd anima
+CGO_ENABLED=0 go build -o anima ./cmd/anima
+./anima --version</code></pre>
+          </div>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">步骤 01 · 验证</div>
+            <h3>运行五大验证核</h3>
+            <pre><code>anima check --explain examples/escrow_service.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">步骤 02 · 运行 (VM)</div>
+            <h3>确定性字节码虚拟机</h3>
+            <pre><code>anima run examples/secure_gateway.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">步骤 03 · 编译 (原生)</div>
+            <h3>生成原生 C11 可执行文件</h3>
+            <pre><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">步骤 04 · 可视化</div>
+            <h3>UML 图谱与交互式 Studio</h3>
+            <pre><code>anima studio examples/escrow_service.anm</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="kernels" class="band">
+      <div class="container">
+        <h2 class="section-title">五大内置验证核，零外部求解器依赖</h2>
+        <p class="section-sub">
+          全部验证核均由纯 Go 实现并编入单个静态二进制。凡未通过验证的程序，<code>anima run</code> 与 <code>anima build</code> 一律拒绝执行。
+        </p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SPARK / SMT</span>
+            <h3>数据契约与精化类型</h3>
+            <p>静态证明 <code>int[lo..hi]</code> 范围、<code>requires</code>/<code>ensures</code>/<code>old(...)</code>、实体不变式、<code>rel</code> 多重性、int64 溢出、数组/字节越界、穷尽 <code>match</code>、终止性（<code>decreases</code>）与非空洞性。</p>
+          </div>
+          <div class="card">
+            <span class="tag">FSP / LTS</span>
+            <h3>并发模型与线性所有权</h3>
+            <p>对并行组合的 <code>machine</code>、<code>monitor</code>、<code>property</code>、<code>progress</code> 与 <code>ltl</code> 做模型检查，并对套接字、文件、线程池与 <code>port</code> 协议执行单所有权线性追踪。</p>
+          </div>
+          <div class="card">
+            <span class="tag">PETRI / WF-NET</span>
+            <h3>健全可执行工作流</h3>
+            <p>将带 <code>choice</code>/<code>merge</code>、<code>fork</code>/<code>join</code> 与资源令牌池 <code>pool</code> 的 <code>workflow</code> 编译为 Petri 网，证明有界性、1-安全性与 van der Aalst 健全性。</p>
+          </div>
+          <div class="card">
+            <span class="tag">ALLOY / CDCL</span>
+            <h3>有界关系分析</h3>
+            <p>在有限作用域内求解 <code>model</code> / <code>fact</code> / <code>assert</code> / <code>run</code>，支持传递闭包（<code>.^r</code>、<code>.*r</code>）、转置（<code>.~r</code>）与基数谓词，由内置 CDCL SAT 求解器求解。</p>
+          </div>
+          <div class="card">
+            <span class="tag">PROTOCOL BMC</span>
+            <h3>分布式协议有界检查</h3>
+            <p>在 <code>async</code>、<code>fifo</code>、<code>drop</code>、<code>duplicate</code>、<code>reorder</code>、<code>crash</code> 与 <code>partition</code> 故障模型下展开 <code>protocol</code> 角色与消息，输出最短 Mermaid 反例。</p>
+          </div>
+          <div class="card">
+            <span class="tag">双后端 + LSP</span>
+            <h3>VM、原生 C11 与编辑器工具链</h3>
+            <p>确定性字节码 VM（支持 <code>--save-cex</code>/<code>--replay</code>）与原生 C11（Boehm GC，Linux 与 Windows GCC/Clang/MSVC 全平台实测）行为一致，内置 <code>anima lsp</code> 与 <code>--json</code> 结构化诊断。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="examples" class="band">
+      <div class="container">
+        <h2 class="section-title">标杆验证系统与自举组件</h2>
+        <p class="section-sub">
+          仓库中每个示例均通过全部五大验证核，并在 CI 中完成 VM 与原生 C11 双后端输出一致性对拍。
+        </p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">网络与共识</span>
+            <h3>Mini Redis + 3 节点 Raft</h3>
+            <p>兼容 <code>redis-cli</code> 与 <code>redis-py</code> 的 RESP2 服务器，内含经验证的 <code>RaftElection</code> 分布式协议模型与健全写入工作流。</p>
+          </div>
+          <div class="card">
+            <span class="tag">P2P 与实时通信</span>
+            <h3>无中心 P2P 聊天节点</h3>
+            <p>基于向量时钟因果投递、动态 UDP Gossip 组网发现，以及内置 HTTP + RFC 6455 WebSocket 界面（含经验证的 SHA-1/Base64 帧编解码）。</p>
+          </div>
+          <div class="card">
+            <span class="tag">经典协议</span>
+            <h3>DNS、TFTP、STUN 与 HTTP</h3>
+            <p>RFC 1035 权威 DNS（证明压缩指针必终止）、RFC 1350 TFTP（杜绝 Sorcerer's Apprentice）、STUN NAT 探测客户端与线程池 HTTP 服务器。</p>
+          </div>
+          <div class="card">
+            <span class="tag">部分自举</span>
+            <h3>Anima 自写词法器、SAT 与解析器</h3>
+            <p><code>selfhost/lexer.anm</code>、<code>selfhost/sat.anm</code> 与多文件 <code>import</code> 的 <code>selfhost/parser.anm</code> 全部通过 SPARK 自验证，并与 Go 实现逐 token/AST/SAT 100% 对拍。</p>
+          </div>
+        </div>
+
+        <div class="cta-row" style="margin-top: 28px;">
+          <a class="btn btn-primary" href="./reference.html">阅读完整语言参考 &rarr;</a>
+          <a class="btn btn-secondary" href="./stdlib.html">标准库参考</a>
+          <a class="btn btn-secondary" href="https://github.com/xiongnemo/anima/tree/main/examples" target="_blank" rel="noopener">在 GitHub 浏览全部示例</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Anima — 可执行形式化验证统一建模与系统语言</div>
+      <div>
+        <a href="./reference.html">语言参考</a> ·
+        <a href="./stdlib.html">标准库</a> ·
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a> ·
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a> ·
+        <a href="https://package.anzupop.com/" target="_blank" rel="noopener">软件源</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>
