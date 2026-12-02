@@ -1187,6 +1187,42 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
                 _ = bump_ver(mut env, k)
     return 0
 
+def is_lit_key_repr(s: str) -> bool:
+    return str_starts_with(s, "str:") or str_starts_with(s, "int:") or str_starts_with(s, "bool:")
+
+def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -> bool:
+    if eid < 0 or eid >= len(prog.exprs):
+        return False
+    e = prog.exprs[eid]
+    if e.kind != "call" or e.left < 0 or e.left >= len(prog.exprs):
+        return False
+    cal = prog.exprs[e.left]
+    if cal.kind != "field" or (cal.op != "delete" and cal.op != "remove"):
+        return False
+    mname = expr_ident_name(prog, cal.left)
+    if mname == "":
+        return False
+    del_kr = ""
+    if e.items_len >= 1 and e.items_start >= 0 and e.items_start < len(prog.call_args):
+        ca = prog.call_args[e.items_start]
+        del_kr = expr_key_repr(prog, env, ca.val)
+    old_vm = ver_name(env, mname)
+    old_pfx = f"{old_vm}["
+    old_plen = len(old_pfx)
+    _ = bump_ver(mut env, mname)
+    new_vm = ver_name(env, mname)
+    if is_lit_key_repr(del_kr) and old_plen <= 1_000_000:
+        del_suf = f"{del_kr}]"
+        carry: list[str] = []
+        for mk in env.map_keys.keys():
+            if str_starts_with(mk, old_pfx):
+                suf = str_suffix(mk, old_plen)
+                if is_lit_key_repr(suf) and suf != del_suf:
+                    carry = carry.append(suf)
+        for suf in carry:
+            env.map_keys[f"{new_vm}[{suf}"] = True
+    return True
+
 def havoc_mut_calls_in_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     muts: map[str, bool] = {}
     _ = collect_mut_args_expr(prog, eid, mut muts, fuel)
@@ -1677,7 +1713,8 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
 
     if st.kind == "expr":
         _ = check_expr_vcs(prog, mut ctx, env, st.expr1, fuel - 1)
-        _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
+        if not apply_direct_map_delete(prog, mut env, st.expr1):
+            _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
         return 0
 
     return 0
