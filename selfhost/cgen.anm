@@ -724,7 +724,8 @@ def emit_lambda(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.E
 
     outer_loc = clone_locals(g.local_vars)
     for wk in g.wf_vars.keys():
-        outer_loc[wk] = LocalSlot(v=True)
+        if not (wk in info.variants) and not (wk in info.entities) and not (wk in info.funcs) and wk != "None":
+            outer_loc[wk] = LocalSlot(v=True)
     facc = NameAcc(items=[], seen={})
     _sf = scan_free_expr(a, ex.right, bound, outer_loc, g.upval_map, mut facc, fuel - 1)
     free_list: list[str] = []
