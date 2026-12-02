@@ -858,7 +858,9 @@ def emit_prelude_call(mut g: CGen, name: str, arg_exprs: list[str]) -> str:
     elif name == "Ok":
         return f"v_ok({a0})"
     elif name == "Err":
-        return f"v_err(({a0}).u.s)"
+        tmp = fresh_tmp(mut g, "ev")
+        _l = cg_line(mut g, f"AnimaVal {tmp} = {a0};")
+        return f"v_variant(\"Err\", 1, &{tmp})"
     return emit_prelude_fp(name, a0, a1, a2)
 
 def emit_stdlib_net_conc(full: str, n: int, a0: str, a1: str, tmo: str) -> str:
