@@ -304,9 +304,27 @@ def types_compatible(expected: str, actual: str) -> bool:
         if len(ep) == 2 and len(ap) == 2:
             return types_compatible(ep[0], ap[0]) and types_compatible(ep[1], ap[1])
         return True
-    if str_starts_with(expected, "Option[") and (actual == "Option" or str_starts_with(actual, "Option[")):
+    if str_starts_with(expected, "Option["):
+        if actual == "Option":
+            return True
+        if str_starts_with(actual, "Option["):
+            return types_compatible(strip_generic_inner(expected, 7), strip_generic_inner(actual, 7))
+        return False
+    if expected == "Option" and str_starts_with(actual, "Option["):
         return True
-    if str_starts_with(expected, "Result[") and (actual == "Result" or str_starts_with(actual, "Result[")):
+    if str_starts_with(expected, "Result["):
+        if actual == "Result":
+            return True
+        if str_starts_with(actual, "Result["):
+            e_in = strip_generic_inner(expected, 7)
+            a_in = strip_generic_inner(actual, 7)
+            ep = split_top_comma(e_in)
+            ap = split_top_comma(a_in)
+            if len(ep) == 2 and len(ap) == 2:
+                return types_compatible(ep[0], ap[0]) and types_compatible(ep[1], ap[1])
+            return False
+        return False
+    if expected == "Result" and str_starts_with(actual, "Result["):
         return True
     if str_starts_with(expected, "fn->") and str_starts_with(actual, "fn->"):
         return True
