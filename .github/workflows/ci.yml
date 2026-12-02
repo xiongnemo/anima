@@ -35,7 +35,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run full test suite with race detector
-        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 20m ./...
+        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 30m ./...
 
       - name: AnimaSMT property tests and Z3 differential test
         run: ANIMA_REQUIRE_Z3=1 go test -v ./internal/verify/smt
@@ -61,6 +61,25 @@ jobs:
             exit 1
           fi
           ./anima run --replay /tmp/cex.json tests/bugs/dining_philosophers_deadlock.anm
+
+  selfhost-bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install C11 & OpenSSL toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev libgc-dev
+
+      - name: Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 fixed-point bootstrap & 15-example parity
+        run: go test -v -timeout 25m -run TestSelfHostBootstrapFixedPointAndParity ./tests
 
   windows-native:
     runs-on: windows-latest

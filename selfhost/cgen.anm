@@ -1,0 +1,2343 @@
+# selfhost/cgen.anm — Self-Hosted, Formally Verified C11 Code Generator
+# Emits standalone C11 source targeting the shared internal/native/anima_runtime.h
+# runtime header from a flattened ast.ProgramArena and sema.SemaInfo.
+
+import std.bytes as bytes
+import "./ast.anm" as ast
+import "./sema.anm" as sema
+
+type CGenFuel = int[0..128]
+type CGenIdx = int[0..1_000_000]
+
+entity StrChunk:
+    text: str
+
+entity LocalSlot:
+    v: bool
+
+entity UpvalSlot:
+    idx: int
+
+entity SeenSlot:
+    v: bool
+
+entity NameAcc:
+    items: list[StrChunk]
+    seen: map[str, SeenSlot]
+
+entity StrBuf:
+    cur: str
+    cur_count: int
+    chunks: list[StrChunk]
+
+entity CGen:
+    fwd: StrBuf
+    lams: StrBuf
+    lifted: StrBuf
+    cur: StrBuf
+    indent: int
+    tmp_seq: int
+    lam_seq: int
+    jtype_seq: int
+    local_vars: map[str, LocalSlot]
+    upval_map: map[str, UpvalSlot]
+    wf_vars: map[str, LocalSlot]
+    err: str
+
+# ---------------------------------------------------------------------------
+# O(N log N) Chunked String Builder
+# ---------------------------------------------------------------------------
+
+def buf_new() -> StrBuf:
+    return StrBuf(cur="", cur_count=0, chunks=[])
+
+def buf_flush(mut b: StrBuf) -> int:
+    if b.cur != "":
+        b.chunks = b.chunks.append(StrChunk(text=b.cur))
+        b.cur = ""
+        b.cur_count = 0
+    return 0
+
+def buf_raw(mut b: StrBuf, s: str) -> int:
+    b.cur = b.cur + s
+    if b.cur_count >= 0 and b.cur_count < 1000:
+        b.cur_count = b.cur_count + 1
+    if b.cur_count >= 64:
+        _f = buf_flush(mut b)
+    return 0
+
+def make_indent(n: int) -> str:
+    if n <= 0:
+        return ""
+    lim = n
+    if lim > 32:
+        lim = 32
+    out = ""
+    i: CGenIdx = 0
+    while i < lim:
+        invariant: i >= 0 and i <= lim
+        decreases: lim - i
+        out = out + "    "
+        i = i + 1
+    return out
+
+def buf_line(mut b: StrBuf, ind: int, s: str) -> int:
+    pref = make_indent(ind)
+    b.cur = b.cur + pref + s + "\n"
+    if b.cur_count >= 0 and b.cur_count < 1000:
+        b.cur_count = b.cur_count + 1
+    if b.cur_count >= 64:
+        _f = buf_flush(mut b)
+    return 0
+
+def buf_finish(b: StrBuf) -> str:
+    xs: list[str] = []
+    for ch in b.chunks:
+        xs = xs.append(ch.text)
+    if b.cur != "":
+        xs = xs.append(b.cur)
+    if len(xs) == 0:
+        return ""
+    rounds: CGenIdx = 0
+    while len(xs) > 1 and rounds < 32:
+        invariant: rounds >= 0 and rounds <= 32
+        decreases: 32 - rounds
+        nxt: list[str] = []
+        n = len(xs)
+        if n > 1_000_000:
+            n = 1_000_000
+        i: CGenIdx = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            if i + 1 < n and i + 1 < len(xs) and i < len(xs):
+                nxt = nxt.append(xs[i] + xs[i + 1])
+                i = i + 2
+            else:
+                if i < len(xs):
+                    nxt = nxt.append(xs[i])
+                i = i + 1
+        xs = nxt
+        rounds = rounds + 1
+    if len(xs) >= 1:
+        return xs[0]
+    return ""
+
+# ---------------------------------------------------------------------------
+# C Escaping & Formatting Helpers
+# ---------------------------------------------------------------------------
+
+def c_escape_str(s: str) -> str:
+    bs = bytes.from_str(s)
+    nb = bs.len()
+    if nb == 0:
+        return "\"\""
+    if nb > 1_000_000:
+        return "\"\""
+    out = "\""
+    seg_start: CGenIdx = 0
+    i: CGenIdx = 0
+    while i < nb:
+        invariant: i >= 0 and i <= nb and seg_start >= 0 and seg_start <= i
+        decreases: nb - i
+        ch = bs.read_u8(i)
+        if ch == 34 or ch == 92 or ch == 10 or ch == 13 or ch == 9:
+            if i > seg_start:
+                seg_r = bs.slice(seg_start, i).to_str()
+                match seg_r:
+                    Ok(seg) ->
+                        out = out + seg
+                    Err(_) ->
+                        out = out
+            if ch == 34:
+                out = out + "\\\""
+            elif ch == 92:
+                out = out + "\\\\"
+            elif ch == 10:
+                out = out + "\\n"
+            elif ch == 13:
+                out = out + "\\r"
+            else:
+                out = out + "\\t"
+            seg_start = i + 1
+        i = i + 1
+    if nb > seg_start:
+        tail_r = bs.slice(seg_start, nb).to_str()
+        match tail_r:
+            Ok(tail) ->
+                out = out + tail
+            Err(_) ->
+                out = out
+    return out + "\""
+
+def c_int64(v: int) -> str:
+    if v == -9223372036854775807 - 1:
+        return "INT64_MIN"
+    return f"{v}LL"
+
+def c_var_name(name: str) -> str:
+    return "av_" + name
+
+def fresh_tmp(mut g: CGen, pref: str) -> str:
+    if g.tmp_seq >= 0 and g.tmp_seq < 1_000_000_000:
+        g.tmp_seq = g.tmp_seq + 1
+    return f"__{pref}_{g.tmp_seq}"
+
+def inc_indent(mut g: CGen) -> int:
+    if g.indent >= 0 and g.indent < 64:
+        g.indent = g.indent + 1
+    return 0
+
+def dec_indent(mut g: CGen) -> int:
+    if g.indent > 0 and g.indent <= 64:
+        g.indent = g.indent - 1
+    return 0
+
+def cg_line(mut g: CGen, s: str) -> int:
+    return buf_line(mut g.cur, g.indent, s)
+
+def var_ref(g: CGen, name: str) -> str:
+    if name in g.upval_map:
+        slot = g.upval_map[name]
+        return f"__upvals[{slot.idx}]"
+    if name in g.wf_vars:
+        return f"ctx->{c_var_name(name)}"
+    return c_var_name(name)
+
+def ensure_var_declared(mut g: CGen, name: str) -> int:
+    if name in g.upval_map or name in g.wf_vars:
+        return 0
+    if name in g.local_vars:
+        return 0
+    g.local_vars[name] = LocalSlot(v=True)
+    _l = cg_line(mut g, f"AnimaVal {c_var_name(name)} = v_void();")
+    return 0
+
+def clone_locals(m: map[str, LocalSlot]) -> map[str, LocalSlot]:
+    out: map[str, LocalSlot] = {}
+    for k in m.keys():
+        out[k] = LocalSlot(v=True)
+    return out
+
+def arg_at(xs: list[str], idx: int) -> str:
+    if idx >= 0 and idx < len(xs):
+        return xs[idx]
+    return "v_void()"
+
+def expr_type(info: sema.SemaInfo, eid: int) -> str:
+    if eid >= 0 and eid < len(info.expr_types):
+        return info.expr_types[eid].ty
+    return "any"
+
+def join_comma(xs: list[str]) -> str:
+    n = len(xs)
+    if n == 0:
+        return ""
+    if n > 1_000_000:
+        n = 1_000_000
+    out = ""
+    i: CGenIdx = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i < len(xs):
+            if i > 0:
+                out = out + ", "
+            out = out + xs[i]
+        i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# Entity JSON Schema Emission
+# ---------------------------------------------------------------------------
+
+def next_jtype_name(mut g: CGen) -> str:
+    if g.jtype_seq >= 0 and g.jtype_seq < 1_000_000_000:
+        g.jtype_seq = g.jtype_seq + 1
+    return f"__jt_{g.jtype_seq}"
+
+def emit_json_type(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, tid: int, fuel: CGenFuel) -> str:
+    if fuel <= 0 or tid < 0 or tid >= len(a.types):
+        nm = next_jtype_name(mut g)
+        _l = buf_line(mut g.lifted, 0, f"static const JType {nm} = {{-1, false, 0, 0, NULL, NULL}};")
+        return "&" + nm
+    tn = a.types[tid]
+    df = "{-1, false, 0, 0, NULL, NULL}"
+    tname = tn.name
+    if tn.kind == "int_range" or tn.kind == "bounded_int":
+        df = f"{{JT_INT, true, {c_int64(tn.lo)}, {c_int64(tn.hi)}, NULL, NULL}}"
+    elif tn.kind == "generic" and tname == "list":
+        if tn.args_len >= 1 and tn.args_start >= 0 and tn.args_start < len(a.type_ids):
+            elem_c = emit_json_type(mut g, a, info, a.type_ids[tn.args_start], fuel - 1)
+            df = f"{{JT_LIST, false, 0, 0, {elem_c}, NULL}}"
+    elif tn.kind == "generic" and tname == "map":
+        if tn.args_len >= 2 and tn.args_start >= 0 and tn.args_start < len(a.type_ids) - 1:
+            val_c = emit_json_type(mut g, a, info, a.type_ids[tn.args_start + 1], fuel - 1)
+            df = f"{{JT_MAP, false, 0, 0, {val_c}, NULL}}"
+    elif tn.kind == "generic" and tname == "Option":
+        if tn.args_len >= 1 and tn.args_start >= 0 and tn.args_start < len(a.type_ids):
+            sub_c = emit_json_type(mut g, a, info, a.type_ids[tn.args_start], fuel - 1)
+            df = f"{{JT_OPTION, false, 0, 0, {sub_c}, NULL}}"
+    elif tname == "int":
+        df = "{JT_INT, false, 0, 0, NULL, NULL}"
+    elif tname == "bool":
+        df = "{JT_BOOL, false, 0, 0, NULL, NULL}"
+    elif tname == "str":
+        df = "{JT_STR, false, 0, 0, NULL, NULL}"
+    elif tname in info.entities:
+        df = f"{{JT_ENTITY, false, 0, 0, NULL, &__jent_{tname}}}"
+    elif tname in info.type_aliases:
+        ali = info.type_aliases[tname]
+        if ali == "int":
+            df = "{JT_INT, false, 0, 0, NULL, NULL}"
+        elif ali == "str":
+            df = "{JT_STR, false, 0, 0, NULL, NULL}"
+        elif ali == "bool":
+            df = "{JT_BOOL, false, 0, 0, NULL, NULL}"
+    nm = next_jtype_name(mut g)
+    _l = buf_line(mut g.lifted, 0, f"static const JType {nm} = {df};")
+    return "&" + nm
+
+def emit_json_entity(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode) -> int:
+    _f = buf_line(mut g.fwd, 0, f"static const JEntity __jent_{d.name};")
+    fitems: list[str] = []
+    st = d.fields_start
+    ln = d.fields_len
+    if st >= 0 and ln >= 0 and st <= len(a.fields) and ln <= len(a.fields) - st and ln <= 1000:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.fields):
+                fld = a.fields[st + i]
+                jtc = emit_json_type(mut g, a, info, fld.type_id, 32)
+                fitems = fitems.append(f"{{{c_escape_str(fld.name)}, {jtc}}}")
+            i = i + 1
+    fcount = len(fitems)
+    if fcount == 0:
+        fitems = fitems.append("{NULL, NULL}")
+    _l1 = buf_line(mut g.lifted, 0, f"static const JField __jf_{d.name}[] = {{{join_comma(fitems)}}};")
+    _l2 = buf_line(mut g.lifted, 0, f"static const JEntity __jent_{d.name} = {{{c_escape_str(d.name)}, __jf_{d.name}, {fcount}, NULL}};")
+    return 0
+
+# ---------------------------------------------------------------------------
+# Free Variable Collection for Lambdas
+# ---------------------------------------------------------------------------
+
+def collect_pat_names(a: ast.ProgramArena, pid: int, mut acc: NameAcc, fuel: CGenFuel) -> int:
+    if fuel <= 0 or pid < 0 or pid >= len(a.pats):
+        return 0
+    pat = a.pats[pid]
+    if pat.kind == "var":
+        acc.items = acc.items.append(StrChunk(text=pat.name))
+    elif pat.kind == "variant":
+        st = pat.fields_start
+        ln = pat.fields_len
+        if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 256:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.pat_ids):
+                    _c = collect_pat_names(a, a.pat_ids[st + i], mut acc, fuel - 1)
+                i = i + 1
+    return 0
+
+def scan_free_expr(
+    a: ast.ProgramArena,
+    eid: int,
+    bound: map[str, bool],
+    outer_locals: map[str, LocalSlot],
+    outer_upvals: map[str, UpvalSlot],
+    mut acc: NameAcc,
+    fuel: CGenFuel
+) -> int:
+    if fuel <= 0 or eid < 0 or eid >= len(a.exprs):
+        return 0
+    ex = a.exprs[eid]
+    ek = ex.kind
+    if ek == "ident":
+        nm = ex.op
+        if not (nm in bound) and not (nm in acc.seen):
+            if (nm in outer_locals) or (nm in outer_upvals):
+                acc.seen[nm] = SeenSlot(v=True)
+                acc.items = acc.items.append(StrChunk(text=nm))
+        return 0
+    if ek == "unary" or ek == "try" or ek == "field":
+        return scan_free_expr(a, ex.left, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+    if ek == "binary" or ek == "pipe" or ek == "range" or ek == "index":
+        _l = scan_free_expr(a, ex.left, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+        return scan_free_expr(a, ex.right, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+    if ek == "call":
+        _c = scan_free_expr(a, ex.left, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 256:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.call_args):
+                    _a = scan_free_expr(a, a.call_args[st + i].val, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    if ek == "list":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.expr_ids) and ln <= len(a.expr_ids) - st and ln <= 1000:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.expr_ids):
+                    _a = scan_free_expr(a, a.expr_ids[st + i], bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    if ek == "map":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.map_entries) and ln <= len(a.map_entries) - st and ln <= 1000:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.map_entries):
+                    en = a.map_entries[st + i]
+                    _k = scan_free_expr(a, en.key, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                    _v = scan_free_expr(a, en.val, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    if ek == "fstr":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.fstr_parts) and ln <= len(a.fstr_parts) - st and ln <= 1000:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.fstr_parts):
+                    pt = a.fstr_parts[st + i]
+                    if pt.is_expr:
+                        _p = scan_free_expr(a, pt.expr_id, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    if ek == "with":
+        _b = scan_free_expr(a, ex.left, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.with_fields) and ln <= len(a.with_fields) - st and ln <= 256:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.with_fields):
+                    _f = scan_free_expr(a, a.with_fields[st + i].val, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    if ek == "lambda":
+        inner_bound: map[str, bool] = {}
+        for bk in bound.keys():
+            inner_bound[bk] = True
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.str_pool) and ln <= len(a.str_pool) - st and ln <= 64:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.str_pool):
+                    inner_bound[a.str_pool[st + i]] = True
+                i = i + 1
+        return scan_free_expr(a, ex.right, inner_bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+    if ek == "match":
+        _s = scan_free_expr(a, ex.left, bound, outer_locals, outer_upvals, mut acc, fuel - 1)
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.match_arms) and ln <= len(a.match_arms) - st and ln <= 256:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.match_arms):
+                    arm = a.match_arms[st + i]
+                    ab: map[str, bool] = {}
+                    for bk in bound.keys():
+                        ab[bk] = True
+                    pacc = NameAcc(items=[], seen={})
+                    _cp = collect_pat_names(a, arm.pat, mut pacc, fuel - 1)
+                    for pn in pacc.items:
+                        ab[pn.text] = True
+                    if arm.guard >= 0:
+                        _g = scan_free_expr(a, arm.guard, ab, outer_locals, outer_upvals, mut acc, fuel - 1)
+                    _v = scan_free_expr(a, arm.val, ab, outer_locals, outer_upvals, mut acc, fuel - 1)
+                i = i + 1
+        return 0
+    return 0
+
+# ---------------------------------------------------------------------------
+# Pattern Matching Emission
+# ---------------------------------------------------------------------------
+
+def emit_pat_cond(a: ast.ProgramArena, pid: int, subj: str, fuel: CGenFuel) -> str:
+    if fuel <= 0 or pid < 0 or pid >= len(a.pats):
+        return "true"
+    pat = a.pats[pid]
+    pk = pat.kind
+    if pk == "wildcard" or pk == "var":
+        return "true"
+    if pk == "int":
+        return f"(({subj}).kind == VAL_INT && ({subj}).u.i == {c_int64(pat.int_lo)})"
+    if pk == "range":
+        return f"(({subj}).kind == VAL_INT && ({subj}).u.i >= {c_int64(pat.int_lo)} && ({subj}).u.i <= {c_int64(pat.int_hi)})"
+    if pk == "str":
+        return f"(({subj}).kind == VAL_STR && strcmp(({subj}).u.s, {c_escape_str(pat.name)}) == 0)"
+    if pk == "bool":
+        bv = "false"
+        if pat.bool_val:
+            bv = "true"
+        return f"(({subj}).kind == VAL_BOOL && ({subj}).u.b == {bv})"
+    if pk == "variant":
+        cond = f"(({subj}).kind == VAL_VARIANT && strcmp(({subj}).u.var->name, {c_escape_str(pat.name)}) == 0 && ({subj}).u.var->len == {pat.fields_len})"
+        st = pat.fields_start
+        ln = pat.fields_len
+        if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 64:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.pat_ids):
+                    sub_c = emit_pat_cond(a, a.pat_ids[st + i], f"({subj}).u.var->fields[{i}]", fuel - 1)
+                    if sub_c != "true":
+                        cond = f"({cond} && {sub_c})"
+                i = i + 1
+        return cond
+    return "true"
+
+def emit_pat_binds(mut g: CGen, a: ast.ProgramArena, pid: int, subj: str, fuel: CGenFuel) -> int:
+    if fuel <= 0 or pid < 0 or pid >= len(a.pats):
+        return 0
+    pat = a.pats[pid]
+    if pat.kind == "var":
+        if not (pat.name in g.local_vars) and not (pat.name in g.upval_map) and not (pat.name in g.wf_vars):
+            g.local_vars[pat.name] = LocalSlot(v=True)
+            _l = cg_line(mut g, f"AnimaVal {c_var_name(pat.name)} = {subj};")
+        else:
+            _l = cg_line(mut g, f"{var_ref(g, pat.name)} = {subj};")
+        return 0
+    if pat.kind == "variant":
+        st = pat.fields_start
+        ln = pat.fields_len
+        if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 64:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.pat_ids):
+                    _b = emit_pat_binds(mut g, a, a.pat_ids[st + i], f"({subj}).u.var->fields[{i}]", fuel - 1)
+                i = i + 1
+        return 0
+    return 0
+
+def emit_arm_body(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    arm: ast.MatchArmNode,
+    dest_var: str,
+    is_stmt: bool,
+    fuel: CGenFuel
+) -> int:
+    if fuel <= 0:
+        return 0
+    if is_stmt:
+        if arm.body_len > 0:
+            return emit_stmt_range(mut g, a, info, arm.body_start, arm.body_len, fuel - 1)
+        if arm.val >= 0:
+            ev = emit_expr(mut g, a, info, arm.val, fuel - 1)
+            return cg_line(mut g, f"(void)({ev});")
+        return 0
+    ev = emit_expr(mut g, a, info, arm.val, fuel - 1)
+    return cg_line(mut g, f"{dest_var} = {ev};")
+
+def emit_single_arm(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    subj: str,
+    arm: ast.MatchArmNode,
+    matched: str,
+    dest_var: str,
+    is_stmt: bool,
+    fuel: CGenFuel
+) -> int:
+    if fuel <= 0:
+        return 0
+    cond = emit_pat_cond(a, arm.pat, subj, fuel - 1)
+    _l1 = cg_line(mut g, f"if (!{matched} && ({cond})) {{")
+    _i1 = inc_indent(mut g)
+    saved_locals = clone_locals(g.local_vars)
+
+    if arm.guard >= 0:
+        pacc = NameAcc(items=[], seen={})
+        _cp = collect_pat_names(a, arm.pat, mut pacc, fuel - 1)
+        saved_names: list[str] = []
+        saved_tmps: list[str] = []
+        for pnc in pacc.items:
+            pn = pnc.text
+            if (pn in g.local_vars) or (pn in g.upval_map):
+                sv = fresh_tmp(mut g, "sv")
+                _ls = cg_line(mut g, f"AnimaVal {sv} = {var_ref(g, pn)};")
+                saved_names = saved_names.append(pn)
+                saved_tmps = saved_tmps.append(sv)
+        _pb = emit_pat_binds(mut g, a, arm.pat, subj, fuel - 1)
+        gc = emit_expr(mut g, a, info, arm.guard, fuel - 1)
+        _lg = cg_line(mut g, f"if (v_truthy({gc})) {{")
+        _i2 = inc_indent(mut g)
+        _lm = cg_line(mut g, f"{matched} = 1;")
+        _ab = emit_arm_body(mut g, a, info, arm, dest_var, is_stmt, fuel - 1)
+        _d2 = dec_indent(mut g)
+        if len(saved_names) > 0:
+            _lel = cg_line(mut g, "} else {")
+            _i3 = inc_indent(mut g)
+            nsv = len(saved_names)
+            if nsv > 256:
+                nsv = 256
+            si: CGenIdx = 0
+            while si < nsv:
+                invariant: si >= 0 and si <= nsv
+                decreases: nsv - si
+                if si < len(saved_names) and si < len(saved_tmps):
+                    _lr = cg_line(mut g, f"{var_ref(g, saved_names[si])} = {saved_tmps[si]};")
+                si = si + 1
+            _d3 = dec_indent(mut g)
+        _lce = cg_line(mut g, "}")
+    else:
+        _pb = emit_pat_binds(mut g, a, arm.pat, subj, fuel - 1)
+        _lm = cg_line(mut g, f"{matched} = 1;")
+        _ab = emit_arm_body(mut g, a, info, arm, dest_var, is_stmt, fuel - 1)
+
+    g.local_vars = saved_locals
+    _d1 = dec_indent(mut g)
+    _l2 = cg_line(mut g, "}")
+    return 0
+
+def emit_match_arms(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    subj: str,
+    arms_start: int,
+    arms_len: int,
+    dest_var: str,
+    is_stmt: bool,
+    fuel: CGenFuel
+) -> int:
+    if fuel <= 0:
+        return 0
+    if arms_start < 0 or arms_len <= 0 or arms_start > len(a.match_arms) or arms_len > len(a.match_arms) - arms_start or arms_len > 1000:
+        return 0
+    matched = fresh_tmp(mut g, "matched")
+    _m = cg_line(mut g, f"int {matched} = 0;")
+    i: CGenIdx = 0
+    while i < arms_len:
+        invariant: i >= 0 and i <= arms_len
+        decreases: arms_len - i
+        if arms_start + i >= 0 and arms_start + i < len(a.match_arms):
+            _ea = emit_single_arm(mut g, a, info, subj, a.match_arms[arms_start + i], matched, dest_var, is_stmt, fuel - 1)
+        i = i + 1
+    return 0
+
+# ---------------------------------------------------------------------------
+# Expression Emission
+# ---------------------------------------------------------------------------
+
+def emit_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid: int, fuel: CGenFuel) -> str:
+    if fuel <= 0 or eid < 0 or eid >= len(a.exprs):
+        return "v_void()"
+    ex = a.exprs[eid]
+    ek = ex.kind
+    res = emit_expr_inline(mut g, a, info, eid, fuel - 1)
+    if ek == "call" or ek == "field" or ek == "index" or ek == "pipe" or ek == "with" or ek == "try" or ek == "fstr":
+        tmp = fresh_tmp(mut g, "ev")
+        _l = cg_line(mut g, f"AnimaVal {tmp} = {res};")
+        return tmp
+    return res
+
+def emit_lambda(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    bound: map[str, bool] = {}
+    pnames: list[str] = []
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln >= 0 and st <= len(a.str_pool) and ln <= len(a.str_pool) - st and ln <= 64:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.str_pool):
+                pn = a.str_pool[st + i]
+                bound[pn] = True
+                pnames = pnames.append(pn)
+            i = i + 1
+
+    facc = NameAcc(items=[], seen={})
+    _sf = scan_free_expr(a, ex.right, bound, g.local_vars, g.upval_map, mut facc, fuel - 1)
+    free_list: list[str] = []
+    for fc in facc.items:
+        free_list = free_list.append(fc.text)
+
+    if g.lam_seq >= 0 and g.lam_seq < 1_000_000_000:
+        g.lam_seq = g.lam_seq + 1
+    lname = f"__lam_{g.lam_seq}"
+
+    saved_cur = g.cur
+    saved_ind = g.indent
+    saved_loc = g.local_vars
+    saved_upv = g.upval_map
+
+    g.cur = buf_new()
+    g.indent = 0
+    g.local_vars = {}
+    g.upval_map = {}
+
+    nfree = len(free_list)
+    if nfree > 256:
+        nfree = 256
+    fi: CGenIdx = 0
+    while fi < nfree:
+        invariant: fi >= 0 and fi <= nfree
+        decreases: nfree - fi
+        if fi < len(free_list):
+            g.upval_map[free_list[fi]] = UpvalSlot(idx=fi)
+        fi = fi + 1
+
+    _lh = cg_line(mut g, f"static AnimaVal {lname}(AnimaVal *__upvals, int __nargs, AnimaVal *__args) {{")
+    g.indent = 1
+    _lu = cg_line(mut g, "(void)__upvals; (void)__nargs; (void)__args;")
+    np = len(pnames)
+    if np > 64:
+        np = 64
+    pi: CGenIdx = 0
+    while pi < np:
+        invariant: pi >= 0 and pi <= np
+        decreases: np - pi
+        if pi < len(pnames):
+            pn = pnames[pi]
+            g.local_vars[pn] = LocalSlot(v=True)
+            _lp = cg_line(mut g, f"AnimaVal {c_var_name(pn)} = ({pi} < __nargs) ? __args[{pi}] : v_void();")
+        pi = pi + 1
+    body_c = emit_expr(mut g, a, info, ex.right, fuel - 1)
+    _lr = cg_line(mut g, f"return {body_c};")
+    g.indent = 0
+    _le = cg_line(mut g, "}")
+    lam_code = buf_finish(g.cur)
+
+    g.cur = saved_cur
+    g.indent = saved_ind
+    g.local_vars = saved_loc
+    g.upval_map = saved_upv
+    _la = buf_raw(mut g.lams, lam_code)
+
+    if len(free_list) == 0:
+        return f"v_closure({lname}, 0, NULL)"
+    uarr = fresh_tmp(mut g, "upv")
+    uitems: list[str] = []
+    for fv in free_list:
+        uitems = uitems.append(var_ref(g, fv))
+    _la2 = cg_line(mut g, f"AnimaVal {uarr}[{len(uitems)}] = {{{join_comma(uitems)}}};")
+    return f"v_closure({lname}, {len(uitems)}, {uarr})"
+
+# ---------------------------------------------------------------------------
+# Builtin / Stdlib / Method Call Emission
+# ---------------------------------------------------------------------------
+
+def emit_prelude_fp(name: str, a0: str, a1: str, a2: str) -> str:
+    if name == "filter":
+        return f"fp_filter({a0}, {a1})"
+    elif name == "map":
+        return f"fp_map({a0}, {a1})"
+    elif name == "flat_map":
+        return f"fp_flat_map({a0}, {a1})"
+    elif name == "fold":
+        return f"fp_fold({a0}, {a1}, {a2})"
+    elif name == "sum":
+        return f"fp_sum({a0})"
+    elif name == "any":
+        return f"fp_any({a0}, {a1})"
+    elif name == "all":
+        return f"fp_all({a0}, {a1})"
+    elif name == "find":
+        return f"fp_find({a0}, {a1})"
+    elif name == "take":
+        return f"fp_take({a0}, {a1})"
+    elif name == "drop":
+        return f"fp_drop({a0}, {a1})"
+    elif name == "filter_ok":
+        return f"fp_filter_ok({a0})"
+    elif name == "unwrap_or":
+        return f"fp_unwrap_or({a0}, {a1})"
+    elif name == "and_then":
+        return f"fp_and_then({a0}, {a1})"
+    return "v_void()"
+
+def emit_prelude_call(mut g: CGen, name: str, arg_exprs: list[str]) -> str:
+    n = len(arg_exprs)
+    a0 = arg_at(arg_exprs, 0)
+    a1 = arg_at(arg_exprs, 1)
+    a2 = arg_at(arg_exprs, 2)
+    if name == "len":
+        return f"v_int(anima_len({a0}))"
+    elif name == "print":
+        if n == 0:
+            return "anima_print_n(0, NULL)"
+        if n == 1:
+            return f"anima_print({a0})"
+        arr = fresh_tmp(mut g, "pargs")
+        _l = cg_line(mut g, f"AnimaVal {arr}[{n}] = {{{join_comma(arg_exprs)}}};")
+        return f"anima_print_n({n}, {arr})"
+    elif name == "str" or name == "to_str":
+        tmp = fresh_tmp(mut g, "s")
+        _l = cg_line(mut g, f"char *{tmp}_c = v_to_cstr({a0}); AnimaVal {tmp} = v_str({tmp}_c); free({tmp}_c);")
+        return tmp
+    elif name == "abs":
+        return f"v_int(anima_abs(({a0}).u.i))"
+    elif name == "min":
+        return f"((({a0}).u.i < ({a1}).u.i) ? ({a0}) : ({a1}))"
+    elif name == "max":
+        return f"((({a0}).u.i > ({a1}).u.i) ? ({a0}) : ({a1}))"
+    elif name == "assert":
+        if n >= 2:
+            _l = cg_line(mut g, f"if (!v_truthy({a0})) {{ fflush(stdout); fprintf(stderr, \"runtime error: %s\\n\", v_to_cstr({a1})); exit(1); }}")
+        else:
+            _l = cg_line(mut g, f"if (!v_truthy({a0})) {{ fflush(stdout); fprintf(stderr, \"runtime error: assertion failed\\n\"); exit(1); }}")
+        return "v_void()"
+    elif name == "Some":
+        return f"v_some({a0})"
+    elif name == "Ok":
+        return f"v_ok({a0})"
+    elif name == "Err":
+        return f"v_err(({a0}).u.s)"
+    return emit_prelude_fp(name, a0, a1, a2)
+
+def emit_stdlib_net_conc(full: str, n: int, a0: str, a1: str, tmo: str) -> str:
+    if full == "std.socket.listen_tcp":
+        return f"sock_listen_tcp(({a0}).u.s, ({a1}).u.i)"
+    elif full == "std.socket.connect_tcp":
+        return f"sock_connect_tcp(({a0}).u.s, ({a1}).u.i)"
+    elif full == "std.socket.bind_udp":
+        return f"sock_bind_udp(({a0}).u.s, ({a1}).u.i)"
+    elif full == "std.requests.get":
+        return f"http_do(\"GET\", ({a0}).u.s, \"\", ({tmo}).u.i)"
+    elif full == "std.requests.post":
+        return f"http_do(\"POST\", ({a0}).u.s, ({a1}).u.s, ({tmo}).u.i)"
+    elif full == "std.requests.Session":
+        if n >= 1:
+            return f"req_session_new(({a0}).u.i)"
+        return "req_session_new((v_int(4)).u.i)"
+    elif full == "std.requests.gather":
+        return f"req_gather({a0})"
+    elif full == "std.concurrent.ThreadPool":
+        return f"conc_threadpool_new(({a0}).u.i, ({a1}).u.i)"
+    elif full == "std.concurrent.Channel":
+        if n >= 1:
+            return f"conc_channel_new(({a0}).u.i)"
+        return "conc_channel_new((v_int(8)).u.i)"
+    elif full == "std.concurrent.Mutex":
+        if n >= 1:
+            return f"conc_mutex_new({a0})"
+        return "conc_mutex_new(v_void())"
+    elif full == "std.concurrent.Semaphore":
+        return f"conc_sem_new(({a0}).u.i)"
+    elif full == "std.concurrent.parallel_map":
+        return f"conc_parallel_map({a0}, {a1})"
+    return ""
+
+def emit_stdlib_data(full: str, a0: str, a1: str) -> str:
+    if full == "std.bytes.from_str":
+        return f"bytes_from_str(({a0}).u.s)"
+    elif full == "std.bytes.from_hex":
+        return f"bytes_from_hex(({a0}).u.s)"
+    elif full == "std.bytes.u8":
+        return f"bytes_be(({a0}).u.i, 1)"
+    elif full == "std.bytes.u16_be":
+        return f"bytes_be(({a0}).u.i, 2)"
+    elif full == "std.bytes.u32_be":
+        return f"bytes_be(({a0}).u.i, 4)"
+    elif full == "std.bytes.random":
+        return f"bytes_random(({a0}).u.i)"
+    elif full == "std.crypto.sha256":
+        return f"crypto_sha256(({a0}).u.s)"
+    elif full == "std.crypto.hmac_sha256":
+        return f"crypto_hmac_sha256(({a0}).u.s, ({a1}).u.s)"
+    elif full == "std.crypto.constant_time_eq":
+        return f"crypto_ct_eq(({a0}).u.s, ({a1}).u.s)"
+    elif full == "std.json.encode":
+        return f"json_encode({a0})"
+    return ""
+
+def emit_stdlib_call(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    mod_path: str,
+    member: str,
+    ex: ast.ExprNode,
+    arg_exprs: list[str],
+    timeout_arg: str
+) -> str:
+    n = len(arg_exprs)
+    a0 = arg_at(arg_exprs, 0)
+    a1 = arg_at(arg_exprs, 1)
+    a2 = arg_at(arg_exprs, 2)
+    tmo = timeout_arg
+    if tmo == "":
+        if member == "get" and n >= 2:
+            tmo = a1
+        elif member == "post" and n >= 3:
+            tmo = a2
+        else:
+            tmo = "v_int(5000)"
+    full = mod_path + "." + member
+
+    r1 = emit_stdlib_net_conc(full, n, a0, a1, tmo)
+    if r1 != "":
+        return r1
+    r2 = emit_stdlib_data(full, a0, a1)
+    if r2 != "":
+        return r2
+
+    if full == "std.json.decode":
+        if ex.targs_len == 1 and ex.targs_start >= 0 and ex.targs_start < len(a.type_ids):
+            tid = a.type_ids[ex.targs_start]
+            if tid >= 0 and tid < len(a.types):
+                tn = a.types[tid]
+                if (tn.kind == "simple" or tn.kind == "named") and tn.name in info.entities:
+                    return f"json_decode_as(&__jent_{tn.name}, ({a0}).u.s)"
+        return f"json_decode_raw(({a0}).u.s)"
+    elif full == "std.fs.open":
+        if n >= 2:
+            return f"fs_open(({a0}).u.s, ({a1}).u.s)"
+        return f"fs_open(({a0}).u.s, \"r\")"
+    elif full == "std.fs.read_text":
+        return f"fs_read_text(({a0}).u.s)"
+    elif full == "std.fs.write_atomic":
+        return f"fs_write_atomic(({a0}).u.s, ({a1}).u.s)"
+    elif full == "std.cli.args":
+        tmp = fresh_tmp(mut g, "cargs")
+        _l = cg_line(mut g, f"AnimaVal {tmp} = v_list_new(0, NULL); for (int _ai = 0; _ai < g_argc; _ai++) v_list_push({tmp}, v_str(g_argv[_ai]));")
+        return tmp
+    elif full == "std.cli.env_get":
+        tmp = fresh_tmp(mut g, "env")
+        _l = cg_line(mut g, f"const char *{tmp}_p = getenv(({a0}).u.s); AnimaVal {tmp} = {tmp}_p ? v_some(v_str({tmp}_p)) : v_none();")
+        return tmp
+    elif full == "std.time.now_ms":
+        return "time_now_ms()"
+    elif full == "std.time.sleep_ms":
+        _l = cg_line(mut g, f"time_sleep_ms(({a0}).u.i);")
+        return "v_void()"
+    return "v_void()"
+
+def emit_method_pure(recv: str, method: str, n: int, a0: str, a1: str, a2: str, tmo: str) -> str:
+    if method == "len":
+        return f"v_int(anima_len({recv}))"
+    elif method == "delete":
+        return f"v_map_delete({recv}, {a0})"
+    elif method == "keys":
+        return f"v_map_keys({recv})"
+    elif method == "append":
+        return f"v_list_append({recv}, {a0})"
+    elif method == "slice":
+        return f"bytes_slice({recv}, ({a0}).u.i, ({a1}).u.i)"
+    elif method == "concat":
+        return f"bytes_concat({recv}, {a0})"
+    elif method == "to_hex":
+        return f"bytes_to_hex({recv})"
+    elif method == "to_str":
+        return f"bytes_to_str({recv})"
+    elif method == "read_u8":
+        return f"v_int(({recv}).u.hdl->bytes[({a0}).u.i])"
+    elif method == "read_text":
+        return f"fs_file_read_text({recv})"
+    elif method == "write_text":
+        return f"fs_file_write_text({recv}, ({a0}).u.s)"
+    elif method == "port":
+        return f"hdl_sock_port({recv})"
+    elif method == "accept":
+        return f"hdl_listener_accept({recv}, ({tmo}).u.i)"
+    elif method == "send_text":
+        return f"hdl_stream_send({recv}, ({a0}).u.s)"
+    elif method == "recv_text":
+        if n >= 1:
+            return f"hdl_stream_recv({recv}, ({a0}).u.i)"
+        return f"hdl_stream_recv({recv}, (v_int(4096)).u.i)"
+    elif method == "send_bytes":
+        return f"hdl_stream_send_bytes({recv}, {a0})"
+    elif method == "recv_bytes":
+        return f"hdl_stream_recv_bytes({recv}, ({a0}).u.i, ({tmo}).u.i)"
+    elif method == "post":
+        return f"http_do(\"POST\", ({a0}).u.s, ({a1}).u.s, ({tmo}).u.i)"
+    elif method == "get_async":
+        return f"req_session_get_async({recv}, ({a0}).u.s, ({tmo}).u.i)"
+    elif method == "await":
+        return f"fut_await({recv})"
+    elif method == "submit":
+        return f"conc_pool_submit({recv}, {a0})"
+    elif method == "send":
+        return f"conc_chan_send({recv}, {a0})"
+    elif method == "recv":
+        return f"conc_chan_recv({recv})"
+    elif method == "send_to":
+        return f"hdl_udp_send_to({recv}, {a0}, ({a1}).u.s, ({a2}).u.i)"
+    elif method == "recv_from":
+        return f"hdl_udp_recv_from({recv}, ({a0}).u.i, ({tmo}).u.i)"
+    return ""
+
+def emit_method_call(
+    mut g: CGen,
+    info: sema.SemaInfo,
+    recv_eid: int,
+    recv: str,
+    method: str,
+    arg_exprs: list[str],
+    timeout_arg: str
+) -> str:
+    n = len(arg_exprs)
+    a0 = arg_at(arg_exprs, 0)
+    a1 = arg_at(arg_exprs, 1)
+    a2 = arg_at(arg_exprs, 2)
+    tmo = timeout_arg
+    if tmo == "":
+        if method == "accept" and n >= 1:
+            tmo = a0
+        elif (method == "get" or method == "get_async" or method == "recv_from" or method == "recv_bytes") and n >= 2:
+            tmo = a1
+        elif method == "post" and n >= 3:
+            tmo = a2
+        else:
+            tmo = "v_int(5000)"
+
+    p = emit_method_pure(recv, method, n, a0, a1, a2, tmo)
+    if p != "":
+        return p
+
+    if method == "close" or method == "shutdown":
+        _l = cg_line(mut g, f"hdl_close({recv});")
+        return "v_void()"
+    elif method == "get":
+        if n == 0 or expr_type(info, recv_eid) == "handle:conc.Mutex":
+            tmp = fresh_tmp(mut g, "mg")
+            _l = cg_line(mut g, f"an_mutex_lock(&({recv}).u.hdl->mu); AnimaVal {tmp} = ({recv}).u.hdl->cell_val; an_mutex_unlock(&({recv}).u.hdl->mu);")
+            return tmp
+        return f"http_do(\"GET\", ({a0}).u.s, \"\", ({tmo}).u.i)"
+    elif method == "set":
+        _l = cg_line(mut g, f"an_mutex_lock(&({recv}).u.hdl->mu); ({recv}).u.hdl->cell_val = {a0}; an_mutex_unlock(&({recv}).u.hdl->mu);")
+        return "v_void()"
+    elif method == "with_lock":
+        _l = cg_line(mut g, f"conc_mutex_with_lock({recv}, {a0});")
+        return "v_void()"
+    elif method == "acquire":
+        _l = cg_line(mut g, f"hdl_sem_acquire(({recv}).u.hdl);")
+        return "v_void()"
+    elif method == "release":
+        _l = cg_line(mut g, f"hdl_sem_release(({recv}).u.hdl);")
+        return "v_void()"
+    elif method == "read_u16_be":
+        tmp = fresh_tmp(mut g, "u16")
+        _l = cg_line(mut g, f"const uint8_t *{tmp}_p = ({recv}).u.hdl->bytes + ({a0}).u.i; AnimaVal {tmp} = v_int(((int64_t){tmp}_p[0] << 8) | {tmp}_p[1]);")
+        return tmp
+    elif method == "read_u32_be":
+        tmp = fresh_tmp(mut g, "u32")
+        _l = cg_line(mut g, f"const uint8_t *{tmp}_p = ({recv}).u.hdl->bytes + ({a0}).u.i; AnimaVal {tmp} = v_int(((int64_t){tmp}_p[0] << 24) | ((int64_t){tmp}_p[1] << 16) | ((int64_t){tmp}_p[2] << 8) | {tmp}_p[3]);")
+        return tmp
+    return "v_void()"
+
+# ---------------------------------------------------------------------------
+# Call Dispatch Helpers
+# ---------------------------------------------------------------------------
+
+def emit_call_entity(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, nm: str, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    tmp = fresh_tmp(mut g, "ent")
+    _l = cg_line(mut g, f"AnimaVal {tmp} = v_entity_new({c_escape_str(nm)});")
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 256:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.call_args):
+                ca = a.call_args[st + i]
+                fname = ca.name
+                if fname == "":
+                    fkey = f"{nm}#{i}"
+                    if fkey in info.entity_field_name:
+                        fname = info.entity_field_name[fkey]
+                vc = emit_expr(mut g, a, info, ca.val, fuel - 1)
+                _ls = cg_line(mut g, f"v_entity_set({tmp}, {c_escape_str(fname)}, {vc});")
+            i = i + 1
+    return tmp
+
+def emit_call_user(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    nm: str,
+    ex: ast.ExprNode,
+    has_piped: bool,
+    piped_val: str,
+    fuel: CGenFuel
+) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    arity = 0
+    if nm in info.func_arity:
+        arity = info.func_arity[nm]
+    raw_vals: list[str] = []
+    raw_names: list[str] = []
+    has_kw = False
+    if has_piped:
+        raw_vals = raw_vals.append(piped_val)
+        raw_names = raw_names.append("")
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.call_args):
+                ca = a.call_args[st + i]
+                if ca.name != "":
+                    has_kw = True
+                ev = emit_expr(mut g, a, info, ca.val, fuel - 1)
+                raw_vals = raw_vals.append(ev)
+                raw_names = raw_names.append(ca.name)
+            i = i + 1
+    if has_kw and len(raw_vals) == arity and arity > 0 and arity <= 64:
+        ordered: list[str] = []
+        oi: CGenIdx = 0
+        while oi < arity:
+            invariant: oi >= 0 and oi <= arity
+            decreases: arity - oi
+            ordered = ordered.append("v_void()")
+            oi = oi + 1
+        ri: CGenIdx = 0
+        while ri < arity:
+            invariant: ri >= 0 and ri <= arity
+            decreases: arity - ri
+            if ri < len(raw_vals) and ri < len(raw_names):
+                aname = raw_names[ri]
+                target = ri
+                if aname != "":
+                    pkey = nm + "." + aname
+                    if pkey in info.func_param_names:
+                        target = info.func_param_names[pkey]
+                if target >= 0 and target < len(ordered):
+                    ordered[target] = raw_vals[ri]
+            ri = ri + 1
+        return f"__fn_{nm}({join_comma(ordered)})"
+    return f"__fn_{nm}({join_comma(raw_vals)})"
+
+def eval_call_args(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    ex: ast.ExprNode,
+    has_piped: bool,
+    piped_val: str,
+    fuel: CGenFuel
+) -> list[str]:
+    items: list[str] = []
+    if has_piped:
+        items = items.append(piped_val)
+    if fuel <= 0:
+        return items
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.call_args):
+                ev = emit_expr(mut g, a, info, a.call_args[st + i].val, fuel - 1)
+                items = items.append(ev)
+            i = i + 1
+    return items
+
+def emit_call_with_extra(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    ex: ast.ExprNode,
+    has_piped: bool,
+    piped_val: str,
+    fuel: CGenFuel
+) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    callee_id = ex.left
+    if callee_id < 0 or callee_id >= len(a.exprs):
+        return "v_void()"
+    callee = a.exprs[callee_id]
+
+    if callee.kind == "ident":
+        nm = callee.op
+        if nm in info.entities:
+            return emit_call_entity(mut g, a, info, nm, ex, fuel - 1)
+        if nm in info.variants and nm != "Ok" and nm != "Err" and nm != "Some" and nm != "None":
+            vitems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
+            if len(vitems) == 0:
+                return f"v_variant({c_escape_str(nm)}, 0, NULL)"
+            arr = fresh_tmp(mut g, "vf")
+            _lv = cg_line(mut g, f"AnimaVal {arr}[{len(vitems)}] = {{{join_comma(vitems)}}};")
+            return f"v_variant({c_escape_str(nm)}, {len(vitems)}, {arr})"
+        if (nm in g.local_vars) or (nm in g.upval_map):
+            citems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
+            if len(citems) == 0:
+                return f"v_call_clos({var_ref(g, nm)}, 0, NULL)"
+            arr = fresh_tmp(mut g, "cargs")
+            _lc = cg_line(mut g, f"AnimaVal {arr}[{len(citems)}] = {{{join_comma(citems)}}};")
+            return f"v_call_clos({var_ref(g, nm)}, {len(citems)}, {arr})"
+        if nm in info.funcs:
+            return emit_call_user(mut g, a, info, nm, ex, has_piped, piped_val, fuel - 1)
+        pitems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
+        return emit_prelude_call(mut g, nm, pitems)
+
+    if callee.kind == "field":
+        obj_id = callee.left
+        if obj_id >= 0 and obj_id < len(a.exprs):
+            obj = a.exprs[obj_id]
+            if obj.kind == "ident":
+                oname = obj.op
+                if oname in info.imports:
+                    mod_path = info.imports[oname]
+                    sitems: list[str] = []
+                    tmo = ""
+                    if has_piped:
+                        sitems = sitems.append(piped_val)
+                    st = ex.items_start
+                    ln = ex.items_len
+                    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+                        i: CGenIdx = 0
+                        while i < ln:
+                            invariant: i >= 0 and i <= ln
+                            decreases: ln - i
+                            if st + i >= 0 and st + i < len(a.call_args):
+                                ca = a.call_args[st + i]
+                                ec = emit_expr(mut g, a, info, ca.val, fuel - 1)
+                                if ca.name == "timeout_ms":
+                                    tmo = ec
+                                else:
+                                    sitems = sitems.append(ec)
+                            i = i + 1
+                    if mod_path == "std.fp":
+                        return emit_prelude_call(mut g, callee.op, sitems)
+                    return emit_stdlib_call(mut g, a, info, mod_path, callee.op, ex, sitems, tmo)
+                if obj.op in info.ports:
+                    return "v_void()"
+
+        recv = emit_expr(mut g, a, info, obj_id, fuel - 1)
+        mitems: list[str] = []
+        tmo = ""
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+            i: CGenIdx = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.call_args):
+                    ca = a.call_args[st + i]
+                    ec = emit_expr(mut g, a, info, ca.val, fuel - 1)
+                    if ca.name == "timeout_ms":
+                        tmo = ec
+                    else:
+                        mitems = mitems.append(ec)
+                i = i + 1
+        return emit_method_call(mut g, info, obj_id, recv, callee.op, mitems, tmo)
+
+    return "v_void()"
+
+# ---------------------------------------------------------------------------
+# Expression Kind Helpers
+# ---------------------------------------------------------------------------
+
+def emit_binary_op_pure(op: str, lc: str, rc: str, is_str: bool, line: int) -> str:
+    if op == "+":
+        if is_str:
+            return f"v_str_cat({lc}, {rc})"
+        return f"v_int(({lc}).u.i + ({rc}).u.i)"
+    elif op == "-":
+        return f"v_int(({lc}).u.i - ({rc}).u.i)"
+    elif op == "*":
+        return f"v_int(({lc}).u.i * ({rc}).u.i)"
+    elif op == "/":
+        return f"v_div({lc}, {rc}, {line})"
+    elif op == "%":
+        return f"v_mod({lc}, {rc}, {line})"
+    elif op == "==":
+        return f"v_bool(v_eq({lc}, {rc}))"
+    elif op == "!=":
+        return f"v_bool(!v_eq({lc}, {rc}))"
+    elif op == "<":
+        if is_str:
+            return f"v_bool(v_order({lc}, {rc}) < 0)"
+        return f"v_bool(({lc}).u.i < ({rc}).u.i)"
+    elif op == "<=":
+        if is_str:
+            return f"v_bool(v_order({lc}, {rc}) <= 0)"
+        return f"v_bool(({lc}).u.i <= ({rc}).u.i)"
+    elif op == ">":
+        if is_str:
+            return f"v_bool(v_order({lc}, {rc}) > 0)"
+        return f"v_bool(({lc}).u.i > ({rc}).u.i)"
+    elif op == ">=":
+        if is_str:
+            return f"v_bool(v_order({lc}, {rc}) >= 0)"
+        return f"v_bool(({lc}).u.i >= ({rc}).u.i)"
+    elif op == "in":
+        return f"v_bool(v_in({lc}, {rc}))"
+    elif op == "not in":
+        return f"v_bool(!v_in({lc}, {rc}))"
+    elif op == "&":
+        return f"v_int(({lc}).u.i & ({rc}).u.i)"
+    elif op == "|":
+        return f"v_int(({lc}).u.i | ({rc}).u.i)"
+    elif op == "^":
+        return f"v_int(({lc}).u.i ^ ({rc}).u.i)"
+    elif op == "<<":
+        return f"v_shl({lc}, {rc}, {line})"
+    elif op == ">>":
+        return f"v_shr({lc}, {rc}, {line})"
+    return "v_void()"
+
+def emit_binary_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid: int, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    op = ex.op
+    if op == "and":
+        tmp = fresh_tmp(mut g, "and")
+        lc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        _l1 = cg_line(mut g, f"AnimaVal {tmp} = v_bool(false);")
+        _l2 = cg_line(mut g, f"if (v_truthy({lc})) {{")
+        _i1 = inc_indent(mut g)
+        rc = emit_expr(mut g, a, info, ex.right, fuel - 1)
+        _l3 = cg_line(mut g, f"{tmp} = v_bool(v_truthy({rc}));")
+        _d1 = dec_indent(mut g)
+        _l4 = cg_line(mut g, "}")
+        return tmp
+    if op == "or":
+        tmp = fresh_tmp(mut g, "or")
+        lc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        _l1 = cg_line(mut g, f"AnimaVal {tmp} = v_bool(true);")
+        _l2 = cg_line(mut g, f"if (!v_truthy({lc})) {{")
+        _i1 = inc_indent(mut g)
+        rc = emit_expr(mut g, a, info, ex.right, fuel - 1)
+        _l3 = cg_line(mut g, f"{tmp} = v_bool(v_truthy({rc}));")
+        _d1 = dec_indent(mut g)
+        _l4 = cg_line(mut g, "}")
+        return tmp
+    if op == "implies":
+        tmp = fresh_tmp(mut g, "imp")
+        lc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        _l1 = cg_line(mut g, f"AnimaVal {tmp} = v_bool(true);")
+        _l2 = cg_line(mut g, f"if (v_truthy({lc})) {{")
+        _i1 = inc_indent(mut g)
+        rc = emit_expr(mut g, a, info, ex.right, fuel - 1)
+        _l3 = cg_line(mut g, f"{tmp} = v_bool(v_truthy({rc}));")
+        _d1 = dec_indent(mut g)
+        _l4 = cg_line(mut g, "}")
+        return tmp
+    lc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+    rc = emit_expr(mut g, a, info, ex.right, fuel - 1)
+    if op == "+":
+        lt = expr_type(info, ex.left)
+        rt = expr_type(info, ex.right)
+        et = expr_type(info, eid)
+        if lt == "str" or rt == "str" or et == "str":
+            return f"v_str_cat({lc}, {rc})"
+        if lt == "int" and rt == "int":
+            return f"v_int(({lc}).u.i + ({rc}).u.i)"
+        tmp = fresh_tmp(mut g, "add")
+        _l1 = cg_line(mut g, f"AnimaVal {tmp}_l = {lc}; AnimaVal {tmp}_r = {rc};")
+        _l2 = cg_line(mut g, f"AnimaVal {tmp} = ({tmp}_l.kind == VAL_STR) ? v_str_cat({tmp}_l, {tmp}_r) : v_int({tmp}_l.u.i + {tmp}_r.u.i);")
+        return tmp
+    return emit_binary_op_pure(op, lc, rc, False, ex.line)
+
+def emit_fstr_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_str(\"\")"
+    st = ex.items_start
+    ln = ex.items_len
+    if st < 0 or ln <= 0 or st > len(a.fstr_parts) or ln > len(a.fstr_parts) - st or ln > 1000:
+        return "v_str(\"\")"
+    acc = fresh_tmp(mut g, "fs")
+    _l0 = cg_line(mut g, f"AnimaVal {acc} = v_str(\"\");")
+    i: CGenIdx = 0
+    while i < ln:
+        invariant: i >= 0 and i <= ln
+        decreases: ln - i
+        if st + i >= 0 and st + i < len(a.fstr_parts):
+            pt = a.fstr_parts[st + i]
+            if pt.is_expr:
+                vc = emit_expr(mut g, a, info, pt.expr_id, fuel - 1)
+                ps = fresh_tmp(mut g, "fp")
+                _l1 = cg_line(mut g, f"char *{ps} = v_to_cstr({vc}); {acc} = v_str_cat({acc}, v_str({ps})); free({ps});")
+            else:
+                _l2 = cg_line(mut g, f"{acc} = v_str_cat({acc}, v_str({c_escape_str(pt.text)}));")
+        i = i + 1
+    return acc
+
+def emit_list_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_list_new(0, NULL)"
+    st = ex.items_start
+    ln = ex.items_len
+    if st < 0 or ln <= 0 or st > len(a.expr_ids) or ln > len(a.expr_ids) - st or ln > 10000:
+        return "v_list_new(0, NULL)"
+    items: list[str] = []
+    i: CGenIdx = 0
+    while i < ln:
+        invariant: i >= 0 and i <= ln
+        decreases: ln - i
+        if st + i >= 0 and st + i < len(a.expr_ids):
+            ev = emit_expr(mut g, a, info, a.expr_ids[st + i], fuel - 1)
+            items = items.append(ev)
+        i = i + 1
+    arr = fresh_tmp(mut g, "lst")
+    _l = cg_line(mut g, f"AnimaVal {arr}[{len(items)}] = {{{join_comma(items)}}};")
+    return f"v_list_new({len(items)}, {arr})"
+
+def emit_map_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_map_new()"
+    tmp = fresh_tmp(mut g, "mp")
+    _l0 = cg_line(mut g, f"AnimaVal {tmp} = v_map_new();")
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln > 0 and st <= len(a.map_entries) and ln <= len(a.map_entries) - st and ln <= 10000:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.map_entries):
+                en = a.map_entries[st + i]
+                kc = emit_expr(mut g, a, info, en.key, fuel - 1)
+                vc = emit_expr(mut g, a, info, en.val, fuel - 1)
+                _l1 = cg_line(mut g, f"{{ char *__ks = v_to_cstr({kc}); v_map_set({tmp}, __ks, {vc}); free(__ks); }}")
+            i = i + 1
+    return tmp
+
+def emit_with_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    bc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+    tmp = fresh_tmp(mut g, "w")
+    _l0 = cg_line(mut g, f"AnimaVal {tmp} = v_entity_clone({bc});")
+    st = ex.items_start
+    ln = ex.items_len
+    if st >= 0 and ln > 0 and st <= len(a.with_fields) and ln <= len(a.with_fields) - st and ln <= 256:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.with_fields):
+                wf = a.with_fields[st + i]
+                vc = emit_expr(mut g, a, info, wf.val, fuel - 1)
+                _l1 = cg_line(mut g, f"v_entity_set({tmp}, {c_escape_str(wf.name)}, {vc});")
+            i = i + 1
+    return tmp
+
+def emit_pipe_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
+    if fuel <= 0:
+        return "v_void()"
+    lhs = emit_expr(mut g, a, info, ex.left, fuel - 1)
+    rid = ex.right
+    if rid >= 0 and rid < len(a.exprs):
+        rhs = a.exprs[rid]
+        if rhs.kind == "call":
+            return emit_call_with_extra(mut g, a, info, rhs, True, lhs, fuel - 1)
+        if rhs.kind == "ident" or rhs.kind == "field":
+            fake_call = ast.ExprNode(
+                kind="call",
+                op="",
+                int_val=0,
+                bool_val=False,
+                left=rid,
+                right=-1,
+                items_start=0,
+                items_len=0,
+                targs_start=0,
+                targs_len=0,
+                line=ex.line,
+                col=ex.col
+            )
+            return emit_call_with_extra(mut g, a, info, fake_call, True, lhs, fuel - 1)
+    return lhs
+
+def emit_expr_inline(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid: int, fuel: CGenFuel) -> str:
+    if fuel <= 0 or eid < 0 or eid >= len(a.exprs):
+        return "v_void()"
+    ex = a.exprs[eid]
+    ek = ex.kind
+
+    if ek == "int":
+        return f"v_int({c_int64(ex.int_val)})"
+    elif ek == "bool":
+        if ex.bool_val:
+            return "v_bool(true)"
+        return "v_bool(false)"
+    elif ek == "str":
+        return f"v_str({c_escape_str(ex.op)})"
+    elif ek == "none":
+        return "v_none()"
+    elif ek == "ident":
+        nm = ex.op
+        if nm == "None":
+            return "v_none()"
+        if nm in info.variants and not (nm in g.local_vars) and not (nm in g.upval_map):
+            return f"v_variant({c_escape_str(nm)}, 0, NULL)"
+        return var_ref(g, nm)
+    elif ek == "fstr":
+        return emit_fstr_expr(mut g, a, info, ex, fuel - 1)
+    elif ek == "unary":
+        vc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        if ex.op == "-":
+            return f"v_int(-({vc}).u.i)"
+        elif ex.op == "~":
+            return f"v_int(~({vc}).u.i)"
+        elif ex.op == "not":
+            return f"v_bool(!v_truthy({vc}))"
+        return vc
+    elif ek == "binary":
+        return emit_binary_expr(mut g, a, info, eid, ex, fuel - 1)
+    elif ek == "list":
+        return emit_list_expr(mut g, a, info, ex, fuel - 1)
+    elif ek == "map":
+        return emit_map_expr(mut g, a, info, ex, fuel - 1)
+    elif ek == "field":
+        oc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        return f"v_entity_get({oc}, {c_escape_str(ex.op)})"
+    elif ek == "index":
+        oc = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        ic = emit_expr(mut g, a, info, ex.right, fuel - 1)
+        return f"v_index_get({oc}, {ic})"
+    elif ek == "with":
+        return emit_with_expr(mut g, a, info, ex, fuel - 1)
+    elif ek == "try":
+        ic = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        tmp = fresh_tmp(mut g, "try")
+        _l1 = cg_line(mut g, f"AnimaVal {tmp} = {ic};")
+        _l2 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"Err\") == 0) return {tmp};")
+        _l3 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"None\") == 0) return {tmp};")
+        _l4 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && {tmp}.u.var->len >= 1) {tmp} = {tmp}.u.var->fields[0];")
+        return tmp
+    elif ek == "lambda":
+        return emit_lambda(mut g, a, info, ex, fuel - 1)
+    elif ek == "pipe":
+        return emit_pipe_expr(mut g, a, info, ex, fuel - 1)
+    elif ek == "match":
+        subj = emit_expr(mut g, a, info, ex.left, fuel - 1)
+        tmp = fresh_tmp(mut g, "me")
+        _l0 = cg_line(mut g, f"AnimaVal {tmp} = v_void();")
+        _ma = emit_match_arms(mut g, a, info, subj, ex.items_start, ex.items_len, tmp, False, fuel - 1)
+        return tmp
+    elif ek == "call":
+        return emit_call_with_extra(mut g, a, info, ex, False, "", fuel - 1)
+    elif ek == "run_workflow":
+        wargs = eval_call_args(mut g, a, info, ex, False, "", fuel - 1)
+        return f"__wf_{ex.op}({join_comma(wargs)})"
+    return "v_void()"
+
+# ---------------------------------------------------------------------------
+# Statement Emission
+# ---------------------------------------------------------------------------
+
+def emit_stmt_range(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, st: int, ln: int, fuel: CGenFuel) -> int:
+    if fuel <= 0:
+        return 0
+    if st < 0 or ln <= 0 or st > len(a.stmt_ids) or ln > len(a.stmt_ids) - st or ln > 10000:
+        return 0
+    i: CGenIdx = 0
+    while i < ln:
+        invariant: i >= 0 and i <= ln
+        decreases: ln - i
+        if st + i >= 0 and st + i < len(a.stmt_ids):
+            _s = emit_stmt(mut g, a, info, a.stmt_ids[st + i], fuel - 1)
+        i = i + 1
+    return 0
+
+def emit_compound_stmt(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, st: ast.StmtNode, fuel: CGenFuel) -> int:
+    if fuel <= 0:
+        return 0
+    cop = "+"
+    if st.name == "-=":
+        cop = "-"
+    elif st.name == "*=":
+        cop = "*"
+    vc = emit_expr(mut g, a, info, st.expr2, fuel - 1)
+    if st.expr1 >= 0 and st.expr1 < len(a.exprs):
+        tgt = a.exprs[st.expr1]
+        if tgt.kind == "ident":
+            vr = var_ref(g, tgt.op)
+            _l = cg_line(mut g, f"{vr} = v_int(({vr}).u.i {cop} ({vc}).u.i);")
+        elif tgt.kind == "field":
+            oc = emit_expr(mut g, a, info, tgt.left, fuel - 1)
+            cur_v = fresh_tmp(mut g, "cf")
+            _l1 = cg_line(mut g, f"AnimaVal {cur_v} = v_entity_get({oc}, {c_escape_str(tgt.op)});")
+            _l2 = cg_line(mut g, f"v_entity_set({oc}, {c_escape_str(tgt.op)}, v_int(({cur_v}).u.i {cop} ({vc}).u.i));")
+        elif tgt.kind == "index":
+            oc = emit_expr(mut g, a, info, tgt.left, fuel - 1)
+            ic = emit_expr(mut g, a, info, tgt.right, fuel - 1)
+            cur_v = fresh_tmp(mut g, "ci")
+            _l1 = cg_line(mut g, f"AnimaVal {cur_v} = v_index_get({oc}, {ic});")
+            _l2 = cg_line(mut g, f"v_index_set({oc}, {ic}, v_int(({cur_v}).u.i {cop} ({vc}).u.i));")
+    return 0
+
+def emit_if_stmt(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, st: ast.StmtNode, fuel: CGenFuel) -> int:
+    if fuel <= 0:
+        return 0
+    bst = st.body_start
+    bln = st.body_len
+    if bst < 0 or bln <= 0 or bst > len(a.if_branches) or bln > len(a.if_branches) - bst or bln > 256:
+        return 0
+    i: CGenIdx = 0
+    while i < bln:
+        invariant: i >= 0 and i <= bln
+        decreases: bln - i
+        if bst + i >= 0 and bst + i < len(a.if_branches):
+            br = a.if_branches[bst + i]
+            if i == 0:
+                cc = emit_expr(mut g, a, info, br.cond, fuel - 1)
+                _l1 = cg_line(mut g, f"if (v_truthy({cc})) {{")
+                _i1 = inc_indent(mut g)
+                saved_l = clone_locals(g.local_vars)
+                _sb = emit_stmt_range(mut g, a, info, br.body_start, br.body_len, fuel - 1)
+                g.local_vars = saved_l
+                _d1 = dec_indent(mut g)
+            else:
+                _l2 = cg_line(mut g, "} else {")
+                _i2 = inc_indent(mut g)
+                cc = emit_expr(mut g, a, info, br.cond, fuel - 1)
+                _l3 = cg_line(mut g, f"if (v_truthy({cc})) {{")
+                _i3 = inc_indent(mut g)
+                saved_l = clone_locals(g.local_vars)
+                _sb = emit_stmt_range(mut g, a, info, br.body_start, br.body_len, fuel - 1)
+                g.local_vars = saved_l
+                _d3 = dec_indent(mut g)
+        i = i + 1
+    if st.else_len > 0:
+        _le = cg_line(mut g, "} else {")
+        _i4 = inc_indent(mut g)
+        saved_l = clone_locals(g.local_vars)
+        _se = emit_stmt_range(mut g, a, info, st.else_start, st.else_len, fuel - 1)
+        g.local_vars = saved_l
+        _d4 = dec_indent(mut g)
+    ci: CGenIdx = 0
+    while ci < bln:
+        invariant: ci >= 0 and ci <= bln
+        decreases: bln - ci
+        _lc = cg_line(mut g, "}")
+        if ci + 1 < bln:
+            _d5 = dec_indent(mut g)
+        ci = ci + 1
+    return 0
+
+def emit_for_stmt(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, st: ast.StmtNode, fuel: CGenFuel) -> int:
+    if fuel <= 0:
+        return 0
+    if st.expr1 >= 0 and st.expr1 < len(a.exprs):
+        it = a.exprs[st.expr1]
+        if it.kind == "range":
+            lo_c = emit_expr(mut g, a, info, it.left, fuel - 1)
+            hi_c = emit_expr(mut g, a, info, it.right, fuel - 1)
+            iv = fresh_tmp(mut g, "ri")
+            hv = fresh_tmp(mut g, "rh")
+            _l1 = cg_line(mut g, f"int64_t {hv} = ({hi_c}).u.i;")
+            _l2 = cg_line(mut g, f"for (int64_t {iv} = ({lo_c}).u.i; {iv} < {hv}; {iv}++) {{")
+            _i1 = inc_indent(mut g)
+            saved_l = clone_locals(g.local_vars)
+            g.local_vars[st.name] = LocalSlot(v=True)
+            _l3 = cg_line(mut g, f"AnimaVal {c_var_name(st.name)} = v_int({iv});")
+            _sb = emit_stmt_range(mut g, a, info, st.body_start, st.body_len, fuel - 1)
+            g.local_vars = saved_l
+            _d1 = dec_indent(mut g)
+            _l4 = cg_line(mut g, "}")
+            return 0
+    lc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+    lv = fresh_tmp(mut g, "fl")
+    iv = fresh_tmp(mut g, "fi")
+    _l1 = cg_line(mut g, f"AnimaVal {lv} = {lc};")
+    _l2 = cg_line(mut g, f"for (size_t {iv} = 0; {lv}.kind == VAL_LIST && {iv} < {lv}.u.list->len; {iv}++) {{")
+    _i1 = inc_indent(mut g)
+    saved_l = clone_locals(g.local_vars)
+    g.local_vars[st.name] = LocalSlot(v=True)
+    _l3 = cg_line(mut g, f"AnimaVal {c_var_name(st.name)} = {lv}.u.list->items[{iv}];")
+    _sb = emit_stmt_range(mut g, a, info, st.body_start, st.body_len, fuel - 1)
+    g.local_vars = saved_l
+    _d1 = dec_indent(mut g)
+    _l4 = cg_line(mut g, "}")
+    return 0
+
+def emit_stmt(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, sid: int, fuel: CGenFuel) -> int:
+    if fuel <= 0 or sid < 0 or sid >= len(a.stmts):
+        return 0
+    st = a.stmts[sid]
+    sk = st.kind
+
+    if sk == "let":
+        if st.expr1 >= 0 and st.expr1 < len(a.exprs):
+            rhs = a.exprs[st.expr1]
+            if rhs.kind == "match":
+                subj = emit_expr(mut g, a, info, rhs.left, fuel - 1)
+                _ed = ensure_var_declared(mut g, st.name)
+                return emit_match_arms(mut g, a, info, subj, rhs.items_start, rhs.items_len, var_ref(g, st.name), False, fuel - 1)
+        val_c = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        if st.name in g.upval_map or st.name in g.wf_vars:
+            _l = cg_line(mut g, f"{var_ref(g, st.name)} = {val_c};")
+        elif st.name in g.local_vars:
+            _l = cg_line(mut g, f"{c_var_name(st.name)} = {val_c};")
+        else:
+            g.local_vars[st.name] = LocalSlot(v=True)
+            _l = cg_line(mut g, f"AnimaVal {c_var_name(st.name)} = {val_c};")
+        return 0
+    elif sk == "field_assign":
+        oc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        vc = emit_expr(mut g, a, info, st.expr2, fuel - 1)
+        return cg_line(mut g, f"v_entity_set({oc}, {c_escape_str(st.name)}, {vc});")
+    elif sk == "index_assign":
+        oc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        ic = emit_expr(mut g, a, info, st.expr2, fuel - 1)
+        vc = emit_expr(mut g, a, info, st.expr3, fuel - 1)
+        return cg_line(mut g, f"v_index_set({oc}, {ic}, {vc});")
+    elif sk == "compound":
+        return emit_compound_stmt(mut g, a, info, st, fuel - 1)
+    elif sk == "if":
+        return emit_if_stmt(mut g, a, info, st, fuel - 1)
+    elif sk == "while":
+        _l1 = cg_line(mut g, "while (1) {")
+        _i1 = inc_indent(mut g)
+        cc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        _l2 = cg_line(mut g, f"if (!v_truthy({cc})) break;")
+        saved_l = clone_locals(g.local_vars)
+        _sb = emit_stmt_range(mut g, a, info, st.body_start, st.body_len, fuel - 1)
+        g.local_vars = saved_l
+        _d1 = dec_indent(mut g)
+        return cg_line(mut g, "}")
+    elif sk == "for":
+        return emit_for_stmt(mut g, a, info, st, fuel - 1)
+    elif sk == "match":
+        subj = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        return emit_match_arms(mut g, a, info, subj, st.body_start, st.body_len, "", True, fuel - 1)
+    elif sk == "return":
+        if st.expr1 < 0:
+            return cg_line(mut g, "return v_void();")
+        if st.expr1 < len(a.exprs):
+            rv = a.exprs[st.expr1]
+            if rv.kind == "match":
+                subj = emit_expr(mut g, a, info, rv.left, fuel - 1)
+                tmp = fresh_tmp(mut g, "mr")
+                _l0 = cg_line(mut g, f"AnimaVal {tmp} = v_void();")
+                _ma = emit_match_arms(mut g, a, info, subj, rv.items_start, rv.items_len, tmp, False, fuel - 1)
+                return cg_line(mut g, f"return {tmp};")
+        vc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        return cg_line(mut g, f"return {vc};")
+    elif sk == "expr":
+        vc = emit_expr(mut g, a, info, st.expr1, fuel - 1)
+        return cg_line(mut g, f"(void)({vc});")
+    return 0
+
+# ---------------------------------------------------------------------------
+# Function & Program Emission
+# ---------------------------------------------------------------------------
+
+def func_param_sig(a: ast.ProgramArena, d: ast.DeclNode) -> str:
+    if d.params_len == 0:
+        return "void"
+    ps: list[str] = []
+    st = d.params_start
+    ln = d.params_len
+    if st >= 0 and ln > 0 and st <= len(a.params) and ln <= len(a.params) - st and ln <= 64:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.params):
+                ps = ps.append(f"AnimaVal {c_var_name(a.params[st + i].name)}")
+            i = i + 1
+    if len(ps) == 0:
+        return "void"
+    return join_comma(ps)
+
+def emit_func(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode) -> int:
+    g.local_vars = {}
+    g.upval_map = {}
+    g.indent = 0
+    sig = func_param_sig(a, d)
+    _lh = cg_line(mut g, f"static AnimaVal __fn_{d.name}({sig}) {{")
+    g.indent = 1
+    st = d.params_start
+    ln = d.params_len
+    if st >= 0 and ln > 0 and st <= len(a.params) and ln <= len(a.params) - st and ln <= 64:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.params):
+                pn = a.params[st + i].name
+                g.local_vars[pn] = LocalSlot(v=True)
+                _lu = cg_line(mut g, f"(void){c_var_name(pn)};")
+            i = i + 1
+    _sb = emit_stmt_range(mut g, a, info, d.body_start, d.body_len, 120)
+    _lr = cg_line(mut g, "return v_void();")
+    g.indent = 0
+    _le = cg_line(mut g, "}")
+    _lb = cg_line(mut g, "")
+    return 0
+
+def name_acc_add(mut acc: NameAcc, name: str) -> int:
+    if name != "" and not (name in acc.seen):
+        acc.seen[name] = SeenSlot(v=True)
+        acc.items = acc.items.append(StrChunk(text=name))
+    return 0
+
+def collect_wf_stmt_vars(a: ast.ProgramArena, start: int, count: int, mut acc: NameAcc, fuel: CGenFuel) -> int:
+    if fuel <= 0 or start < 0 or count <= 0 or start > len(a.stmt_ids) or count > len(a.stmt_ids) - start or count > 4096:
+        return 0
+    i: CGenIdx = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start + i >= 0 and start + i < len(a.stmt_ids):
+            sid = a.stmt_ids[start + i]
+            if sid >= 0 and sid < len(a.stmts):
+                st = a.stmts[sid]
+                if st.kind == "assign" and st.name != "" and st.name != "_":
+                    _ad = name_acc_add(mut acc, st.name)
+                elif st.kind == "if":
+                    bst = st.body_start
+                    bln = st.body_len
+                    if bst >= 0 and bln > 0 and bst <= len(a.if_branches) and bln <= len(a.if_branches) - bst and bln <= 256:
+                        bi: CGenIdx = 0
+                        while bi < bln:
+                            invariant: bi >= 0 and bi <= bln
+                            decreases: bln - bi
+                            if bst + bi >= 0 and bst + bi < len(a.if_branches):
+                                br = a.if_branches[bst + bi]
+                                _r = collect_wf_stmt_vars(a, br.body_start, br.body_len, mut acc, fuel - 1)
+                            bi = bi + 1
+                    if st.else_len > 0:
+                        _re = collect_wf_stmt_vars(a, st.else_start, st.else_len, mut acc, fuel - 1)
+                elif st.kind == "while" or st.kind == "for":
+                    _rw = collect_wf_stmt_vars(a, st.body_start, st.body_len, mut acc, fuel - 1)
+        i = i + 1
+    return 0
+
+def wf_goto_label(name: str, valid_labels: map[str, bool]) -> str:
+    if name == "" or name == "done" or name == "END":
+        return "done"
+    if name in valid_labels:
+        return name
+    return "done"
+
+def emit_wf_choice(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ch: ast.WfNode, valid_labels: map[str, bool]) -> int:
+    st = ch.body_start
+    ln = ch.body_len
+    if st >= 0 and ln > 0 and st <= len(a.wf_choice_arms) and ln <= len(a.wf_choice_arms) - st and ln <= 256:
+        i: CGenIdx = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.wf_choice_arms):
+                arm = a.wf_choice_arms[st + i]
+                tgt = wf_goto_label(arm.target, valid_labels)
+                if arm.is_else:
+                    _lg = cg_line(mut g, f"goto wf_lbl_{tgt};")
+                    return 0
+                gc = emit_expr(mut g, a, info, arm.guard_id, 64)
+                _l1 = cg_line(mut g, f"if (v_truthy({gc})) {{")
+                _i1 = inc_indent(mut g)
+                _l2 = cg_line(mut g, f"goto wf_lbl_{tgt};")
+                _d1 = dec_indent(mut g)
+                _l3 = cg_line(mut g, "}")
+            i = i + 1
+    _ld = cg_line(mut g, "goto wf_lbl_done;")
+    return 0
+
+def emit_wf_leave(
+    mut g: CGen,
+    a: ast.ProgramArena,
+    info: sema.SemaInfo,
+    node_name: str,
+    target: str,
+    allow_fork: bool,
+    choice_after: map[str, int],
+    fork_after: map[str, str],
+    step_after: map[str, str],
+    merge_after: map[str, str],
+    valid_labels: map[str, bool]
+) -> int:
+    if target != "":
+        tgt = wf_goto_label(target, valid_labels)
+        _lg = cg_line(mut g, f"goto wf_lbl_{tgt};")
+        return 0
+    if node_name in choice_after:
+        cidx = choice_after[node_name]
+        if cidx >= 0 and cidx < len(a.wf_nodes):
+            return emit_wf_choice(mut g, a, info, a.wf_nodes[cidx], valid_labels)
+    if allow_fork and node_name in fork_after:
+        tgt = wf_goto_label(fork_after[node_name], valid_labels)
+        _lg = cg_line(mut g, f"goto wf_lbl_{tgt};")
+        return 0
+    if node_name in step_after:
+        tgt = wf_goto_label(step_after[node_name], valid_labels)
+        _lg = cg_line(mut g, f"goto wf_lbl_{tgt};")
+        return 0
+    if node_name in merge_after:
+        tgt = wf_goto_label(merge_after[node_name], valid_labels)
+        _lg = cg_line(mut g, f"goto wf_lbl_{tgt};")
+        return 0
+    _ld = cg_line(mut g, "goto wf_lbl_done;")
+    return 0
+
+def collect_wf_fork_vars(a: ast.ProgramArena, wn: ast.WfNode, mut acc: NameAcc) -> int:
+    bst = wn.body_start
+    bln = wn.body_len
+    if bst < 0 or bln <= 0 or bst > len(a.wf_branches) or bln > len(a.wf_branches) - bst or bln > 64:
+        return 0
+    bi: CGenIdx = 0
+    while bi < bln:
+        invariant: bi >= 0 and bi <= bln
+        decreases: bln - bi
+        if bst + bi >= 0 and bst + bi < len(a.wf_branches):
+            br = a.wf_branches[bst + bi]
+            ost = br.ops_start
+            oln = br.ops_len
+            if ost >= 0 and oln > 0 and ost <= len(a.wf_branch_ops) and oln <= len(a.wf_branch_ops) - ost and oln <= 256:
+                oi: CGenIdx = 0
+                while oi < oln:
+                    invariant: oi >= 0 and oi <= oln
+                    decreases: oln - oi
+                    if ost + oi >= 0 and ost + oi < len(a.wf_branch_ops):
+                        op = a.wf_branch_ops[ost + oi]
+                        if op.kind == "stmt" and op.stmt_id >= 0 and op.stmt_id < len(a.stmts):
+                            st0 = a.stmts[op.stmt_id]
+                            if st0.kind == "assign" and st0.name != "" and st0.name != "_":
+                                _ad = name_acc_add(mut acc, st0.name)
+                    oi = oi + 1
+        bi = bi + 1
+    return 0
+
+def collect_wf_all_vars(a: ast.ProgramArena, d: ast.DeclNode, mut acc: NameAcc) -> int:
+    pst = d.params_start
+    pln = d.params_len
+    if pst >= 0 and pln > 0 and pst <= len(a.params) and pln <= len(a.params) - pst and pln <= 64:
+        pi: CGenIdx = 0
+        while pi < pln:
+            invariant: pi >= 0 and pi <= pln
+            decreases: pln - pi
+            if pst + pi >= 0 and pst + pi < len(a.params):
+                _ad = name_acc_add(mut acc, a.params[pst + pi].name)
+            pi = pi + 1
+    nst = d.fields_start
+    nln = d.fields_len
+    if nst < 0 or nln <= 0 or nst > len(a.wf_nodes) or nln > len(a.wf_nodes) - nst or nln > 1024:
+        return 0
+    ni: CGenIdx = 0
+    while ni < nln:
+        invariant: ni >= 0 and ni <= nln
+        decreases: nln - ni
+        if nst + ni >= 0 and nst + ni < len(a.wf_nodes):
+            wn = a.wf_nodes[nst + ni]
+            if wn.kind == "start" or wn.kind == "step":
+                _cv = collect_wf_stmt_vars(a, wn.body_start, wn.body_len, mut acc, 32)
+            elif wn.kind == "fork":
+                _cf = collect_wf_fork_vars(a, wn, mut acc)
+        ni = ni + 1
+    return 0
+
+def emit_wf_branch_worker(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, wf_name: str, fk_name: str, ctx_name: str, br: ast.WfBranchNode) -> int:
+    wfn = f"__wf_{wf_name}_br_{fk_name}_{br.name}"
+    _fw = buf_line(mut g.fwd, 0, f"static void *{wfn}(void *arg);")
+    scur = g.cur
+    sind = g.indent
+    sloc = g.local_vars
+    g.cur = buf_new()
+    g.indent = 0
+    g.local_vars = {}
+    _wh = cg_line(mut g, f"static void *{wfn}(void *arg) {{")
+    g.indent = 1
+    _wc = cg_line(mut g, f"{ctx_name} *ctx = ({ctx_name} *)arg;")
+    _wu = cg_line(mut g, "(void)ctx;")
+    ost = br.ops_start
+    oln = br.ops_len
+    if ost >= 0 and oln > 0 and ost <= len(a.wf_branch_ops) and oln <= len(a.wf_branch_ops) - ost and oln <= 256:
+        oi: CGenIdx = 0
+        while oi < oln:
+            invariant: oi >= 0 and oi <= oln
+            decreases: oln - oi
+            if ost + oi >= 0 and ost + oi < len(a.wf_branch_ops):
+                op = a.wf_branch_ops[ost + oi]
+                if op.kind == "acquire":
+                    _lo = cg_line(mut g, f"hdl_sem_acquire(ctx->pool_{op.target}.u.hdl);")
+                elif op.kind == "release":
+                    _lo = cg_line(mut g, f"hdl_sem_release(ctx->pool_{op.target}.u.hdl);")
+                elif op.kind == "stmt" and op.stmt_id >= 0:
+                    _ls = emit_stmt(mut g, a, info, op.stmt_id, 64)
+            oi = oi + 1
+    _wr = cg_line(mut g, "return NULL;")
+    g.indent = 0
+    _we = cg_line(mut g, "}")
+    wcode = buf_finish(g.cur)
+    g.cur = scur
+    g.indent = sind
+    g.local_vars = sloc
+    _wa = buf_raw(mut g.lams, wcode)
+    return 0
+
+def emit_wf_fork_workers(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode, ctx_name: str) -> int:
+    nst = d.fields_start
+    nln = d.fields_len
+    if nst < 0 or nln <= 0 or nst > len(a.wf_nodes) or nln > len(a.wf_nodes) - nst or nln > 1024:
+        return 0
+    ni: CGenIdx = 0
+    while ni < nln:
+        invariant: ni >= 0 and ni <= nln
+        decreases: nln - ni
+        if nst + ni >= 0 and nst + ni < len(a.wf_nodes):
+            wn = a.wf_nodes[nst + ni]
+            if wn.kind == "fork":
+                bst = wn.body_start
+                bln = wn.body_len
+                if bst >= 0 and bln > 0 and bst <= len(a.wf_branches) and bln <= len(a.wf_branches) - bst and bln <= 64:
+                    bi: CGenIdx = 0
+                    while bi < bln:
+                        invariant: bi >= 0 and bi <= bln
+                        decreases: bln - bi
+                        if bst + bi >= 0 and bst + bi < len(a.wf_branches):
+                            _bw = emit_wf_branch_worker(mut g, a, info, d.name, wn.name, ctx_name, a.wf_branches[bst + bi])
+                        bi = bi + 1
+        ni = ni + 1
+    return 0
+
+def emit_wf_fork_spawn(mut g: CGen, a: ast.ProgramArena, wf_name: str, wn: ast.WfNode) -> int:
+    bst = wn.body_start
+    bln = wn.body_len
+    if bst < 0 or bln <= 0 or bst > len(a.wf_branches) or bln > len(a.wf_branches) - bst or bln > 64:
+        return 0
+    _fb1 = cg_line(mut g, "{")
+    _i1 = inc_indent(mut g)
+    _fb2 = cg_line(mut g, f"an_thread_t __tids[{bln}];")
+    bi: CGenIdx = 0
+    while bi < bln:
+        invariant: bi >= 0 and bi <= bln
+        decreases: bln - bi
+        if bst + bi >= 0 and bst + bi < len(a.wf_branches):
+            br = a.wf_branches[bst + bi]
+            wfn = f"__wf_{wf_name}_br_{wn.name}_{br.name}"
+            _fc = cg_line(mut g, f"an_thread_create(&__tids[{bi}], {wfn}, ctx);")
+        bi = bi + 1
+    bi = 0
+    while bi < bln:
+        invariant: bi >= 0 and bi <= bln
+        decreases: bln - bi
+        _fj = cg_line(mut g, f"an_thread_join(__tids[{bi}]);")
+        bi = bi + 1
+    _d1 = dec_indent(mut g)
+    _fb3 = cg_line(mut g, "}")
+    return 0
+
+entity WfFlowInfo:
+    valid_labels: map[str, bool]
+    choice_after: map[str, int]
+    fork_after: map[str, str]
+    step_after: map[str, str]
+    merge_after: map[str, str]
+    first_join: str
+    start_idx: int
+
+def build_wf_flow(a: ast.ProgramArena, d: ast.DeclNode) -> WfFlowInfo:
+    valid_labels: map[str, bool] = {}
+    choice_after: map[str, int] = {}
+    fork_after: map[str, str] = {}
+    step_after: map[str, str] = {}
+    merge_after: map[str, str] = {}
+    first_join = ""
+    start_idx = -1
+    nst = d.fields_start
+    nln = d.fields_len
+    if nst < 0 or nln <= 0 or nst > len(a.wf_nodes) or nln > len(a.wf_nodes) - nst or nln > 1024:
+        return WfFlowInfo(valid_labels=valid_labels, choice_after=choice_after, fork_after=fork_after, step_after=step_after, merge_after=merge_after, first_join="", start_idx=-1)
+    ni: CGenIdx = 0
+    while ni < nln:
+        invariant: ni >= 0 and ni <= nln
+        decreases: nln - ni
+        if nst + ni >= 0 and nst + ni < len(a.wf_nodes):
+            wn = a.wf_nodes[nst + ni]
+            if wn.kind == "start":
+                start_idx = nst + ni
+            elif wn.kind == "step":
+                if wn.name != "":
+                    valid_labels[wn.name] = True
+                if wn.after != "" and not (wn.after in step_after):
+                    step_after[wn.after] = wn.name
+            elif wn.kind == "choice":
+                if wn.after != "":
+                    choice_after[wn.after] = nst + ni
+                    valid_labels[wn.after] = True
+                elif wn.name != "":
+                    valid_labels[wn.name] = True
+            elif wn.kind == "fork":
+                if wn.name != "":
+                    valid_labels[wn.name] = True
+                if wn.after != "" and not (wn.after in fork_after):
+                    fork_after[wn.after] = wn.name
+            elif wn.kind == "join":
+                if wn.name != "":
+                    valid_labels[wn.name] = True
+                    if first_join == "":
+                        first_join = wn.name
+            elif wn.kind == "merge":
+                if wn.name != "":
+                    valid_labels[wn.name] = True
+                mst = wn.body_start
+                mln = wn.body_len
+                if mst >= 0 and mln > 0 and mst <= len(a.str_pool) and mln <= len(a.str_pool) - mst and mln <= 64:
+                    mi: CGenIdx = 0
+                    while mi < mln:
+                        invariant: mi >= 0 and mi <= mln
+                        decreases: mln - mi
+                        if mst + mi >= 0 and mst + mi < len(a.str_pool):
+                            af = a.str_pool[mst + mi]
+                            if af != "" and af != wn.name and not (af in merge_after):
+                                merge_after[af] = wn.name
+                        mi = mi + 1
+        ni = ni + 1
+    return WfFlowInfo(valid_labels=valid_labels, choice_after=choice_after, fork_after=fork_after, step_after=step_after, merge_after=merge_after, first_join=first_join, start_idx=start_idx)
+
+def emit_wf_body_nodes(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode, fl: WfFlowInfo) -> int:
+    nst = d.fields_start
+    nln = d.fields_len
+    if nst < 0 or nln <= 0 or nst > len(a.wf_nodes) or nln > len(a.wf_nodes) - nst or nln > 1024:
+        return 0
+    emitted_labels: map[str, bool] = {}
+    ni: CGenIdx = 0
+    while ni < nln:
+        invariant: ni >= 0 and ni <= nln
+        decreases: nln - ni
+        if nst + ni >= 0 and nst + ni < len(a.wf_nodes):
+            wn = a.wf_nodes[nst + ni]
+            if wn.kind == "step" and wn.name != "" and not (wn.name in emitted_labels):
+                emitted_labels[wn.name] = True
+                _ll = cg_line(mut g, f"wf_lbl_{wn.name}: ;")
+                _sb = emit_stmt_range(mut g, a, info, wn.body_start, wn.body_len, 64)
+                _lv = emit_wf_leave(mut g, a, info, wn.name, wn.target, True, fl.choice_after, fl.fork_after, fl.step_after, fl.merge_after, fl.valid_labels)
+            elif wn.kind == "choice":
+                ckey = wn.after
+                if ckey == "":
+                    ckey = wn.name
+                if ckey != "" and not (ckey in emitted_labels):
+                    emitted_labels[ckey] = True
+                    _ll = cg_line(mut g, f"wf_lbl_{ckey}: ;")
+                    _lc = emit_wf_choice(mut g, a, info, wn, fl.valid_labels)
+            elif wn.kind == "fork" and wn.name != "" and not (wn.name in emitted_labels):
+                emitted_labels[wn.name] = True
+                _ll = cg_line(mut g, f"wf_lbl_{wn.name}: ;")
+                _fs = emit_wf_fork_spawn(mut g, a, d.name, wn)
+                jtgt = wf_goto_label(fl.first_join, fl.valid_labels)
+                _lg = cg_line(mut g, f"goto wf_lbl_{jtgt};")
+            elif wn.kind == "join" and wn.name != "" and not (wn.name in emitted_labels):
+                emitted_labels[wn.name] = True
+                _ll = cg_line(mut g, f"wf_lbl_{wn.name}: ;")
+                _lv = emit_wf_leave(mut g, a, info, wn.name, wn.target, True, fl.choice_after, fl.fork_after, fl.step_after, fl.merge_after, fl.valid_labels)
+            elif wn.kind == "merge" and wn.name != "" and not (wn.name in emitted_labels):
+                emitted_labels[wn.name] = True
+                _ll = cg_line(mut g, f"wf_lbl_{wn.name}: ;")
+                _lv = emit_wf_leave(mut g, a, info, wn.name, wn.target, True, fl.choice_after, fl.fork_after, fl.step_after, fl.merge_after, fl.valid_labels)
+        ni = ni + 1
+    return 0
+
+def emit_workflow(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, d: ast.DeclNode) -> int:
+    vacc = NameAcc(items=[], seen={})
+    _cv = collect_wf_all_vars(a, d, mut vacc)
+
+    ctx_name = f"__wfctx_{d.name}"
+    _c1 = buf_line(mut g.fwd, 0, "typedef struct {")
+    _c2 = buf_line(mut g.fwd, 1, "int __dummy;")
+    wf_vmap: map[str, LocalSlot] = {}
+    for vc in vacc.items:
+        wf_vmap[vc.text] = LocalSlot(v=True)
+        _cv2 = buf_line(mut g.fwd, 1, f"AnimaVal {c_var_name(vc.text)};")
+    plst = d.rels_start
+    plln = d.rels_len
+    if plst < 0 or plln < 0 or plst > len(a.wf_pools) or plln > len(a.wf_pools) - plst or plln > 64:
+        plln = 0
+    pli: CGenIdx = 0
+    while pli < plln:
+        invariant: pli >= 0 and pli <= plln
+        decreases: plln - pli
+        if plst + pli >= 0 and plst + pli < len(a.wf_pools):
+            pl = a.wf_pools[plst + pli]
+            _cp = buf_line(mut g.fwd, 1, f"AnimaVal pool_{pl.name};")
+        pli = pli + 1
+    _c3 = buf_line(mut g.fwd, 0, f"}} {ctx_name};")
+
+    fl = build_wf_flow(a, d)
+    saved_wf = g.wf_vars
+    g.wf_vars = wf_vmap
+    _fw = emit_wf_fork_workers(mut g, a, info, d, ctx_name)
+
+    g.local_vars = {}
+    g.upval_map = {}
+    g.indent = 0
+    sig = func_param_sig(a, d)
+    _lh = cg_line(mut g, f"static AnimaVal __wf_{d.name}({sig}) {{")
+    g.indent = 1
+    _lc1 = cg_line(mut g, f"{ctx_name} ctx_val = {{0}};")
+    _lc2 = cg_line(mut g, f"{ctx_name} *ctx = &ctx_val;")
+    _lc3 = cg_line(mut g, "(void)ctx;")
+    pst = d.params_start
+    pln = d.params_len
+    if pst >= 0 and pln > 0 and pst <= len(a.params) and pln <= len(a.params) - pst and pln <= 64:
+        pi: CGenIdx = 0
+        while pi < pln:
+            invariant: pi >= 0 and pi <= pln
+            decreases: pln - pi
+            if pst + pi >= 0 and pst + pi < len(a.params):
+                pn = a.params[pst + pi].name
+                _lp = cg_line(mut g, f"ctx->{c_var_name(pn)} = {c_var_name(pn)};")
+            pi = pi + 1
+    pli = 0
+    while pli < plln:
+        invariant: pli >= 0 and pli <= plln
+        decreases: plln - pli
+        if plst + pli >= 0 and plst + pli < len(a.wf_pools):
+            pl = a.wf_pools[plst + pli]
+            _lpl = cg_line(mut g, f"ctx->pool_{pl.name} = conc_sem_new({pl.cap});")
+        pli = pli + 1
+
+    if fl.start_idx >= 0 and fl.start_idx < len(a.wf_nodes):
+        sn = a.wf_nodes[fl.start_idx]
+        _sb = emit_stmt_range(mut g, a, info, sn.body_start, sn.body_len, 64)
+        stgt = wf_goto_label(sn.target, fl.valid_labels)
+        _lg = cg_line(mut g, f"goto wf_lbl_{stgt};")
+    else:
+        _lg = cg_line(mut g, "goto wf_lbl_done;")
+
+    _bn = emit_wf_body_nodes(mut g, a, info, d, fl)
+    _ld1 = cg_line(mut g, "wf_lbl_done: ;")
+    _lr = cg_line(mut g, "return v_void();")
+    g.indent = 0
+    _le = cg_line(mut g, "}")
+    _lb = cg_line(mut g, "")
+    g.wf_vars = saved_wf
+    return 0
+
+def emit_c(a: ast.ProgramArena, info: sema.SemaInfo, runtime_hdr: str) -> Result[str, str]:
+    g = CGen(
+        fwd=buf_new(),
+        lams=buf_new(),
+        lifted=buf_new(),
+        cur=buf_new(),
+        indent=0,
+        tmp_seq=0,
+        lam_seq=0,
+        jtype_seq=0,
+        local_vars={},
+        upval_map={},
+        wf_vars={},
+        err=""
+    )
+
+    nd = len(a.decls)
+    if nd > 100_000:
+        return Err("too many declarations")
+
+    # 1. Monitor/machine mutex globals (declaration order for determinism)
+    i: CGenIdx = 0
+    while i < nd:
+        invariant: i >= 0 and i <= nd
+        decreases: nd - i
+        if i < len(a.decls):
+            d = a.decls[i]
+            if d.kind == "machine" or d.kind == "monitor":
+                _l = buf_line(mut g.fwd, 0, f"static an_mutex_t __mon_mu_{d.name} = AN_MUTEX_INIT;")
+        i = i + 1
+
+    # 2. Entity JSON schema validators
+    i = 0
+    while i < nd:
+        invariant: i >= 0 and i <= nd
+        decreases: nd - i
+        if i < len(a.decls):
+            d = a.decls[i]
+            if d.kind == "entity":
+                _e = emit_json_entity(mut g, a, info, d)
+        i = i + 1
+
+    # 3. Forward declarations for functions and workflows
+    i = 0
+    while i < nd:
+        invariant: i >= 0 and i <= nd
+        decreases: nd - i
+        if i < len(a.decls):
+            d = a.decls[i]
+            if d.kind == "def":
+                sig = func_param_sig(a, d)
+                _l = buf_line(mut g.fwd, 0, f"static AnimaVal __fn_{d.name}({sig});")
+            elif d.kind == "workflow":
+                sig = func_param_sig(a, d)
+                _l = buf_line(mut g.fwd, 0, f"static AnimaVal __wf_{d.name}({sig});")
+        i = i + 1
+
+    # 4. Function and workflow bodies
+    has_main = False
+    i = 0
+    while i < nd:
+        invariant: i >= 0 and i <= nd
+        decreases: nd - i
+        if i < len(a.decls):
+            d = a.decls[i]
+            if d.kind == "def":
+                if d.name == "main":
+                    has_main = True
+                _f = emit_func(mut g, a, info, d)
+            elif d.kind == "workflow":
+                _w = emit_workflow(mut g, a, info, d)
+        i = i + 1
+
+    # 5. C entry point
+    g.indent = 0
+    _m1 = cg_line(mut g, "int main(int argc, char **argv) {")
+    g.indent = 1
+    _m2 = cg_line(mut g, "an_runtime_init();")
+    _m3 = cg_line(mut g, "an_init_args(argc, argv);")
+    if has_main:
+        _m4 = cg_line(mut g, "AnimaVal __r = __fn_main();")
+        _m4b = cg_line(mut g, "if (__r.kind == VAL_INT) return (int)__r.u.i;")
+        _m5 = cg_line(mut g, "if (__r.kind == VAL_VARIANT && strcmp(__r.u.var->name, \"Err\") == 0 && __r.u.var->len >= 1) {")
+        _m6 = cg_line(mut g, "    fprintf(stderr, \"error: %s\\n\", v_to_cstr(__r.u.var->fields[0]));")
+        _m7 = cg_line(mut g, "    return 1;")
+        _m8 = cg_line(mut g, "}")
+    _m9 = cg_line(mut g, "return 0;")
+    g.indent = 0
+    _m10 = cg_line(mut g, "}")
+
+    if g.err != "":
+        return Err(g.err)
+
+    out = buf_new()
+    _o1 = buf_raw(mut out, runtime_hdr)
+    _o2 = buf_raw(mut out, "\n// === Forward Declarations ===\n")
+    _o3 = buf_raw(mut out, buf_finish(g.fwd))
+    _o4 = buf_raw(mut out, "\n// === Lifted Closures ===\n")
+    _o5 = buf_raw(mut out, buf_finish(g.lams))
+    _o6 = buf_raw(mut out, "\n// === Entity Schema Validators ===\n")
+    _o7 = buf_raw(mut out, buf_finish(g.lifted))
+    _o8 = buf_raw(mut out, "\n// === Functions ===\n")
+    _o9 = buf_raw(mut out, buf_finish(g.cur))
+    return Ok(buf_finish(out))

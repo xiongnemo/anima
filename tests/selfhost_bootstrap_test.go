@@ -1,0 +1,116 @@
+package tests
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"testing"
+
+	"github.com/xiongnemo/anima/internal/native"
+)
+
+func TestSelfHostBootstrapFixedPointAndParity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping full Stage 1/2/3 bootstrap in -short mode; run without -short or via selfhost-bootstrap CI job")
+	}
+	if _, err := native.DetectToolchain(); err != nil {
+		t.Skipf("native C11 toolchain not available: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+
+	// Build Go host compiler (Stage 0).
+	animaBin := filepath.Join(tmpDir, "anima"+ext)
+	buildHost := exec.Command("go", "build", "-o", animaBin, "../cmd/anima")
+	if out, err := buildHost.CombinedOutput(); err != nil {
+		t.Fatalf("go build anima failed: %v\n%s", err, string(out))
+	}
+
+	animacSrc := filepath.Join("..", "selfhost", "animac.anm")
+	runtimeHdr := filepath.Join("..", "internal", "native", "anima_runtime.h")
+
+	// Stage 0 (Go) -> Stage 1 (verifies all 7 self-hosted modules with all 3 formal kernels, then builds native Stage 1).
+	stage1Bin := filepath.Join(tmpDir, "animac-stage1"+ext)
+	cmdS1 := exec.Command(animaBin, "build", "-o", stage1Bin, animacSrc)
+	if out, err := cmdS1.CombinedOutput(); err != nil {
+		t.Fatalf("Stage 0 -> Stage 1 build failed: %v\n%s", err, string(out))
+	}
+
+	// Stage 1 -> Stage 2 C11 source + native binary.
+	stage2C := filepath.Join(tmpDir, "stage2.c")
+	cmdEmit2 := exec.Command(stage1Bin, "emit-c", animacSrc, stage2C, runtimeHdr)
+	if out, err := cmdEmit2.CombinedOutput(); err != nil {
+		t.Fatalf("Stage 1 emit-c failed: %v\n%s", err, string(out))
+	}
+	stage2Bin := filepath.Join(tmpDir, "animac-stage2"+ext)
+	if err := native.CompileCFile(stage2C, stage2Bin); err != nil {
+		t.Fatalf("Stage 2 C compilation failed: %v", err)
+	}
+
+	// Stage 2 -> Stage 3 C11 source.
+	stage3C := filepath.Join(tmpDir, "stage3.c")
+	cmdEmit3 := exec.Command(stage2Bin, "emit-c", animacSrc, stage3C, runtimeHdr)
+	if out, err := cmdEmit3.CombinedOutput(); err != nil {
+		t.Fatalf("Stage 2 emit-c failed: %v\n%s", err, string(out))
+	}
+
+	b2, err := os.ReadFile(stage2C)
+	if err != nil {
+		t.Fatalf("read stage2.c: %v", err)
+	}
+	b3, err := os.ReadFile(stage3C)
+	if err != nil {
+		t.Fatalf("read stage3.c: %v", err)
+	}
+	h2 := sha256.Sum256(b2)
+	h3 := sha256.Sum256(b3)
+	if !bytes.Equal(b2, b3) {
+		t.Fatalf("Stage 2 != Stage 3 fixed-point mismatch!\n  stage2.c sha256=%s (%d bytes)\n  stage3.c sha256=%s (%d bytes)",
+			hex.EncodeToString(h2[:]), len(b2), hex.EncodeToString(h3[:]), len(b3))
+	}
+	t.Logf("Stage 2 == Stage 3 byte-for-byte fixed point: sha256=%s (%d bytes)", hex.EncodeToString(h2[:]), len(b2))
+
+	// Compile & run every example with Stage 2 and verify exact runtime parity with Go VM.
+	examples, err := filepath.Glob(filepath.Join("..", "examples", "*.anm"))
+	if err != nil || len(examples) == 0 {
+		t.Fatalf("failed to list examples: %v", err)
+	}
+	sort.Strings(examples)
+
+	for _, exPath := range examples {
+		base := filepath.Base(exPath)
+		t.Run(base, func(t *testing.T) {
+			cOut := filepath.Join(tmpDir, base+".c")
+			binOut := filepath.Join(tmpDir, base+ext)
+
+			emitCmd := exec.Command(stage2Bin, "emit-c", exPath, cOut, runtimeHdr)
+			if out, err := emitCmd.CombinedOutput(); err != nil {
+				t.Fatalf("stage2 emit-c %s failed: %v\n%s", base, err, string(out))
+			}
+			if err := native.CompileCFile(cOut, binOut); err != nil {
+				t.Fatalf("compile C for %s failed: %v", base, err)
+			}
+
+			shOut, shErr := exec.Command(binOut).CombinedOutput()
+			if shErr != nil {
+				t.Fatalf("selfhost native %s failed: %v\n%s", base, shErr, string(shOut))
+			}
+			vmOut, vmErr := exec.Command(animaBin, "run", exPath).CombinedOutput()
+			if vmErr != nil {
+				t.Fatalf("go vm %s failed: %v\n%s", base, vmErr, string(vmOut))
+			}
+			if !bytes.Equal(shOut, vmOut) {
+				t.Fatalf("parity mismatch on %s:\n--- selfhost ---\n%s\n--- go vm ---\n%s", base, string(shOut), string(vmOut))
+			}
+		})
+	}
+}

@@ -1,0 +1,42 @@
+# selfhost/animac.anm — Self-Hosted Anima Compiler Driver
+# Pipeline: lexer -> parser_ast -> loader -> sema -> cgen -> C11 source output.
+#
+# Usage:
+#   animac emit-c <input.anm> <output.c> <runtime_header.h>
+#   animac check <input.anm>
+
+import std.cli as cli
+import std.fs as fs
+import "./loader.anm" as loader
+import "./sema.anm" as sema
+import "./cgen.anm" as cgen
+
+def cmd_check(path: str) -> Result[int, str]:
+    a = loader.load_file(path)?
+    info = sema.check_program(a)
+    if len(info.errors) > 0:
+        for e in info.errors:
+            print(f"error: {e.msg}")
+        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+    print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
+    return Ok(0)
+
+def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
+    a = loader.load_file(in_path)?
+    info = sema.check_program(a)
+    if len(info.errors) > 0:
+        for e in info.errors:
+            print(f"error: {e.msg}")
+        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+    rt_hdr = fs.read_text(runtime_path)?
+    c_src = cgen.emit_c(a, info, rt_hdr)?
+    _w = fs.write_atomic(out_path, c_src)?
+    return Ok(0)
+
+def main() -> Result[int, str]:
+    args = cli.args()
+    if len(args) >= 5 and args[1] == "emit-c":
+        return cmd_emit_c(args[2], args[3], args[4])
+    if len(args) >= 3 and args[1] == "check":
+        return cmd_check(args[2])
+    return Err("usage: animac emit-c <input.anm> <output.c> <runtime.h> | animac check <input.anm>")
