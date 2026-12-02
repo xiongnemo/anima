@@ -448,7 +448,7 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
         if fn_name == "Session":
             return "handle:requests.Session"
         if fn_name == "gather":
-            return "list[Result[any,str]]"
+            return "list[any]"
         return "any"
     if mod_path == "std.concurrent":
         if fn_name == "ThreadPool":
