@@ -274,6 +274,224 @@ def rewrite_type_name(
         return Ok(f"{prefix}{tname}")
     return Ok(tname)
 
+def collect_pat_locals(sub: ast.ProgramArena, pid: int, mut locs: map[str, bool], fuel: ModFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or pid < 0 or pid >= len(sub.pats):
+        return 0
+    pt = sub.pats[pid]
+    if pt.kind == "var" and pt.name != "" and pt.name != "_":
+        locs[pt.name] = True
+        return 0
+    if pt.kind == "variant":
+        st = pt.fields_start
+        ln = pt.fields_len
+        if st >= 0 and ln >= 0 and st <= len(sub.pat_ids) and ln <= len(sub.pat_ids) - st and ln <= 64:
+            i: int[0..64] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.pat_ids):
+                    _r = collect_pat_locals(sub, sub.pat_ids[st + i], mut locs, fuel - 1)
+                i = i + 1
+    return 0
+
+def collect_stmt_list_locals(sub: ast.ProgramArena, start: int, count: int, mut locs: map[str, bool], fuel: ModFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or start < 0 or count <= 0 or start > len(sub.stmt_ids) or count > len(sub.stmt_ids) - start or count > 10_000:
+        return 0
+    i: int[0..10_000] = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start + i >= 0 and start + i < len(sub.stmt_ids):
+            sid = sub.stmt_ids[start + i]
+            if sid >= 0 and sid < len(sub.stmts):
+                st = sub.stmts[sid]
+                if (st.kind == "let" or st.kind == "for") and st.name != "" and st.name != "_":
+                    locs[st.name] = True
+                if st.kind == "if":
+                    bst = st.body_start
+                    bln = st.body_len
+                    if bst >= 0 and bln >= 0 and bst <= len(sub.if_branches) and bln <= len(sub.if_branches) - bst and bln <= 1000:
+                        j: int[0..1000] = 0
+                        while j < bln:
+                            invariant: j >= 0 and j <= bln
+                            decreases: bln - j
+                            if bst + j >= 0 and bst + j < len(sub.if_branches):
+                                br = sub.if_branches[bst + j]
+                                _r = collect_stmt_list_locals(sub, br.body_start, br.body_len, mut locs, fuel - 1)
+                            j = j + 1
+                    if st.else_len > 0:
+                        _r = collect_stmt_list_locals(sub, st.else_start, st.else_len, mut locs, fuel - 1)
+                elif st.kind == "while" or st.kind == "for":
+                    _r = collect_stmt_list_locals(sub, st.body_start, st.body_len, mut locs, fuel - 1)
+                elif st.kind == "match":
+                    ast_s = st.body_start
+                    aln = st.body_len
+                    if ast_s >= 0 and aln >= 0 and ast_s <= len(sub.match_arms) and aln <= len(sub.match_arms) - ast_s and aln <= 1000:
+                        j: int[0..1000] = 0
+                        while j < aln:
+                            invariant: j >= 0 and j <= aln
+                            decreases: aln - j
+                            if ast_s + j >= 0 and ast_s + j < len(sub.match_arms):
+                                arm = sub.match_arms[ast_s + j]
+                                _p = collect_pat_locals(sub, arm.pat, mut locs, fuel - 1)
+                                _r = collect_stmt_list_locals(sub, arm.body_start, arm.body_len, mut locs, fuel - 1)
+                            j = j + 1
+        i = i + 1
+    return 0
+
+def mark_shadowed_expr(sub: ast.ProgramArena, eid: int, locs: map[str, bool], mut shadowed: map[int, bool], fuel: ModFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(sub.exprs):
+        return 0
+    ex = sub.exprs[eid]
+    ek = ex.kind
+    if ek == "ident":
+        if ex.op in locs:
+            shadowed[eid] = True
+        return 0
+    if ex.left >= 0:
+        _r = mark_shadowed_expr(sub, ex.left, locs, mut shadowed, fuel - 1)
+    if ex.right >= 0:
+        _r = mark_shadowed_expr(sub, ex.right, locs, mut shadowed, fuel - 1)
+    if ek == "call" or ek == "run_workflow":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.call_args) and ln <= len(sub.call_args) - st and ln <= 64:
+            i: int[0..64] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.call_args):
+                    _r = mark_shadowed_expr(sub, sub.call_args[st + i].val, locs, mut shadowed, fuel - 1)
+                i = i + 1
+    elif ek == "list":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.expr_ids) and ln <= len(sub.expr_ids) - st and ln <= 1000:
+            i: int[0..1000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.expr_ids):
+                    _r = mark_shadowed_expr(sub, sub.expr_ids[st + i], locs, mut shadowed, fuel - 1)
+                i = i + 1
+    elif ek == "fstr":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.fstr_parts) and ln <= len(sub.fstr_parts) - st and ln <= 1000:
+            i: int[0..1000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.fstr_parts):
+                    fp = sub.fstr_parts[st + i]
+                    if fp.is_expr:
+                        _r = mark_shadowed_expr(sub, fp.expr_id, locs, mut shadowed, fuel - 1)
+                i = i + 1
+    elif ek == "map":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.map_entries) and ln <= len(sub.map_entries) - st and ln <= 1000:
+            i: int[0..1000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.map_entries):
+                    me = sub.map_entries[st + i]
+                    _r = mark_shadowed_expr(sub, me.key, locs, mut shadowed, fuel - 1)
+                    _r = mark_shadowed_expr(sub, me.val, locs, mut shadowed, fuel - 1)
+                i = i + 1
+    elif ek == "with":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.with_fields) and ln <= len(sub.with_fields) - st and ln <= 1000:
+            i: int[0..1000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.with_fields):
+                    _r = mark_shadowed_expr(sub, sub.with_fields[st + i].val, locs, mut shadowed, fuel - 1)
+                i = i + 1
+    elif ek == "match":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(sub.match_arms) and ln <= len(sub.match_arms) - st and ln <= 1000:
+            i: int[0..1000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(sub.match_arms):
+                    arm = sub.match_arms[st + i]
+                    _r = mark_shadowed_expr(sub, arm.guard, locs, mut shadowed, fuel - 1)
+                    _r = mark_shadowed_expr(sub, arm.val, locs, mut shadowed, fuel - 1)
+                i = i + 1
+    return 0
+
+def mark_shadowed_stmt_list(sub: ast.ProgramArena, start: int, count: int, locs: map[str, bool], mut shadowed: map[int, bool], fuel: ModFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or start < 0 or count <= 0 or start > len(sub.stmt_ids) or count > len(sub.stmt_ids) - start or count > 10_000:
+        return 0
+    i: int[0..10_000] = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start + i >= 0 and start + i < len(sub.stmt_ids):
+            sid = sub.stmt_ids[start + i]
+            if sid >= 0 and sid < len(sub.stmts):
+                st = sub.stmts[sid]
+                if st.expr1 >= 0:
+                    _r = mark_shadowed_expr(sub, st.expr1, locs, mut shadowed, fuel - 1)
+                if st.expr2 >= 0:
+                    _r = mark_shadowed_expr(sub, st.expr2, locs, mut shadowed, fuel - 1)
+                if st.expr3 >= 0:
+                    _r = mark_shadowed_expr(sub, st.expr3, locs, mut shadowed, fuel - 1)
+                if st.kind == "if":
+                    bst = st.body_start
+                    bln = st.body_len
+                    if bst >= 0 and bln >= 0 and bst <= len(sub.if_branches) and bln <= len(sub.if_branches) - bst and bln <= 1000:
+                        j: int[0..1000] = 0
+                        while j < bln:
+                            invariant: j >= 0 and j <= bln
+                            decreases: bln - j
+                            if bst + j >= 0 and bst + j < len(sub.if_branches):
+                                br = sub.if_branches[bst + j]
+                                _r = mark_shadowed_expr(sub, br.cond, locs, mut shadowed, fuel - 1)
+                                _r = mark_shadowed_stmt_list(sub, br.body_start, br.body_len, locs, mut shadowed, fuel - 1)
+                            j = j + 1
+                    if st.else_len > 0:
+                        _r = mark_shadowed_stmt_list(sub, st.else_start, st.else_len, locs, mut shadowed, fuel - 1)
+                elif st.kind == "while":
+                    ist = st.else_start
+                    iln = st.else_len
+                    if ist >= 0 and iln >= 0 and ist <= len(sub.expr_ids) and iln <= len(sub.expr_ids) - ist and iln <= 1000:
+                        j: int[0..1000] = 0
+                        while j < iln:
+                            invariant: j >= 0 and j <= iln
+                            decreases: iln - j
+                            if ist + j >= 0 and ist + j < len(sub.expr_ids):
+                                _r = mark_shadowed_expr(sub, sub.expr_ids[ist + j], locs, mut shadowed, fuel - 1)
+                            j = j + 1
+                    _r = mark_shadowed_stmt_list(sub, st.body_start, st.body_len, locs, mut shadowed, fuel - 1)
+                elif st.kind == "for":
+                    _r = mark_shadowed_stmt_list(sub, st.body_start, st.body_len, locs, mut shadowed, fuel - 1)
+                elif st.kind == "match":
+                    ast_s = st.body_start
+                    aln = st.body_len
+                    if ast_s >= 0 and aln >= 0 and ast_s <= len(sub.match_arms) and aln <= len(sub.match_arms) - ast_s and aln <= 1000:
+                        j: int[0..1000] = 0
+                        while j < aln:
+                            invariant: j >= 0 and j <= aln
+                            decreases: aln - j
+                            if ast_s + j >= 0 and ast_s + j < len(sub.match_arms):
+                                arm = sub.match_arms[ast_s + j]
+                                _r = mark_shadowed_expr(sub, arm.guard, locs, mut shadowed, fuel - 1)
+                                _r = mark_shadowed_stmt_list(sub, arm.body_start, arm.body_len, locs, mut shadowed, fuel - 1)
+                            j = j + 1
+        i = i + 1
+    return 0
+
 def merge_module_arena(
     out: ast.ProgramArena,
     sub: ast.ProgramArena,
@@ -384,18 +602,70 @@ def merge_module_arena(
     for pi in sub.pat_ids:
         m_pat_ids = m_pat_ids.append(off_id(pi, pat_off))
 
-    # 4. Collect local variable names bound inside statements/params so we never mangle shadowed locals
-    local_vars: map[str, bool] = {}
-    for pm in sub.params:
-        local_vars[pm.name] = True
-    for st in sub.stmts:
-        if (st.kind == "let" or st.kind == "for") and st.name != "" and st.name != "_":
-            local_vars[st.name] = True
-    for pt in sub.pats:
-        if pt.kind == "var" and pt.name != "" and pt.name != "_":
-            local_vars[pt.name] = True
+    # 4. Collect per-function/per-entity local bindings so shadowing never leaks across declarations
+    shadowed_exprs: map[int, bool] = {}
+    for d in sub.decls:
+        if d.kind == "def":
+            fn_locs: map[str, bool] = {}
+            pst = d.params_start
+            pln = d.params_len
+            if pst >= 0 and pln >= 0 and pst <= len(sub.params) and pln <= len(sub.params) - pst and pln <= 64:
+                pi: int[0..64] = 0
+                while pi < pln:
+                    invariant: pi >= 0 and pi <= pln
+                    decreases: pln - pi
+                    if pst + pi >= 0 and pst + pi < len(sub.params):
+                        fn_locs[sub.params[pst + pi].name] = True
+                    pi = pi + 1
+            _cl = collect_stmt_list_locals(sub, d.body_start, d.body_len, mut fn_locs, 48)
+            qst = d.req_start
+            qln = d.req_len
+            if qst >= 0 and qln >= 0 and qst <= len(sub.expr_ids) and qln <= len(sub.expr_ids) - qst and qln <= 1000:
+                qi: int[0..1000] = 0
+                while qi < qln:
+                    invariant: qi >= 0 and qi <= qln
+                    decreases: qln - qi
+                    if qst + qi >= 0 and qst + qi < len(sub.expr_ids):
+                        _ms = mark_shadowed_expr(sub, sub.expr_ids[qst + qi], fn_locs, mut shadowed_exprs, 48)
+                    qi = qi + 1
+            est = d.ens_start
+            eln = d.ens_len
+            if est >= 0 and eln >= 0 and est <= len(sub.expr_ids) and eln <= len(sub.expr_ids) - est and eln <= 1000:
+                ei2: int[0..1000] = 0
+                while ei2 < eln:
+                    invariant: ei2 >= 0 and ei2 <= eln
+                    decreases: eln - ei2
+                    if est + ei2 >= 0 and est + ei2 < len(sub.expr_ids):
+                        _ms = mark_shadowed_expr(sub, sub.expr_ids[est + ei2], fn_locs, mut shadowed_exprs, 48)
+                    ei2 = ei2 + 1
+            if d.decreases_id >= 0:
+                _ms = mark_shadowed_expr(sub, d.decreases_id, fn_locs, mut shadowed_exprs, 48)
+            _ms = mark_shadowed_stmt_list(sub, d.body_start, d.body_len, fn_locs, mut shadowed_exprs, 48)
+        elif d.kind == "entity":
+            ent_locs: map[str, bool] = {}
+            fst = d.fields_start
+            fln = d.fields_len
+            if fst >= 0 and fln >= 0 and fst <= len(sub.fields) and fln <= len(sub.fields) - fst and fln <= 1000:
+                fi: int[0..1000] = 0
+                while fi < fln:
+                    invariant: fi >= 0 and fi <= fln
+                    decreases: fln - fi
+                    if fst + fi >= 0 and fst + fi < len(sub.fields):
+                        ent_locs[sub.fields[fst + fi].name] = True
+                    fi = fi + 1
+            ist = d.req_start
+            iln = d.req_len
+            if ist >= 0 and iln >= 0 and ist <= len(sub.expr_ids) and iln <= len(sub.expr_ids) - ist and iln <= 1000:
+                ii: int[0..1000] = 0
+                while ii < iln:
+                    invariant: ii >= 0 and ii <= iln
+                    decreases: iln - ii
+                    if ist + ii >= 0 and ist + ii < len(sub.expr_ids):
+                        _ms = mark_shadowed_expr(sub, sub.expr_ids[ist + ii], ent_locs, mut shadowed_exprs, 48)
+                    ii = ii + 1
 
     # 5. Expressions (rewrite alias.sym -> __modN__sym, own module symbols, std alias rewrites)
+    cur_ei: int[0..1_000_000] = 0
     for ex in sub.exprs:
         ek = ex.kind
         eop = ex.op
@@ -437,7 +707,7 @@ def merge_module_arena(
         elif ek == "ident":
             if eop in std_alias_rewrite:
                 eop = std_alias_rewrite[eop]
-            elif not is_root and (eop in own_syms) and not (eop in local_vars):
+            elif not is_root and (eop in own_syms) and not (cur_ei in shadowed_exprs):
                 eop = f"{prefix}{eop}"
         elif ek == "run_workflow":
             eop = rewrite_type_name(eop, prefix, is_root, own_syms, local_alias_path, loaded_prefix, loaded_exports)?
@@ -456,6 +726,8 @@ def merge_module_arena(
             line=ex.line,
             col=ex.col
         ))
+        if cur_ei < 999_999:
+            cur_ei = cur_ei + 1
 
     for ei in sub.expr_ids:
         m_expr_ids = m_expr_ids.append(off_id(ei, expr_off))
