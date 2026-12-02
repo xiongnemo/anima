@@ -95,3 +95,22 @@ func TestSparkCodeIgnoresFunctionName(t *testing.T) {
 		t.Fatalf("expected spark_postcondition, got %q (%+v)", rep.Diagnostics[0].Code, rep.Diagnostics[0])
 	}
 }
+
+func TestLTSCodePrefersLTLOverActionName(t *testing.T) {
+	rep := Check("ltl_action.anm", `machine M:
+    state S0:
+        on deadlock -> S0
+
+system S:
+    compose:
+        m: M
+    check:
+        ltl: never deadlock
+`)
+	if rep.OK || len(rep.Diagnostics) == 0 {
+		t.Fatalf("expected LTL failure: %+v", rep)
+	}
+	if rep.Diagnostics[0].Code != "lts_ltl" {
+		t.Fatalf("expected lts_ltl, got %q (%+v)", rep.Diagnostics[0].Code, rep.Diagnostics[0])
+	}
+}

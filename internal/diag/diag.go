@@ -342,15 +342,15 @@ func sparkCode(vcName string) string {
 }
 
 func ltsCode(violation string) string {
-	v := strings.ToUpper(violation)
+	v := strings.ToUpper(strings.TrimSpace(violation))
 	switch {
-	case strings.Contains(v, "DEADLOCK"):
-		return "lts_deadlock"
-	case strings.Contains(v, "PROGRESS"):
-		return "lts_progress"
-	case strings.Contains(v, "LTL"):
+	case strings.HasPrefix(v, "LTL"):
 		return "lts_ltl"
-	case strings.Contains(v, "PROPERTY") || strings.Contains(v, "SAFETY") || strings.Contains(v, "ERROR"):
+	case strings.HasPrefix(v, "DEADLOCK"):
+		return "lts_deadlock"
+	case strings.HasPrefix(v, "PROGRESS"):
+		return "lts_progress"
+	case strings.HasPrefix(v, "SAFETY") || strings.HasPrefix(v, "PROPERTY") || strings.Contains(v, "ERROR"):
 		return "lts_safety"
 	}
 	return "lts_check_failed"
