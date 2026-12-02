@@ -165,7 +165,7 @@ property SafeGate:
 
 system GateSys:
     compose:
-        w: SyncFlow
+        w: SyncFlow / {Gate.lock -> g.lock, Gate.unlock -> g.unlock}
         g: Gate
     check:
         deadlock_free

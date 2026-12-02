@@ -302,6 +302,24 @@ func (r *rewriter) qualifyOwn(name string) string {
 	return r.prefix + name
 }
 
+func (r *rewriter) tryQualifyRelabelPrefix(prefix string, instMod *loadedModule) (string, bool) {
+	if dot := strings.IndexByte(prefix, '.'); dot > 0 {
+		alias := prefix[:dot]
+		sym := prefix[dot+1:]
+		if mod, ok := r.localAliases[alias]; ok && mod.exports[sym] {
+			return mod.prefix + sym, true
+		}
+		return prefix, false
+	}
+	if r.ownSymbols[prefix] {
+		return r.qualifyOwn(prefix), true
+	}
+	if instMod != nil && instMod.exports[prefix] {
+		return instMod.prefix + prefix, true
+	}
+	return prefix, false
+}
+
 func (r *rewriter) resolveQualifiedName(span ast.Span, name string) (string, error) {
 	if idx := strings.IndexByte(name, '.'); idx > 0 {
 		alias := name[:idx]
@@ -455,11 +473,26 @@ func (r *rewriter) rewriteDecl(d ast.Decl) error {
 	case *ast.SystemDecl:
 		decl.Name = r.qualifyOwn(decl.Name)
 		for i := range decl.Instances {
-			q, err := r.resolveQualifiedName(decl.Instances[i].Span, decl.Instances[i].TypeName)
+			origType := decl.Instances[i].TypeName
+			q, err := r.resolveQualifiedName(decl.Instances[i].Span, origType)
 			if err != nil {
 				return err
 			}
 			decl.Instances[i].TypeName = q
+			var instMod *loadedModule
+			if dot := strings.IndexByte(origType, '.'); dot > 0 {
+				instMod = r.localAliases[origType[:dot]]
+			}
+			for j := range decl.Instances[i].Relabels {
+				from := decl.Instances[i].Relabels[j].From
+				if dot := strings.LastIndexByte(from, '.'); dot > 0 {
+					prefix := from[:dot]
+					act := from[dot+1:]
+					if qp, ok := r.tryQualifyRelabelPrefix(prefix, instMod); ok {
+						decl.Instances[i].Relabels[j].From = qp + "." + act
+					}
+				}
+			}
 		}
 		for i := range decl.Checks {
 			if decl.Checks[i].Target != "" {
