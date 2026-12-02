@@ -17,8 +17,18 @@ on:
         type: boolean
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
+      - "site/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
   push:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
+      - "site/**"
+      - "README.md"
+      - ".github/workflows/pages.yml"
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
 

@@ -131,7 +131,8 @@ code, pre {
   text-decoration: none;
 }
 
-.theme-btn {
+.theme-btn,
+.lang-btn {
   background: var(--bg-elev);
   border: 1px solid var(--border);
   color: var(--text-muted);
@@ -140,10 +141,15 @@ code, pre {
   cursor: pointer;
   font-size: 0.84rem;
   font-family: var(--font-sans);
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.2;
 }
-.theme-btn:hover {
+.theme-btn:hover,
+.lang-btn:hover {
   border-color: var(--border-strong);
   color: var(--text);
+  text-decoration: none;
 }
 
 /* Containers */

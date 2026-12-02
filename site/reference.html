@@ -17,9 +17,12 @@
       <nav class="nav-links">
         <a href="./index.html#quickstart">Quick Start</a>
         <a href="./index.html#kernels">Kernels</a>
+        <a href="./index.html#examples">Examples</a>
         <a href="./reference.html" class="active">Language Reference</a>
+        <a href="./stdlib.html">Standard Library</a>
         <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="./zh/reference.html" data-lang-switch="zh" lang="zh-CN">中文</a>
         <button class="theme-btn" type="button" data-theme-toggle>Light</button>
       </nav>
     </div>
@@ -343,18 +346,19 @@ model FileSystem:
 
       <section id="stdlib" class="section-block">
         <h2>13. Standard library</h2>
+        <p>Full module-by-module signatures, bounds obligations, and ownership rules live in the <a href="./stdlib.html">Standard Library Reference</a>.</p>
         <table>
           <thead><tr><th>Module</th><th>Highlights</th></tr></thead>
           <tbody>
-            <tr><td><code>std.fp</code> (prelude)</td><td><code>map</code>, <code>filter</code>, <code>fold</code>, <code>take</code>, <code>drop</code>, <code>any</code>, <code>all</code>, <code>sum</code>, <code>count</code>, <code>reverse</code>, <code>unwrap_or</code>, <code>and_then</code>, <code>len</code>, <code>str</code>, <code>abs</code>, <code>min</code>, <code>max</code>, <code>print</code>, <code>assert</code></td></tr>
-            <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code> (<code>with_lock</code>), <code>parallel_map</code></td></tr>
-            <tr><td><code>std.socket</code></td><td><code>TcpListener</code>, <code>TcpStream</code> (<code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>), <code>UdpSocket</code></td></tr>
-            <tr><td><code>std.requests</code></td><td>HTTP/HTTPS client (<code>get</code>, <code>post</code>, <code>request</code>)</td></tr>
-            <tr><td><code>std.json</code></td><td><code>encode</code>, <code>decode</code> (checks entity invariants &amp; <code>rel</code> bounds)</td></tr>
-            <tr><td><code>std.bytes</code></td><td>Immutable <code>ByteView</code> (<code>from_str</code>, <code>u16_be</code>, <code>u32_be</code>, <code>concat</code>, <code>slice</code>, <code>read_u8/u16_be/u32_be</code>, <code>to_hex</code>, <code>to_base64</code>)</td></tr>
-            <tr><td><code>std.crypto</code></td><td><code>sha1</code>, <code>sha256</code>, <code>hmac_sha256</code>, <code>random_bytes</code></td></tr>
-            <tr><td><code>std.fs</code></td><td><code>read_text</code>, <code>write_text</code>, <code>exists</code>, <code>open</code> (<code>File</code>)</td></tr>
-            <tr><td><code>std.cli</code>, <code>std.time</code></td><td><code>args()</code>, <code>env(name)</code>, <code>now_ms()</code>, <code>sleep_ms(ms)</code></td></tr>
+            <tr><td><code>std.fp</code> (prelude)</td><td><code>map</code>, <code>filter</code>, <code>fold</code>, <code>sum</code>, <code>zip</code>, <code>take</code>, <code>drop</code>, <code>find</code>, <code>any</code>, <code>all</code>, <code>flat_map</code>, <code>filter_ok</code>, <code>unwrap_or</code>, <code>and_then</code>, <code>abs</code>, <code>min</code>, <code>max</code>, <code>str</code>, <code>len</code>, <code>assert</code>, <code>print</code></td></tr>
+            <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>, <code>Channel</code>, <code>Mutex</code> (<code>with_lock</code>), <code>Semaphore</code>, <code>Future</code>, <code>parallel_map</code></td></tr>
+            <tr><td><code>std.socket</code></td><td><code>listen_tcp</code>, <code>connect_tcp</code>, <code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>, <code>bind_udp</code>, <code>send_to</code>/<code>recv_from</code></td></tr>
+            <tr><td><code>std.requests</code></td><td>HTTP/HTTPS client (<code>get</code>, <code>post</code>, <code>Session</code>, <code>get_async</code>, <code>gather</code>)</td></tr>
+            <tr><td><code>std.json</code></td><td><code>encode</code>, <code>decode</code>, <code>decode[Entity]</code> (checks entity invariants &amp; <code>rel</code> bounds)</td></tr>
+            <tr><td><code>std.bytes</code></td><td>Immutable <code>ByteView</code> (<code>from_str</code>, <code>from_hex</code>, <code>u8</code>/<code>u16_be</code>/<code>u32_be</code>, <code>random</code>, <code>concat</code>, <code>slice</code>, <code>read_u8</code>/<code>u16_be</code>/<code>u32_be</code>, <code>to_hex</code>, <code>to_str</code>)</td></tr>
+            <tr><td><code>std.crypto</code></td><td><code>sha256</code>, <code>hmac_sha256</code>, <code>constant_time_eq</code></td></tr>
+            <tr><td><code>std.fs</code></td><td><code>open</code> (<code>File</code>), <code>read_text</code>, <code>write_atomic</code></td></tr>
+            <tr><td><code>std.cli</code>, <code>std.time</code></td><td><code>cli.args()</code>, <code>cli.env_get(name)</code>, <code>time.now_ms()</code>, <code>time.sleep_ms(ms)</code></td></tr>
           </tbody>
         </table>
       </section>
@@ -385,6 +389,7 @@ anima version</code></pre>
       <div>Anima Language Reference</div>
       <div>
         <a href="./index.html">Home &amp; Quick Start</a> ·
+        <a href="./stdlib.html">Standard Library</a> ·
         <a href="https://github.com/xiongnemo/anima/tree/main/docs" target="_blank" rel="noopener">All Markdown Docs</a> ·
         <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
       </div>

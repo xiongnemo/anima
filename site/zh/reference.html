@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima 语言参考</title>
+  <meta name="description" content="Anima 完整语言参考：词法与语法、精化类型、SPARK 契约、实体与关系、FSP/LTS 并发、Petri 工作流、Alloy 关系模型、分布式协议、标准库与 CLI。" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./index.html#quickstart">快速开始</a>
+        <a href="./index.html#kernels">验证核</a>
+        <a href="./index.html#examples">示例</a>
+        <a href="./reference.html" class="active">语言参考</a>
+        <a href="./stdlib.html">标准库</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="../reference.html" data-lang-switch="en" lang="en">EN</a>
+        <button class="theme-btn" type="button" data-theme-toggle>浅色</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="筛选章节（按 /）" aria-label="筛选语言参考章节" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#lexical">1. 词法结构</a></li>
+        <li><a href="#modules">2. 模块与导入</a></li>
+        <li><a href="#types">3. 类型与精化范围</a></li>
+        <li><a href="#expressions">4. 表达式与运算符</a></li>
+        <li><a href="#statements">5. 语句与控制流</a></li>
+        <li><a href="#functions">6. 函数与 SPARK 契约</a></li>
+        <li><a href="#entities">7. 实体、关系与代数类型</a></li>
+        <li><a href="#ownership">8. 所有权与 Port 协议</a></li>
+        <li><a href="#concurrency">9. 并发模型（FSP / LTS）</a></li>
+        <li><a href="#workflows">10. 工作流（Petri / WF-Net）</a></li>
+        <li><a href="#relational">11. 有界关系模型（Alloy）</a></li>
+        <li><a href="#protocols">12. 分布式协议（BMC）</a></li>
+        <li><a href="#stdlib">13. 标准库速览</a></li>
+        <li><a href="#cli">14. CLI、LSP 与诊断</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Anima 语言参考</h1>
+      <p class="section-sub">
+        Anima（<code>.anm</code>）权威参考手册：语法、类型系统、五大内置验证核、标准库与工具链 CLI。Markdown 原文：<a href="https://github.com/xiongnemo/anima/blob/main/docs/reference.md" target="_blank" rel="noopener">docs/reference.md</a>。
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        没有匹配的章节。清空搜索框即可显示全部 14 个章节。
+      </div>
+
+      <section id="lexical" class="section-block">
+        <h2>1. 词法结构</h2>
+        <ul>
+          <li><strong>编码与缩进：</strong>UTF-8 源文件，采用 Python 风格缩进（<code>INDENT</code> / <code>DEDENT</code>，推荐 4 空格；禁止 Tab 与混用缩进）。</li>
+          <li><strong>注释：</strong>以 <code>#</code> 开头的行注释，延伸至行尾。</li>
+          <li><strong>标识符：</strong>ASCII 字母或 <code>_</code> 开头，后接字母、数字或 <code>_</code>。</li>
+          <li><strong>整数字面量：</strong>有符号 64 位整数，支持十进制（<code>42</code>、<code>1_000_000</code>）、十六进制（<code>0xFF</code>）、二进制（<code>0b1010</code>）与八进制（<code>0o755</code>）。</li>
+          <li><strong>字符串与 f-string：</strong>单引号或双引号（<code>"hi\n"</code>、<code>'hi'</code>），支持 <code>\n \r \t \\ \" \' \xNN</code>（禁止 NUL 字节）。格式化字符串：<code>f"balance={acc.balance}"</code>（花括号用 <code>{{</code> / <code>}}</code> 转义）。</li>
+          <li><strong>布尔与空值：</strong><code>True</code>、<code>False</code>、<code>None</code>。</li>
+        </ul>
+        <h3>硬关键字</h3>
+        <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
+run_workflow  and  or  not  implies  True  False  None  with</code></pre>
+      </section>
+
+      <section id="modules" class="section-block">
+        <h2>2. 模块与导入</h2>
+        <p>标准库模块与本地 <code>.anm</code> 文件均在文件顶部导入。循环本地导入会被拒绝；所有导入模块在执行前联合完成全部验证。</p>
+<pre><code class="language-anima">import std.socket as sock
+import std.json as json
+import std.concurrent as conc
+import "./lexer.anm" as lex</code></pre>
+      </section>
+
+      <section id="types" class="section-block">
+        <h2>3. 类型与精化范围</h2>
+        <table>
+          <thead><tr><th>类型</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>int</code></td><td>有符号 64 位整数；算术溢出在编译期静态拒绝。</td></tr>
+            <tr><td><code>int[lo..hi]</code></td><td>精化整数范围（<code>lo &lt;= x &lt;= hi</code>），在每次声明、赋值与传参处静态证明。</td></tr>
+            <tr><td><code>bool</code></td><td>布尔类型（<code>True</code> / <code>False</code>）。</td></tr>
+            <tr><td><code>str</code></td><td>不可变 UTF-8 字符串（永不含 NUL 字节）。</td></tr>
+            <tr><td><code>unit</code></td><td>空返回类型 <code>()</code>（过程函数可省略）。</td></tr>
+            <tr><td><code>list[T]</code></td><td>可变长同构列表。</td></tr>
+            <tr><td><code>map[K, V]</code></td><td>键值映射（<code>K</code> 为 <code>int</code>、<code>str</code> 或 <code>bool</code>）。</td></tr>
+            <tr><td><code>Option[T]</code></td><td><code>Some(T)</code> 或 <code>None</code>。</td></tr>
+            <tr><td><code>Result[T, E]</code></td><td><code>Ok(T)</code> 或 <code>Err(E)</code>。</td></tr>
+            <tr><td><code>ByteView</code></td><td>不可变零拷贝字节视图（<code>std.bytes</code>）。</td></tr>
+          </tbody>
+        </table>
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+type Port  = int[1..65535]
+
+i: int[0..10] = 0
+while i &lt; 10:
+    decreases: 10 - i
+    i = i + 1</code></pre>
+      </section>
+
+      <section id="expressions" class="section-block">
+        <h2>4. 表达式与运算符</h2>
+        <table>
+          <thead><tr><th>优先级</th><th>运算符</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td><code>|&gt;</code></td><td>管道（<code>x |&gt; f(a)</code> 等价于 <code>f(x, a)</code>）</td></tr>
+            <tr><td>2</td><td><code>implies</code></td><td>布尔蕴涵</td></tr>
+            <tr><td>3–5</td><td><code>or</code>、<code>and</code>、<code>not</code></td><td>短路逻辑运算</td></tr>
+            <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>比较与成员测试</td></tr>
+            <tr><td>7</td><td><code>with</code></td><td>实体函数式拷贝更新（<code>e with { f: v }</code>）</td></tr>
+            <tr><td>8–11</td><td><code>|</code>、<code>^</code>、<code>&amp;</code>、<code>&lt;&lt; &gt;&gt;</code></td><td>位运算（移位数静态证明在 <code>0..63</code>）</td></tr>
+            <tr><td>12–13</td><td><code>+ -</code>、<code>* / %</code></td><td>算术运算（静态证明无溢出且除数 <code>!= 0</code>）</td></tr>
+            <tr><td>14–15</td><td><code>-x ~x</code>、<code>e? e[i] e.f e(...)</code></td><td>一元运算、错误传播、下标索引、成员与调用</td></tr>
+          </tbody>
+        </table>
+<pre><code class="language-anima">double = (x) =&gt; x * 2
+total = [1, -2, 3, 4]
+    |&gt; filter((x) =&gt; x &gt; 0)
+    |&gt; map((x) =&gt; x * 10)
+    |&gt; fold(0, (acc, x) =&gt; acc + x)</code></pre>
+      </section>
+
+      <section id="statements" class="section-block">
+        <h2>5. 语句与控制流</h2>
+<pre><code class="language-anima"># 有界 for 循环
+for i in 0..10:
+    total += i
+for item in items:
+    print(item)
+
+# 带不变式与终止函数的 while 循环
+while n &gt; 0:
+    invariant: n &gt;= 0
+    decreases: n
+    n = n - 1
+
+# 穷尽式 match（可作语句或表达式）
+label = match res:
+    Ok(v)  -&gt; f"ok:{v}"
+    Err(e) -&gt; f"err:{e}"</code></pre>
+      </section>
+
+      <section id="functions" class="section-block">
+        <h2>6. 函数与 SPARK 契约</h2>
+        <p>函数支持 <code>requires</code>、<code>ensures</code>、<code>decreases</code>、<code>old(...)</code> 与 <code>result</code>。所有算术运算、数组下标、Map 查找与字节切片均静态证明安全；空洞（不可满足）契约会被自动拒收。</p>
+<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    requires: acc.balance + acc.escrow &lt;= 1_000_000
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False</code></pre>
+        <ul>
+          <li><strong><code>mut</code> 参数：</strong>调用处须显式写 <code>mut arg</code>；同一语句中禁止别处再读取该变量，杜绝别名错误。</li>
+          <li><strong><code>own</code> 参数：</strong>将句柄的线性所有权转移给被调函数。</li>
+        </ul>
+      </section>
+
+      <section id="entities" class="section-block">
+        <h2>7. 实体、关系与代数类型</h2>
+<pre><code class="language-anima">entity Customer:
+    id: int[1..100_000]
+
+entity Order:
+    amount: int[1..1_000_000]
+    rel buyer  -&gt; 1 Customer
+    rel backup -&gt; 0..1 Customer
+    rel items  -&gt; 1..* LineItem
+    invariant: amount &gt; 0
+
+type Shape =
+    | Circle(radius: int[1..1000])
+    | Rect(w: int[1..1000], h: int[1..1000])
+    | Empty</code></pre>
+        <ul>
+          <li><strong>多重性：</strong><code>1 T</code> 对应 <code>T</code>；<code>0..1 T</code> 对应 <code>Option[T]</code>；<code>*</code>、<code>0..*</code>、<code>1..*</code>、<code>n</code>、<code>n..m</code>、<code>n..*</code> 对应 <code>list[T]</code>，其长度上下界在构造、更新（<code>with</code> / 赋值）与 <code>json.decode</code> 处作为实体不变式强制检查。</li>
+        </ul>
+      </section>
+
+      <section id="ownership" class="section-block">
+        <h2>8. 所有权与 Port 协议</h2>
+        <p>系统句柄（<code>TcpListener</code>、<code>TcpStream</code>、<code>UdpSocket</code>、<code>File</code>、<code>ThreadPool</code>、<code>Future[T]</code>、<code>Mutex[T]</code>）具有唯一线性所有者，必须在所有执行路径（含 <code>?</code> 提前返回路径）上关闭或转移。</p>
+<pre><code class="language-anima">port AuditLog:
+    extern def open_log() -&gt; unit
+    extern def write_entry(amt: int, ok: bool) -&gt; unit
+    extern def close_log() -&gt; unit
+    protocol:
+        state Closed:
+            on open_log -&gt; Open
+        state Open:
+            on write_entry -&gt; Open
+            on close_log -&gt; Closed</code></pre>
+      </section>
+
+      <section id="concurrency" class="section-block">
+        <h2>9. 并发模型（FSP / LTS）</h2>
+        <p>将 <code>machine</code>、<code>monitor</code>、<code>property</code> 与 <code>progress</code> 组合在 <code>system</code> 中，自动检查 <code>deadlock_free</code>、安全性、公平进展性（Tarjan SCC）与有界 FLTL（<code>ltl: always ...</code>、<code>ltl: always (a -&gt; eventually b)</code>）。可用 <code>anima export --fsp</code> 导出到 LTSA。</p>
+<pre><code class="language-anima">monitor BridgeController:
+    var red:  int[0..2] = 0
+    var blue: int[0..2] = 0
+    invariant: red == 0 or blue == 0
+    state Active:
+        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:
+            red = red + 1
+        on red_exit when red &gt; 0 -&gt; Active:
+            red = red - 1
+        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:
+            blue = blue + 1
+        on blue_exit when blue &gt; 0 -&gt; Active:
+            blue = blue - 1
+
+system SingleLaneBridge:
+    compose:
+        red:  RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+      </section>
+
+      <section id="workflows" class="section-block">
+        <h2>10. 工作流（Petri / WF-Net）</h2>
+        <p><code>workflow</code> 编译为 Workflow Net，静态检查有界性、1-安全性与 van der Aalst 健全性，并对每条分支验证 SPARK 契约与句柄所有权。通过 <code>run_workflow Name(args...)</code> 调用，可用 <code>anima export --pnml</code> 导出 ISO PNML。</p>
+<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -&gt; validate:
+        ok = lock_funds(mut acc, amt)
+
+    choice after validate:
+        when ok     -&gt; settle
+        when not ok -&gt; reject
+
+    fork settle:
+        branch vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch audit:
+            acquire slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release slot
+    join settled
+
+    step finish after settled -&gt; done:
+        return True
+    step reject -&gt; done:
+        return False</code></pre>
+      </section>
+
+      <section id="relational" class="section-block">
+        <h2>11. 有界关系模型（Alloy）</h2>
+        <p><code>model</code> 将 <code>entity</code> / <code>rel</code> 图上的 Alloy 风格关系约束（<code>scope 1..8</code>，默认 4）直接编码为 CNF，并由内置 CDCL SAT 求解器求解。</p>
+<pre><code class="language-anima">entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+    rel files   -&gt; 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)
+
+    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+
+    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files</code></pre>
+        <ul>
+          <li><strong>内置关系谓词：</strong><code>acyclic</code>、<code>irreflexive</code>、<code>reflexive</code>、<code>symmetric</code>、<code>antisymmetric</code>、<code>transitive</code>、<code>injective</code>、<code>surjective</code>、<code>functional</code>、<code>total</code>。</li>
+          <li><strong>导航与闭包：</strong><code>.r</code>、<code>.~r</code>（转置）、<code>.^r</code>（传递闭包）、<code>.*r</code>（自反传递闭包）。</li>
+          <li><strong>量词与基数：</strong><code>forall</code>/<code>all</code>、<code>exists</code>/<code>some</code>、<code>no</code>、<code>one</code>、<code>lone</code>（支持多变量 <code>forall a, b: E =&gt; ...</code>）；<code>one(S)</code>、<code>lone(S)</code>、<code>some(S)</code>、<code>no(S)</code>、<code>empty(S)</code>、<code>nonempty(S)</code>。</li>
+        </ul>
+      </section>
+
+      <section id="protocols" class="section-block">
+        <h2>12. 分布式协议（BMC）</h2>
+        <p><code>protocol</code> 在可配置网络故障模型（<code>async</code>、<code>fifo</code>、<code>drop</code>、<code>duplicate</code>、<code>reorder</code>、<code>crash</code>、<code>partition</code>）下对有限状态角色与类型化消息做确定性显式状态 BFS。状态预算 <code>max_states</code> 耗尽时会诚实报 <code>UNKNOWN</code> 失败。</p>
+<pre><code class="language-anima">protocol TwoPhaseCommit:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state yes_mask: int[0..3] = 0
+        state sent: bool = False
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
+
+    action Coordinator.send_prepare(self):
+        when not self.sent and self.phase == 0
+        self.sent = True
+        broadcast Participant: Prepare(r=0)
+
+    action Participant.vote_yes(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 1
+        send Coordinator[0]: VoteYes(from_id=self.id)
+
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):
+        when self.phase == 0
+        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)
+        if self.yes_mask == 3:
+            self.phase = 1
+            broadcast Participant: Commit(r=0)
+
+    action Participant.on_commit(self) on recv Commit(r):
+        self.phase = 2
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)
+
+    reachable CanCommit:
+        exists p in Participant: p.phase == 2</code></pre>
+      </section>
+
+      <section id="stdlib" class="section-block">
+        <h2>13. 标准库速览</h2>
+        <p>完整的逐模块函数签名、范围证明义务与所有权规则请查阅 <a href="./stdlib.html">标准库参考</a>。</p>
+        <table>
+          <thead><tr><th>模块</th><th>核心内容</th></tr></thead>
+          <tbody>
+            <tr><td><code>std.fp</code>（预导入）</td><td><code>map</code>、<code>filter</code>、<code>fold</code>、<code>sum</code>、<code>zip</code>、<code>take</code>、<code>drop</code>、<code>find</code>、<code>any</code>、<code>all</code>、<code>flat_map</code>、<code>filter_ok</code>、<code>unwrap_or</code>、<code>and_then</code>、<code>abs</code>、<code>min</code>、<code>max</code>、<code>str</code>、<code>len</code>、<code>assert</code>、<code>print</code></td></tr>
+            <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>、<code>Channel</code>、<code>Mutex</code>（<code>with_lock</code>）、<code>Semaphore</code>、<code>Future</code>、<code>parallel_map</code></td></tr>
+            <tr><td><code>std.socket</code></td><td><code>listen_tcp</code>、<code>connect_tcp</code>、<code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>、<code>bind_udp</code>、<code>send_to</code>/<code>recv_from</code></td></tr>
+            <tr><td><code>std.requests</code></td><td>HTTP/HTTPS 客户端（<code>get</code>、<code>post</code>、<code>Session</code>、<code>get_async</code>、<code>gather</code>）</td></tr>
+            <tr><td><code>std.json</code></td><td><code>encode</code>、<code>decode</code>、<code>decode[Entity]</code>（校验实体不变式与 <code>rel</code> 边界）</td></tr>
+            <tr><td><code>std.bytes</code></td><td>不可变 <code>ByteView</code>（<code>from_str</code>、<code>from_hex</code>、<code>u8</code>/<code>u16_be</code>/<code>u32_be</code>、<code>random</code>、<code>concat</code>、<code>slice</code>、<code>read_u8</code>/<code>u16_be</code>/<code>u32_be</code>、<code>to_hex</code>、<code>to_str</code>）</td></tr>
+            <tr><td><code>std.crypto</code></td><td><code>sha256</code>、<code>hmac_sha256</code>、<code>constant_time_eq</code></td></tr>
+            <tr><td><code>std.fs</code></td><td><code>open</code>（<code>File</code>）、<code>read_text</code>、<code>write_atomic</code></td></tr>
+            <tr><td><code>std.cli</code>、<code>std.time</code></td><td><code>cli.args()</code>、<code>cli.env_get(name)</code>、<code>time.now_ms()</code>、<code>time.sleep_ms(ms)</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="cli" class="section-block">
+        <h2>14. CLI、LSP 与诊断</h2>
+<pre><code>anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
+anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
+anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
+anima disasm  &lt;file.anm&gt;
+anima uml     [--format mermaid|dot] &lt;file.anm&gt;
+anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;
+anima studio  [--addr 127.0.0.1:7788] &lt;file.anm&gt;
+anima lsp
+anima stdlib
+anima version</code></pre>
+        <ul>
+          <li><strong>结构化 JSON 诊断：</strong><code>anima check --json</code> 输出 <code>anima.diagnostics/v1</code> JSON，便于 CI 与 AI 修复闭环集成。</li>
+          <li><strong>原生编译：</strong><code>anima build</code> 自动探测 <code>gcc</code>、<code>clang</code> 或 MSVC <code>cl.exe</code>（可用 <code>ANIMA_CC</code> 指定）。</li>
+          <li><strong>编辑器集成：</strong><code>anima lsp</code> 驱动通用 VS Code / VS Code Insiders / Cursor <code>.vsix</code> 插件，随每次 GitHub Release 自动发布。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Anima 语言参考</div>
+      <div>
+        <a href="./index.html">首页与快速开始</a> ·
+        <a href="./stdlib.html">标准库</a> ·
+        <a href="https://github.com/xiongnemo/anima/tree/main/docs" target="_blank" rel="noopener">全部 Markdown 文档</a> ·
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

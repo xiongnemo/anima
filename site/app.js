@@ -1,6 +1,7 @@
 (() => {
-  // 1. Theme toggle
+  // 1. Theme toggle & language helpers
   const root = document.documentElement;
+  const isZh = (root.getAttribute('lang') || '').toLowerCase().startsWith('zh');
   let saved = null;
   try {
     saved = localStorage.getItem('anima-theme');
@@ -14,7 +15,7 @@
   function updateThemeLabel() {
     if (!themeBtn) return;
     const isLight = root.getAttribute('data-theme') === 'light';
-    themeBtn.textContent = isLight ? 'Dark' : 'Light';
+    themeBtn.textContent = isZh ? (isLight ? '深色' : '浅色') : (isLight ? 'Dark' : 'Light');
   }
   updateThemeLabel();
   if (themeBtn) {
@@ -29,6 +30,23 @@
       updateThemeLabel();
     });
   }
+
+  // Language switcher: preserve hash anchor and remember preference
+  document.querySelectorAll('[data-lang-switch]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      const lang = link.getAttribute('data-lang-switch');
+      try {
+        if (lang) localStorage.setItem('anima-lang', lang);
+      } catch {
+        // Ignore storage errors when browser storage is blocked.
+      }
+      const href = link.getAttribute('href');
+      if (href && window.location.hash && !href.includes('#')) {
+        e.preventDefault();
+        window.location.href = href + window.location.hash;
+      }
+    });
+  });
 
   // 2. Tab groups
   document.querySelectorAll('[data-tabs]').forEach((group) => {
@@ -121,7 +139,7 @@
       .join('\n');
   }
 
-  document.querySelectorAll('pre > code.language-anima').forEach((el) => {
+  document.querySelectorAll('pre > code.language-anima, pre > code[data-lang="anima"]').forEach((el) => {
     const raw = el.textContent;
     el.dataset.rawCode = raw;
     el.innerHTML = highlightAnima(raw);
@@ -134,6 +152,9 @@
   );
 
   // 4. Copy buttons on code blocks
+  const copyLabels = isZh
+    ? { copy: '复制', copied: '已复制', failed: '失败' }
+    : { copy: 'Copy', copied: 'Copied', failed: 'Failed' };
   document.querySelectorAll('pre').forEach((pre) => {
     if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) return;
     const wrap = document.createElement('div');
@@ -143,17 +164,17 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'copy-btn';
-    btn.textContent = 'Copy';
+    btn.textContent = copyLabels.copy;
     btn.addEventListener('click', async () => {
       const codeEl = pre.querySelector('code');
       const text = (codeEl && codeEl.dataset.rawCode) || pre.textContent;
       try {
         await navigator.clipboard.writeText(text.trim());
-        btn.textContent = 'Copied';
-        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+        btn.textContent = copyLabels.copied;
+        setTimeout(() => { btn.textContent = copyLabels.copy; }, 1400);
       } catch {
-        btn.textContent = 'Failed';
-        setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+        btn.textContent = copyLabels.failed;
+        setTimeout(() => { btn.textContent = copyLabels.copy; }, 1400);
       }
     });
     wrap.appendChild(btn);

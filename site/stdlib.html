@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima Standard Library Reference</title>
+  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, and std.time — with formal verification guarantees." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./index.html#quickstart">Quick Start</a>
+        <a href="./index.html#kernels">Kernels</a>
+        <a href="./index.html#examples">Examples</a>
+        <a href="./reference.html">Language Reference</a>
+        <a href="./stdlib.html" class="active">Standard Library</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="./zh/stdlib.html" data-lang-switch="zh" lang="zh-CN">中文</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="Filter stdlib (press /)" aria-label="Filter standard library sections" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#overview">Overview &amp; calling rules</a></li>
+        <li><a href="#fp">1. std.fp &amp; prelude</a></li>
+        <li><a href="#concurrent">2. std.concurrent</a></li>
+        <li><a href="#socket">3. std.socket (TCP &amp; UDP)</a></li>
+        <li><a href="#requests">4. std.requests</a></li>
+        <li><a href="#json">5. std.json</a></li>
+        <li><a href="#bytes">6. std.bytes</a></li>
+        <li><a href="#crypto">7. std.crypto</a></li>
+        <li><a href="#fs">8. std.fs</a></li>
+        <li><a href="#cli-time">9. std.cli &amp; std.time</a></li>
+        <li><a href="#nul-rules">10. Cross-cutting rules</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Anima Standard Library Reference</h1>
+      <p class="section-sub">
+        Eight verified module groups with identical semantics across the Bytecode VM and Native C11 backends. Run <code>anima stdlib</code> in the CLI for a quick summary. Markdown source: <a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">docs/stdlib.md</a>.
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        No standard library sections match your filter. Press <code>Esc</code> or clear the search box.
+      </div>
+
+      <section id="overview" class="section-block">
+        <h2>Overview &amp; calling rules</h2>
+        <p>Every standard library module is imported by its <code>std.*</code> name (optionally aliased with <code>as</code>). Functions take positional arguments in exact order, with <code>timeout_ms=</code> passed as the trailing named argument where required. Optional parameters are marked <code>?</code> below.</p>
+<pre><code data-lang="anima">import std.concurrent as conc
+import std.socket as sock
+import std.requests as req
+import std.json as json
+import std.bytes as bytes
+import std.crypto as crypto
+import std.fs as fs
+import std.cli as cli
+import std.time as time</code></pre>
+        <div class="callout">
+          <strong>Compile-time proof obligations:</strong> Resource bounds (<code>workers</code>, <code>queue_cap</code>, <code>cap</code>, <code>permits</code>, <code>port</code>, <code>max_bytes</code>, <code>timeout_ms</code>, <code>ms</code>, and <code>ByteView</code> offsets/widths) are proved in range by the SPARK kernel before execution. Owned handles (<code>ThreadPool</code>, <code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>Session</code>, <code>Future</code>) are checked for single-owner cleanup on every path.
+        </div>
+      </section>
+
+      <section id="fp" class="section-block">
+        <h2>1. <code>std.fp</code> &amp; prelude</h2>
+        <p>Total-terminating higher-order combinators used as stages of the pipeline operator <code>|&gt;</code>, plus always-available built-ins.</p>
+        <table>
+          <thead><tr><th>Category</th><th>Functions</th><th>Formal guarantee</th></tr></thead>
+          <tbody>
+            <tr><td>Prelude built-ins</td><td><code>abs</code>, <code>min</code>, <code>max</code>, <code>str</code>, <code>len</code>, <code>assert</code>, <code>print</code></td><td>Type-checked and overflow-checked where applicable.</td></tr>
+            <tr><td>List pipelines</td><td><code>map</code>, <code>filter</code>, <code>fold</code>, <code>sum</code>, <code>zip</code>, <code>take</code>, <code>drop</code>, <code>find</code>, <code>any</code>, <code>all</code>, <code>flat_map</code></td><td>Guaranteed termination without <code>decreases</code>; SPARK propagates length and element bounds through <code>map</code>, <code>filter</code>, <code>take</code>, <code>drop</code>, <code>sum</code>, and adding <code>fold</code>.</td></tr>
+            <tr><td>Option / Result</td><td><code>filter_ok</code>, <code>unwrap_or</code>, <code>and_then</code></td><td>Total error/option chaining without panics.</td></tr>
+          </tbody>
+        </table>
+<pre><code data-lang="anima">def total_positive(xs: list[int[0..100]]) -&gt; int:
+    requires: len(xs) &lt;= 1000
+    return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()</code></pre>
+      </section>
+
+      <section id="concurrent" class="section-block">
+        <h2>2. <code>std.concurrent</code></h2>
+        <p>Bounded thread pools, typed channels, mutexes, semaphores, and structured parallel mapping. A <code>Channel</code>, <code>Mutex</code>, and <code>Future</code> each hold one type; a <code>ThreadPool</code> is an owned handle that must be shut down on every path.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>conc.ThreadPool</code></td><td><code>workers</code>, <code>queue_cap</code></td><td>Owned handle; must call <code>pool.shutdown()</code> on every path.</td></tr>
+            <tr><td><code>conc.Channel</code></td><td><code>cap?</code></td><td>Default <code>cap=8</code>. Write <code>conc.Channel[T](cap=1)</code> to annotate element type.</td></tr>
+            <tr><td><code>conc.Mutex</code></td><td><code>value</code></td><td>Typed mutex holding a single value.</td></tr>
+            <tr><td><code>conc.Semaphore</code></td><td><code>permits</code></td><td>Counting semaphore; <code>release()</code> adds a permit.</td></tr>
+            <tr><td><code>conc.parallel_map</code></td><td><code>xs</code>, <code>f</code></td><td>Preserves order of <code>xs</code>; at most 256 calls run concurrently.</td></tr>
+            <tr><td><code>pool.submit</code></td><td><code>task</code></td><td>Takes a 0-arg function and returns a <code>Future[T]</code>.</td></tr>
+            <tr><td><code>pool.shutdown</code></td><td>—</td><td>Drains and closes the pool.</td></tr>
+            <tr><td><code>future.await</code></td><td>—</td><td>Consumes and awaits a <code>Future[T]</code>.</td></tr>
+            <tr><td><code>ch.send</code> / <code>ch.recv</code> / <code>ch.close</code></td><td><code>value</code> / — / —</td><td>Bounded channel send, receive, and close.</td></tr>
+            <tr><td><code>m.get</code> / <code>m.set</code> / <code>m.with_lock</code></td><td>— / <code>value</code> / <code>f</code></td><td>Atomic lock-guarded read, write, or transform <code>f(v) -&gt; v2</code>.</td></tr>
+            <tr><td><code>sem.acquire</code> / <code>sem.release</code></td><td>—</td><td>Acquire or release a semaphore permit.</td></tr>
+          </tbody>
+        </table>
+        <h3>Static range proof obligations</h3>
+        <table>
+          <thead><tr><th>Argument</th><th>Required range</th><th>Obligation</th></tr></thead>
+          <tbody>
+            <tr><td><code>ThreadPool</code> <code>workers</code></td><td><code>int[1..256]</code></td><td><code>workers_bounds</code></td></tr>
+            <tr><td><code>ThreadPool</code> <code>queue_cap</code></td><td><code>int[1..65_536]</code></td><td><code>queue_cap_bounds</code></td></tr>
+            <tr><td><code>Channel</code> <code>cap</code> (default 8)</td><td><code>int[1..65_536]</code></td><td><code>cap_bounds</code></td></tr>
+            <tr><td><code>Semaphore</code> <code>permits</code></td><td><code>int[1..65_536]</code></td><td><code>permits_bounds</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="socket" class="section-block">
+        <h2>3. <code>std.socket</code> (TCP &amp; UDP)</h2>
+        <p>Owned TCP listeners, TCP streams, and UDP sockets. Every socket has one owner that closes it on every path; no use after close or move, and streams/UDP sockets cannot be shared across threads.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>sock.listen_tcp</code></td><td><code>host</code>, <code>port</code></td><td><code>port: int[0..65535]</code> (<code>port_bounds</code>). Port <code>0</code> binds an ephemeral port.</td></tr>
+            <tr><td><code>sock.connect_tcp</code></td><td><code>host</code>, <code>port</code></td><td>5s total dial timeout across resolved addresses.</td></tr>
+            <tr><td><code>listener.port</code> / <code>listener.close</code></td><td>—</td><td><code>port()</code> returns <code>int[1..65535]</code>.</td></tr>
+            <tr><td><code>listener.accept</code></td><td><code>timeout_ms=</code></td><td><code>timeout_ms: int[1..300_000]</code> (<code>timeout_bounds</code>).</td></tr>
+            <tr><td><code>stream.send_text</code></td><td><code>text</code></td><td>Sends full UTF-8 text (5s timeout) or returns <code>Err</code>.</td></tr>
+            <tr><td><code>stream.recv_text</code></td><td><code>max_bytes?</code></td><td><code>int[1..1_048_576]</code> (default 4096). Rejects NUL bytes; returns <code>Err("EOF")</code> on close.</td></tr>
+            <tr><td><code>stream.send_bytes</code></td><td><code>data</code></td><td>Sends full <code>ByteView</code> (NUL bytes allowed, 5s timeout).</td></tr>
+            <tr><td><code>stream.recv_bytes</code></td><td><code>max_bytes</code>, <code>timeout_ms=</code></td><td>Returns raw <code>ByteView</code> up to <code>max_bytes</code> (<code>1..1_048_576</code>).</td></tr>
+            <tr><td><code>stream.close</code></td><td>—</td><td>Closes TCP stream.</td></tr>
+            <tr><td><code>sock.bind_udp</code></td><td><code>host</code>, <code>port</code></td><td>Binds IPv4 (<code>0.0.0.0</code>) or IPv6 (<code>::</code>); rejects multicast addresses.</td></tr>
+            <tr><td><code>udp.port</code> / <code>udp.close</code></td><td>—</td><td><code>port()</code> returns <code>int[1..65535]</code>.</td></tr>
+            <tr><td><code>udp.send_to</code></td><td><code>data</code>, <code>host</code>, <code>port</code></td><td><code>data: ByteView</code>, <code>port: int[1..65535]</code> (<code>port_bounds</code>). Returns bytes sent.</td></tr>
+            <tr><td><code>udp.recv_from</code></td><td><code>max_bytes</code>, <code>timeout_ms=</code></td><td><code>max_bytes: int[1..65535]</code>; returns <code>Result[sock.Datagram, str]</code>.</td></tr>
+          </tbody>
+        </table>
+        <h3><code>sock.Datagram</code> fields</h3>
+        <table>
+          <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
+          <tbody>
+            <tr><td><code>data</code></td><td><code>bytes.ByteView</code></td><td>Received payload (may be empty; prove reads under <code>d.data.len()</code> checks).</td></tr>
+            <tr><td><code>host</code></td><td><code>str</code></td><td>Sender IP address text (without IPv6 zone).</td></tr>
+            <tr><td><code>port</code></td><td><code>int[0..65535]</code></td><td>Sender port (guard replies with <code>d.port &gt; 0</code>).</td></tr>
+            <tr><td><code>ip</code></td><td><code>bytes.ByteView</code></td><td>4 raw bytes on IPv4, 16 raw bytes on IPv6.</td></tr>
+          </tbody>
+        </table>
+<pre><code data-lang="anima">import std.socket as sock
+import std.bytes as bytes
+
+match sock.bind_udp("127.0.0.1", 0):
+    Ok(s) -&gt;
+        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):
+            Ok(sent) -&gt;
+                match s.recv_from(1500, timeout_ms=500):
+                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())
+                    Err(e) -&gt; print(e)
+            Err(e) -&gt; print(e)
+        s.close()
+    Err(e) -&gt; print(e)</code></pre>
+      </section>
+
+      <section id="requests" class="section-block">
+        <h2>4. <code>std.requests</code></h2>
+        <p>Synchronous and asynchronous HTTP/1.x &amp; HTTPS client with identical URL parsing, TLS 1.2+ certificate verification, and error messages across VM and Native C11.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>req.get</code></td><td><code>url</code>, <code>timeout_ms=</code></td><td><code>timeout_ms: int[1..300_000]</code> (mandatory, <code>timeout_bounds</code>).</td></tr>
+            <tr><td><code>req.post</code></td><td><code>url</code>, <code>body</code>, <code>timeout_ms=</code></td><td>Sends <code>Content-Length</code> and (when non-empty) <code>Content-Type: application/json</code>.</td></tr>
+            <tr><td><code>req.Session</code></td><td><code>pool_size?</code></td><td><code>pool_size: int[1..256]</code> (default 4, <code>pool_size_bounds</code>). Close with <code>sess.close()</code>.</td></tr>
+            <tr><td><code>sess.get</code> / <code>sess.get_async</code></td><td><code>url</code>, <code>timeout_ms=</code></td><td><code>get_async</code> returns a <code>Future</code> that must be awaited or passed to <code>gather</code> on every path.</td></tr>
+            <tr><td><code>sess.post</code></td><td><code>url</code>, <code>body</code>, <code>timeout_ms=</code></td><td>POST request via session.</td></tr>
+            <tr><td><code>sess.close</code></td><td>—</td><td>Closes the session handle.</td></tr>
+            <tr><td><code>req.gather</code></td><td><code>futures</code></td><td>Awaits a list of async request futures in order.</td></tr>
+          </tbody>
+        </table>
+        <ul>
+          <li><strong>No silent redirects:</strong> 3xx responses are returned directly with their status code.</li>
+          <li><strong>TLS verification:</strong> Enforces TLS 1.2+, certificate hostname/IP match, validity dates, and system trust store (plus <code>SSL_CERT_FILE</code> / <code>SSL_CERT_DIR</code> on both backends).</li>
+          <li><strong>Strict timeout liveness:</strong> DNS lookup, TCP connect, TLS handshake, headers, and body read all share <code>timeout_ms</code>.</li>
+        </ul>
+      </section>
+
+      <section id="json" class="section-block">
+        <h2>5. <code>std.json</code></h2>
+        <p>RFC 8259 JSON encoder and decoder with identical parser and error offsets across both backends, plus typed schema-and-invariant boundary decoding.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>json.encode</code></td><td><code>value</code></td><td>Deterministic sorted object keys; <code>Some(x)</code> &rarr; <code>x</code>, <code>None</code> &rarr; <code>null</code>; HTML/control escapes match Go <code>encoding/json</code>.</td></tr>
+            <tr><td><code>json.decode</code></td><td><code>text</code></td><td>Untyped RFC 8259 decode (integers must fit <code>int64</code>; nesting &le; 1000).</td></tr>
+            <tr><td><code>json.decode[Entity]</code></td><td><code>text</code></td><td>Validates every field type, every <code>int[lo..hi]</code> bound, every <code>rel</code> multiplicity bound, and the entity <code>invariant</code> at the boundary.</td></tr>
+          </tbody>
+        </table>
+<pre><code data-lang="anima">import std.json as json
+
+entity Order:
+    id: str
+    qty: int[1..1000]
+    invariant: qty &gt;= 1
+
+match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):
+    Ok(o) -&gt; print(json.encode(o))
+    Err(e) -&gt; print(e)</code></pre>
+      </section>
+
+      <section id="bytes" class="section-block">
+        <h2>6. <code>std.bytes</code></h2>
+        <p>Immutable <code>ByteView</code> for zero-copy binary protocol parsing and construction. Every read and slice is statically proved in bounds by SPARK (AoRTE), and every integer encoder proves its value fits its width.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Bounds / Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>bytes.from_str</code> / <code>bytes.from_hex</code></td><td><code>text</code> / <code>hex</code></td><td>Build view from UTF-8 text or hex string (<code>from_hex</code> returns <code>Result</code>).</td></tr>
+            <tr><td><code>bytes.u8</code> / <code>u16_be</code> / <code>u32_be</code></td><td><code>value</code></td><td>Proved in <code>int[0..255]</code>, <code>int[0..65535]</code>, <code>int[0..4_294_967_295]</code> (<code>value_bounds</code>).</td></tr>
+            <tr><td><code>bytes.random</code></td><td><code>n</code></td><td><code>n: int[0..65536]</code> (<code>n_bounds</code>) from OS CSPRNG.</td></tr>
+            <tr><td><code>bv.len</code></td><td>—</td><td>Returns exact length (tracked symbolically by SPARK).</td></tr>
+            <tr><td><code>bv.read_u8</code> / <code>read_u16_be</code> / <code>read_u32_be</code></td><td><code>offset</code></td><td>Proved <code>0 &lt;= offset</code> and <code>offset + width &lt;= bv.len()</code>.</td></tr>
+            <tr><td><code>bv.slice</code></td><td><code>lo</code>, <code>hi</code></td><td>Proved <code>0 &lt;= lo &lt;= hi &lt;= bv.len()</code>.</td></tr>
+            <tr><td><code>bv.concat</code></td><td><code>other</code></td><td>Returns new <code>ByteView</code> of length <code>bv.len() + other.len()</code>.</td></tr>
+            <tr><td><code>bv.to_hex</code> / <code>bv.to_str</code></td><td>—</td><td>Lowercase hex; <code>to_str()</code> returns <code>Result[str, str]</code> (rejects NUL bytes).</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="crypto" class="section-block">
+        <h2>7. <code>std.crypto</code></h2>
+        <p>Cryptographic hashing and constant-time equality backed by Go <code>crypto/*</code> on the VM and OpenSSL 3.0 on the Native C11 backend.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Returns</th></tr></thead>
+          <tbody>
+            <tr><td><code>crypto.sha256</code></td><td><code>text</code></td><td>Lowercase 64-char hex SHA-256 digest (<code>str</code>).</td></tr>
+            <tr><td><code>crypto.hmac_sha256</code></td><td><code>key</code>, <code>text</code></td><td>Lowercase 64-char hex HMAC-SHA256 tag (<code>str</code>).</td></tr>
+            <tr><td><code>crypto.constant_time_eq</code></td><td><code>a</code>, <code>b</code></td><td><code>bool</code> — side-channel constant-time comparison.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="fs" class="section-block">
+        <h2>8. <code>std.fs</code></h2>
+        <p>File I/O with linear handle tracking: every opened <code>File</code> must be closed on every path.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>fs.open</code></td><td><code>path</code>, <code>mode?</code></td><td>Returns <code>Result[File, str]</code>. Linear handle: must call <code>file.close()</code>.</td></tr>
+            <tr><td><code>fs.read_text</code></td><td><code>path</code></td><td>Reads UTF-8 file; returns <code>Err("text holds a NUL")</code> if a NUL byte is present.</td></tr>
+            <tr><td><code>fs.write_atomic</code></td><td><code>path</code>, <code>text</code></td><td>Writes to a temporary file and atomically renames into place.</td></tr>
+            <tr><td><code>file.read_text</code> / <code>file.write_text</code> / <code>file.close</code></td><td>— / <code>text</code> / —</td><td>Handle methods on an open <code>File</code>.</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="cli-time" class="section-block">
+        <h2>9. <code>std.cli</code> &amp; <code>std.time</code></h2>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>cli.args</code></td><td>—</td><td>Returns <code>list[str]</code>: program path followed by arguments (identical under <code>anima run f.anm -- a -b</code> and <code>./f a -b</code>).</td></tr>
+            <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>Returns <code>Option[str]</code> (<code>Some(val)</code> if set, <code>None</code> otherwise).</td></tr>
+            <tr><td><code>time.now_ms</code></td><td>—</td><td>Current Unix timestamp in milliseconds (<code>int</code>).</td></tr>
+            <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code> (at most 24 hours, proved by <code>ms_bounds</code>).</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="nul-rules" class="section-block">
+        <h2>10. Cross-cutting rules</h2>
+        <ul>
+          <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
+          <li><strong>Identical error strings:</strong> Network, TLS, HTTP, and JSON error texts match Go's wording on both VM and Native C11 backends.</li>
+          <li><strong>Mandatory bounded waits:</strong> Blocking network/sleep operations require compile-time-proved range bounds so unbounded hangs are caught statically.</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Anima Standard Library Reference</div>
+      <div>
+        <a href="./index.html">Home &amp; Quick Start</a> ·
+        <a href="./reference.html">Language Reference</a> ·
+        <a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">Markdown Source</a> ·
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
