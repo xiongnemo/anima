@@ -1,0 +1,52 @@
+# Negative LTSA/FSP model: Readers-Writers lock missing `readers == 0` guard for writer
+# Must fail ReadWriteSafety with a shortest counterexample trace.
+
+machine Reader:
+    state Idle:
+        on reader_enter -> Reading
+    state Reading:
+        on reader_exit -> Idle
+
+machine Writer:
+    state Idle:
+        on writer_enter -> Writing
+    state Writing:
+        on writer_exit -> Idle
+
+monitor BrokenRWLock:
+    readers: control int[0..2] = 0
+    writing: control int[0..1] = 0
+
+    state Ready:
+        on reader_enter when writing == 0 and readers < 2 -> Ready:
+            readers = readers + 1
+        on reader_exit when readers > 0 -> Ready:
+            readers = readers - 1
+        # BUG: omits `and readers == 0`!
+        on writer_enter when writing == 0 -> Ready:
+            writing = 1
+        on writer_exit when writing == 1 -> Ready:
+            writing = 0
+
+property ReadWriteSafety:
+    state Idle:
+        on reader_enter -> Reading1
+        on writer_enter -> Writing
+    state Reading1:
+        on reader_enter -> Reading2
+        on reader_exit -> Idle
+    state Reading2:
+        on reader_exit -> Reading1
+    state Writing:
+        on writer_exit -> Idle
+
+system BrokenReadersWriters:
+    compose:
+        r1: Reader
+        w1: Writer
+        lock: BrokenRWLock
+    check:
+        satisfies ReadWriteSafety
+
+def main() -> int:
+    return 0

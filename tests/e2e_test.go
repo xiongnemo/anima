@@ -38,8 +38,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 12 {
-		t.Fatalf("expected 12 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 15 {
+		t.Fatalf("expected 15 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {
@@ -297,6 +297,14 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/lts_tftp_sorcerers_apprentice.anm", `PROPERTY NoSorcererApprentice VIOLATED (ERROR=-1): action "send_data" illegal in property state "AfterDupAck"`},
 		{"../tests/bugs/dist_2pc_unilateral_commit.anm", "invariant Atomicity violated"},
 		{"../tests/bugs/dist_raft_split_brain.anm", "invariant ElectionSafety violated"},
+		{"../tests/bugs/rel_filesystem_cycle.anm", "BrokenFileSystem.NoDirContainsSelf"},
+		{"../tests/bugs/rel_tree_disconnected.anm", "BrokenTree.ConnectedFromRoot"},
+		{"../tests/bugs/rel_rbac_escalation.anm", "BrokenRBAC.OnlyDirectPerms"},
+		{"../tests/bugs/rel_vacuous_facts.anm", "vacuous model"},
+		{"../tests/bugs/lts_single_lane_bridge_collision.anm", "PROPERTY OneWaySafety VIOLATED"},
+		{"../tests/bugs/lts_readers_writers_collision.anm", "PROPERTY ReadWriteSafety VIOLATED"},
+		{"../tests/bugs/lts_readers_writers_starvation.anm", "LTL VIOLATED: infinite cycle avoiding"},
+		{"../tests/bugs/lts_ltl_always_violation.anm", `LTL VIOLATED: action "tock" occurred`},
 		{"../tests/bugs/dist_paxos_agreement_violation.anm", "invariant Agreement violated"},
 		{"../tests/bugs/lts_p2p_causal_violation.anm", `PROPERTY CausalOrder VIOLATED (ERROR=-1): action "deliver_m2" illegal in property state "WaitM1"`},
 		{"../tests/bugs/lts_join_before_its_choice.anm", `PROPERTY NeverJoins VIOLATED (ERROR=-1): action "join_both"`},

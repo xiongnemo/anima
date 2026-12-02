@@ -1,0 +1,46 @@
+# Negative LTSA/FSP model: Unfair Readers-Writers lock causing writer starvation
+# Once a writer requests entry (`writer_req`), readers can continuously cycle
+# `reader_enter`/`reader_exit` in an infinite loop without ever letting
+# `writer_enter` occur — caught by `ltl: always (writer_req -> eventually writer_enter)`.
+
+machine Reader:
+    state Idle:
+        on reader_enter -> Reading
+    state Reading:
+        on reader_exit -> Idle
+
+machine Writer:
+    state Idle:
+        on writer_req -> Waiting
+    state Waiting:
+        on writer_enter -> Writing
+    state Writing:
+        on writer_exit -> Idle
+
+monitor UnfairRWLock:
+    readers: control int[0..2] = 0
+    writing: control int[0..1] = 0
+
+    state Ready:
+        on reader_enter when writing == 0 and readers < 2 -> Ready:
+            readers = readers + 1
+        on reader_exit when readers > 0 -> Ready:
+            readers = readers - 1
+        on writer_req -> Ready
+        # BUG: writer can only enter once `readers == 0`, with no fairness turn
+        on writer_enter when writing == 0 and readers == 0 -> Ready:
+            writing = 1
+        on writer_exit when writing == 1 -> Ready:
+            writing = 0
+
+system StarvingReadersWriters:
+    compose:
+        r1: Reader
+        r2: Reader
+        w1: Writer
+        lock: UnfairRWLock
+    check:
+        ltl: always (writer_req -> eventually writer_enter)
+
+def main() -> int:
+    return 0

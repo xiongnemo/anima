@@ -223,13 +223,43 @@ var relBuiltinPreds = map[string]bool{
 	"total":         true,
 }
 
+func (p *Parser) isRelQuantifierStart() bool {
+	if !(p.atWord("forall") || p.atWord("all") || p.atWord("exists") || p.atWord("some") ||
+		p.atWord("no") || p.atWord("one") || p.atWord("lone")) {
+		return false
+	}
+	if p.peek(1).Kind != lexer.TokIdent {
+		return false
+	}
+	next2 := p.peek(2).Kind
+	return next2 == lexer.TokColon || next2 == lexer.TokComma
+}
+
 func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
-	// Quantifiers: forall / exists / no x: Entity => formula
-	if p.atWord("forall") || p.atWord("exists") || p.atWord("no") {
+	// Quantifiers: forall/all, exists/some, no, one, lone x[, y...]: Entity => formula
+	if p.isRelQuantifierStart() {
 		qtok := p.advance()
+		kind := qtok.Text
+		switch kind {
+		case "all":
+			kind = "forall"
+		case "some":
+			kind = "exists"
+		}
 		vTok, err := p.expectIdent()
 		if err != nil {
 			return nil, err
+		}
+		vars := []string{vTok.Text}
+		for p.match(lexer.TokComma) {
+			if kind == "one" || kind == "lone" {
+				return nil, p.errAt(qtok, "quantifier %q supports a single variable; nest quantifiers for multiple variables", kind)
+			}
+			nv, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			vars = append(vars, nv.Text)
 		}
 		if _, err := p.expect(lexer.TokColon); err != nil {
 			return nil, err
@@ -245,13 +275,23 @@ func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ast.RelQuantFormula{
-			Span:   qtok.Span,
-			Kind:   qtok.Text,
-			Var:    vTok.Text,
-			Entity: eTok.Text,
-			Body:   body,
-		}, nil
+		// Desugar multi-variable quantifiers right-to-left.
+		// `no x, y: E => F` means `forall x: E => no y: E => F`.
+		res := body
+		for i := len(vars) - 1; i >= 0; i-- {
+			k := kind
+			if kind == "no" && i < len(vars)-1 {
+				k = "forall"
+			}
+			res = &ast.RelQuantFormula{
+				Span:   qtok.Span,
+				Kind:   k,
+				Var:    vars[i],
+				Entity: eTok.Text,
+				Body:   res,
+			}
+		}
+		return res, nil
 	}
 
 	// Parenthesized formula: ( ... ) — save/backtrack if it is actually a
@@ -261,7 +301,7 @@ func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
 		p.advance()
 		f, err := p.parseRelFormula()
 		if err == nil && p.match(lexer.TokRParen) &&
-			!p.atWord("subset") && !p.at(lexer.TokDot) && !p.at(lexer.TokBar) && !p.at(lexer.TokAmp) && !p.at(lexer.TokMinus) {
+			!p.atWord("subset") && !p.at(lexer.TokEq) && !p.at(lexer.TokNeq) && !p.at(lexer.TokDot) && !p.at(lexer.TokBar) && !p.at(lexer.TokAmp) && !p.at(lexer.TokMinus) {
 			return f, nil
 		}
 		p.pos = saved
@@ -293,6 +333,24 @@ func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
 		}, nil
 	}
 
+	// Alloy cardinality predicates: one(expr), lone(expr), some(expr), no(expr)
+	if (p.atWord("one") || p.atWord("lone") || p.atWord("some") || p.atWord("no")) && p.peek(1).Kind == lexer.TokLParen {
+		ctok := p.advance()
+		p.advance() // '('
+		setExpr, err := p.parseRelExpr()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(lexer.TokRParen); err != nil {
+			return nil, err
+		}
+		return &ast.RelCardFormula{
+			Span: ctok.Span,
+			Kind: ctok.Text,
+			Set:  setExpr,
+		}, nil
+	}
+
 	// empty(expr) / nonempty(expr)
 	if (p.atWord("empty") || p.atWord("nonempty")) && p.peek(1).Kind == lexer.TokLParen {
 		etok := p.advance()
@@ -318,18 +376,14 @@ func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
 	}
 	if p.at(lexer.TokEq) || p.at(lexer.TokNeq) {
 		opTok := p.advance()
-		lv, ok := leftExpr.(*ast.RelVarExpr)
-		if !ok {
-			return nil, p.errAt(opTok, "left side of %s in relational formula must be a quantified variable", opTok.Text)
-		}
-		rTok, err := p.expectIdent()
+		rhs, err := p.parseRelExpr()
 		if err != nil {
 			return nil, err
 		}
-		return &ast.RelAtomEqFormula{
+		return &ast.RelSetEqFormula{
 			Span:  opTok.Span,
-			Left:  lv.Name,
-			Right: rTok.Text,
+			Left:  leftExpr,
+			Right: rhs,
 			Neg:   opTok.Kind == lexer.TokNeq,
 		}, nil
 	}

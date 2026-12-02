@@ -145,6 +145,60 @@ func CheckProgress(sys *SystemLTS, prog *ast.ProgressDecl) (sccCount int, cex *S
 // CheckLTL verifies bounded FLTL properties on SystemLTS.
 func CheckLTL(sys *SystemLTS, chk ast.SystemCheck) *SequenceTrace {
 	switch f := chk.LTL.(type) {
+	case *ast.LTLAlways:
+		// Always A: every reachable transition must match A (and at least one transition exists).
+		type parentStep struct {
+			prev int
+			step TraceStep
+		}
+		vis := map[int]bool{sys.Init: true}
+		parent := map[int]parentStep{}
+		q := []int{sys.Init}
+		anyEdge := false
+		reconstruct := func(from int, last TraceStep) []TraceStep {
+			rev := []TraceStep{last}
+			for cur := from; cur != sys.Init; {
+				ps := parent[cur]
+				rev = append(rev, ps.step)
+				cur = ps.prev
+			}
+			for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+				rev[i], rev[j] = rev[j], rev[i]
+			}
+			return rev
+		}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			for _, e := range sys.Edges[cur] {
+				anyEdge = true
+				step := TraceStep{Action: e.Action, Actor: e.Actor, Receiver: e.Receiver, FromID: cur, ToID: e.Target, StateStr: strings.Join(sys.States[e.Target].Labels, ", ")}
+				matches := e.Action == f.Action || (e.Action != "tau" && e.BaseAction == f.Action)
+				if !matches {
+					return &SequenceTrace{
+						Title:         fmt.Sprintf("LTL Violation (always %s)", f.Action),
+						Participants:  append([]string{}, sys.Instances...),
+						Steps:         reconstruct(cur, step),
+						CycleStartIdx: -1,
+						Violation:     fmt.Sprintf("LTL VIOLATED: action %q occurred, violating always %q", e.Action, f.Action),
+					}
+				}
+				if !vis[e.Target] {
+					vis[e.Target] = true
+					parent[e.Target] = parentStep{prev: cur, step: step}
+					q = append(q, e.Target)
+				}
+			}
+		}
+		if !anyEdge {
+			return &SequenceTrace{
+				Title:         fmt.Sprintf("LTL Vacuous (always %s)", f.Action),
+				Participants:  append([]string{}, sys.Instances...),
+				CycleStartIdx: -1,
+				Violation:     fmt.Sprintf("LTL VACUOUS: no reachable transitions exist to satisfy always %q", f.Action),
+			}
+		}
+
 	case *ast.LTLNever:
 		// Never A: BFS for any edge matching A
 		type node struct {

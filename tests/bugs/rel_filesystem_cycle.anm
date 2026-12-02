@@ -1,0 +1,14 @@
+# Negative Alloy model: directory hierarchy missing acyclic(Dir.subdirs)
+# Must fail assert NoDirContainsSelf with a concrete cycle counterexample.
+
+entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+
+model BrokenFileSystem:
+    scope Dir = 3
+    fact NonEmpty: some d: Dir => d == d
+    assert NoDirContainsSelf: forall d: Dir => d not in d.^subdirs
+
+def main() -> int:
+    return 0

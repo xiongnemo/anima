@@ -1,0 +1,16 @@
+# Negative LTSA/FSP model: `ltl: always tick` violated by a `tock` transition.
+
+machine Clock:
+    state Tick:
+        on tick -> Tock
+    state Tock:
+        on tock -> Tick
+
+system BrokenClock:
+    compose:
+        c: Clock
+    check:
+        ltl: always tick
+
+def main() -> int:
+    return 0

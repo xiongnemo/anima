@@ -90,8 +90,8 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 	// across ALL 12 examples/*.anm PLUS selfhost/lexer.anm itself (bootstrap),
 	// on BOTH Native and VM backends.
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 12 {
-		t.Fatalf("expected 12 examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 15 {
+		t.Fatalf("expected 15 examples, got %v (err=%v)", examples, err)
 	}
 	sort.Strings(examples)
 	targets := append(examples, lexerSrc)

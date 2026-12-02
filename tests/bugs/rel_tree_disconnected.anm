@@ -1,0 +1,15 @@
+# Negative Alloy model: acyclic tree missing UniqueRoot fact
+# Must fail assert ConnectedFromRoot with a disconnected forest counterexample.
+
+entity Node:
+    label: str
+    rel children -> 0..* Node
+
+model BrokenTree:
+    scope Node = 3
+    fact AcyclicTree: acyclic(Node.children)
+    fact SingleParent: forall n: Node => lone(n.~children)
+    assert ConnectedFromRoot: exists r: Node => forall n: Node => n in r.*children
+
+def main() -> int:
+    return 0

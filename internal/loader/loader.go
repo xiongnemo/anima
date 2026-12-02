@@ -625,6 +625,13 @@ func (r *rewriter) rewriteRelFormula(f ast.RelFormula) error {
 		return r.rewriteRelExpr(fm.Right)
 	case *ast.RelEmptyFormula:
 		return r.rewriteRelExpr(fm.Set)
+	case *ast.RelCardFormula:
+		return r.rewriteRelExpr(fm.Set)
+	case *ast.RelSetEqFormula:
+		if err := r.rewriteRelExpr(fm.Left); err != nil {
+			return err
+		}
+		return r.rewriteRelExpr(fm.Right)
 	}
 	return nil
 }

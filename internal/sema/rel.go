@@ -171,6 +171,22 @@ func (c *checker) checkRelFormula(f ast.RelFormula, env map[string]string) error
 	case *ast.RelEmptyFormula:
 		_, err := c.checkRelExpr(x.Set, env)
 		return err
+	case *ast.RelCardFormula:
+		_, err := c.checkRelExpr(x.Set, env)
+		return err
+	case *ast.RelSetEqFormula:
+		lt, err := c.checkRelExpr(x.Left, env)
+		if err != nil {
+			return err
+		}
+		rt, err := c.checkRelExpr(x.Right, env)
+		if err != nil {
+			return err
+		}
+		if lt != rt {
+			return fmt.Errorf("%s: cannot compare sets of different entities (%s vs %s)", x.Span, lt, rt)
+		}
+		return nil
 	case *ast.RelPredFormula:
 		if _, ok := c.info.Entities[x.Entity]; !ok {
 			return fmt.Errorf("%s: %s references unknown entity %q", x.Span, x.Pred, x.Entity)

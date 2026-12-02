@@ -1,0 +1,33 @@
+# Classic Alloy File System Model (Daniel Jackson, Software Abstractions)
+# Demonstrates: acyclic(Dir.subdirs), transitive & reflexive-transitive closure
+# (.^subdirs, .*subdirs), reverse navigation (.~subdirs, .~files), cardinality
+# predicates (one, lone, no), set equality (==), multi-variable quantifiers,
+# and bounded relational SAT solving with run + assert.
+
+entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+    rel files -> 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParentDir: forall d: Dir => lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir => forall d: Dir => d in r.*subdirs
+    fact EveryFileOwnedOnce: forall f: File => one(f.~files)
+
+    assert NoDirContainsSelf: forall d: Dir => d not in d.^subdirs
+    assert RootHasNoParent: forall r: Dir => (r.*subdirs == Dir => no(r.~subdirs))
+    assert RootReachesAllFiles: forall r: Dir => (no(r.~subdirs) => forall f: File => f in r.*subdirs.files)
+    assert DisjointSubtrees: forall a, b: Dir => (a != b => no(a.subdirs & b.subdirs))
+
+    run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files
+
+def main() -> int:
+    print("Alloy FileSystem verified: Acyclic + UniqueRoot + DisjointSubtrees + FileOwnership")
+    return 0

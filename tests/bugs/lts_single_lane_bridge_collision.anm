@@ -1,0 +1,49 @@
+# Negative LTSA/FSP model: Single-Lane Bridge with missing safety guard on blue_enter
+# Classic Magee & Kramer Ch. 7 bridge collision bug; must fail OneWaySafety.
+
+machine RedCar:
+    state OffBridge:
+        on red_enter -> OnBridge
+    state OnBridge:
+        on red_exit -> OffBridge
+
+machine BlueCar:
+    state OffBridge:
+        on blue_enter -> OnBridge
+    state OnBridge:
+        on blue_exit -> OffBridge
+
+monitor BrokenBridge:
+    n_red: control int[0..1] = 0
+    n_blue: control int[0..1] = 0
+
+    state Ready:
+        on red_enter when n_red == 0 -> Ready:
+            n_red = 1
+        on red_exit when n_red == 1 -> Ready:
+            n_red = 0
+        # BUG: omits `and n_red == 0`, allowing BlueCar onto bridge while RedCar is crossing!
+        on blue_enter when n_blue == 0 -> Ready:
+            n_blue = 1
+        on blue_exit when n_blue == 1 -> Ready:
+            n_blue = 0
+
+property OneWaySafety:
+    state Empty:
+        on red_enter -> RedBusy
+        on blue_enter -> BlueBusy
+    state RedBusy:
+        on red_exit -> Empty
+    state BlueBusy:
+        on blue_exit -> Empty
+
+system BrokenSingleLaneBridge:
+    compose:
+        red: RedCar
+        blue: BlueCar
+        ctrl: BrokenBridge
+    check:
+        satisfies OneWaySafety
+
+def main() -> int:
+    return 0
