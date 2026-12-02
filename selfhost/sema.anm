@@ -29,6 +29,7 @@ entity SemaInfo:
     func_arity: map[str, int]
     func_param_types: map[str, str]
     func_param_mut: map[str, bool]
+    func_param_names: map[str, int]
     workflows: map[str, int]
     ports: map[str, bool]
     machines: map[str, bool]
@@ -65,6 +66,7 @@ def new_sema_info(num_exprs: int) -> SemaInfo:
         func_arity={},
         func_param_types={},
         func_param_mut={},
+        func_param_names={},
         workflows={},
         ports={},
         machines={},
@@ -837,24 +839,44 @@ def check_call_expr(
             if ln != want_arity:
                 _e = add_err(mut info, ex.line, f"function \"{nm}\" expects {want_arity} arguments, got {ln}")
             elif st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+                seen_params: map[int, bool] = {}
+                seen_named = False
                 j: int[0..64] = 0
                 while j < ln:
                     invariant: j >= 0 and j <= ln
                     decreases: ln - j
                     if st + j >= 0 and st + j < len(a.call_args):
                         ca = a.call_args[st + j]
-                        pkey = f"{nm}#{j}"
-                        want_mut = False
-                        if pkey in info.func_param_mut:
-                            want_mut = info.func_param_mut[pkey]
-                        if want_mut and not ca.is_mut:
-                            _e = add_err(mut info, ex.line, f"argument {j + 1} of \"{nm}\" must be passed with 'mut'")
-                        if not want_mut and ca.is_mut:
-                            _e = add_err(mut info, ex.line, f"argument {j + 1} of \"{nm}\" is not declared 'mut'")
-                        if pkey in info.func_param_types and j < len(arg_tys):
-                            want_t = info.func_param_types[pkey]
-                            if not types_compatible(want_t, arg_tys[j]):
-                                _e = add_err(mut info, ex.line, f"argument {j + 1} of \"{nm}\" expects {want_t}, got {arg_tys[j]}")
+                        pidx = -1
+                        if ca.name != "":
+                            seen_named = True
+                            nkey = f"{nm}.{ca.name}"
+                            if nkey in info.func_param_names:
+                                pidx = info.func_param_names[nkey]
+                            else:
+                                _e = add_err(mut info, ex.line, f"function \"{nm}\" has no parameter \"{ca.name}\"")
+                        else:
+                            if seen_named:
+                                _e = add_err(mut info, ex.line, f"positional argument after named argument in call to \"{nm}\"")
+                            else:
+                                pidx = j
+                        if pidx >= 0:
+                            if pidx in seen_params:
+                                _e = add_err(mut info, ex.line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
+                            else:
+                                seen_params[pidx] = True
+                                pkey = f"{nm}#{pidx}"
+                                want_mut = False
+                                if pkey in info.func_param_mut:
+                                    want_mut = info.func_param_mut[pkey]
+                                if want_mut and not ca.is_mut:
+                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
+                                if not want_mut and ca.is_mut:
+                                    _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
+                                if pkey in info.func_param_types and j < len(arg_tys):
+                                    want_t = info.func_param_types[pkey]
+                                    if not types_compatible(want_t, arg_tys[j]):
+                                        _e = add_err(mut info, ex.line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_tys[j]}")
                     j = j + 1
             rty = "any"
             if nm in info.func_ret:
@@ -1184,6 +1206,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         pty = resolve_type_node(a, info, pm.type_id, 32)
                         info.func_param_types[f"{d.name}#{i}"] = pty
                         info.func_param_mut[f"{d.name}#{i}"] = pm.is_mut
+                        info.func_param_names[f"{d.name}.{pm.name}"] = i
                     i = i + 1
 
     # Pass 2: check entity invariants and function contracts + bodies
