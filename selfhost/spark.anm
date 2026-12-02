@@ -1189,6 +1189,14 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
             rname = expr_ident_name(prog, rhs_id)
             if rname != "" and rname in env.map_vars:
                 env.map_vars[st.name] = True
+            if rname != "" and rname in env.list_lens:
+                env.list_lens[st.name] = smt.term_clone(env.list_lens[rname])
+            elif st.name in env.list_lens or (st.type_id >= 0 and is_list_type(prog, ctx, st.type_id)):
+                fv_l = fresh_var(mut ctx, f"len_{st.name}")
+                lt = smt.term_var(fv_l)
+                env.list_lens[st.name] = lt
+                c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
+                _ = add_path_cond(mut env, c_ge)
     return 0
 
 def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfAcc, body_start: int, bi: int[0..256], fuel: SparkFuel) -> int:
