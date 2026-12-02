@@ -1461,8 +1461,10 @@ entity ExecRes:
 def exec_lstmts(la: LtsAst, start: int, count: int, names: list[str], vals: list[int], fuel: Fuel) -> ExecRes:
     decreases: fuel
     cur = vals
-    if fuel == 0 or count <= 0:
+    if count <= 0:
         return ExecRes(vals=cur, ok=True, err="")
+    if fuel == 0:
+        return ExecRes(vals=cur, ok=False, err="statement execution depth limit exceeded")
     n = count
     if n > 256:
         n = 256
@@ -1700,7 +1702,7 @@ def compile_machine(la: LtsAst, m: LtsMachineDecl) -> ComponentLTS:
                             return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=gr.err)
                         guard_ok = gr.val
                     if guard_ok:
-                        ex = exec_lstmts(la, tr.stmts_start, tr.stmts_len, cv_names, cur_vals, 16)
+                        ex = exec_lstmts(la, tr.stmts_start, tr.stmts_len, cv_names, cur_vals, 128)
                         if not ex.ok:
                             return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=ex.err)
                         re2 = check_cv_ranges(la, m, ex.vals)
