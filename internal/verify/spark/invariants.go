@@ -409,31 +409,93 @@ func typesMayAlias(t1, t2 sema.Type) bool {
 	return false
 }
 
-func normRefKey(t sema.Type) string {
+func normRefKey(t sema.Type, depth int) (string, bool) {
+	if t == nil || depth > 8 {
+		return "", false
+	}
 	switch x := t.(type) {
+	case sema.VoidType:
+		return "void", true
 	case *sema.IntType:
-		return "int"
+		return "int", true
 	case sema.BoolType:
-		return "bool"
+		return "bool", true
 	case sema.StrType:
-		return "str"
+		return "str", true
+	case *sema.PortType:
+		return "port:" + x.Name, true
+	case *sema.HandleType:
+		if x.Elem != nil {
+			ek, ok := normRefKey(x.Elem, depth+1)
+			if !ok {
+				return "", false
+			}
+			return "handle:" + x.Name + "[" + ek + "]", true
+		}
+		return "handle:" + x.Name, true
 	case *sema.EntityType:
-		return "ent:" + x.Name
+		return "ent:" + x.Name, true
 	case *sema.ListType:
-		if x.Elem == nil {
-			return "list:?"
+		ek, ok := normRefKey(x.Elem, depth+1)
+		if !ok {
+			return "", false
 		}
-		return "list:" + normRefKey(x.Elem)
+		return "list:" + ek, true
 	case *sema.MapType:
-		if x.Key == nil || x.Val == nil {
-			return "map:?"
+		kk, ok := normRefKey(x.Key, depth+1)
+		if !ok {
+			return "", false
 		}
-		return "map:" + normRefKey(x.Key) + ":" + normRefKey(x.Val)
+		vk, ok := normRefKey(x.Val, depth+1)
+		if !ok {
+			return "", false
+		}
+		return "map:" + kk + ":" + vk, true
+	case *sema.ADTType:
+		if len(x.TypeArgs) < len(x.TypeParams) {
+			return "", false
+		}
+		var b strings.Builder
+		b.WriteString("adt:")
+		b.WriteString(x.Name)
+		if len(x.TypeArgs) > 0 {
+			b.WriteByte('[')
+			for i, a := range x.TypeArgs {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				ak, ok := normRefKey(a, depth+1)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(ak)
+			}
+			b.WriteByte(']')
+		}
+		return b.String(), true
+	case *sema.FuncType:
+		var b strings.Builder
+		b.WriteString("fn(")
+		for i, p := range x.Params {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			pk, ok := normRefKey(p.Type, depth+1)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(pk)
+		}
+		b.WriteString(")->")
+		rk, ok := normRefKey(x.Return, depth+1)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(rk)
+		return b.String(), true
 	default:
-		if t == nil {
-			return "?"
-		}
-		return t.String()
+		// UnknownType, TypeVar, or any other non-concrete type: bail conservatively.
+		return "", false
 	}
 }
 
@@ -448,13 +510,25 @@ func collectRefTypes(t sema.Type, out map[string]bool, seen map[*sema.EntityType
 		if x.Elem == nil {
 			return true
 		}
-		out["list:"+normRefKey(x.Elem)] = true
+		ek, ok := normRefKey(x.Elem, depth+1)
+		if !ok {
+			return true
+		}
+		out["list:"+ek] = true
 		return collectRefTypes(x.Elem, out, seen, depth+1)
 	case *sema.MapType:
 		if x.Key == nil || x.Val == nil {
 			return true
 		}
-		out["map:"+normRefKey(x.Key)+":"+normRefKey(x.Val)] = true
+		kk, ok := normRefKey(x.Key, depth+1)
+		if !ok {
+			return true
+		}
+		vk, ok := normRefKey(x.Val, depth+1)
+		if !ok {
+			return true
+		}
+		out["map:"+kk+":"+vk] = true
 		if collectRefTypes(x.Key, out, seen, depth+1) {
 			return true
 		}
