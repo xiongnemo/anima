@@ -1,0 +1,487 @@
+# Anima Language Reference
+
+Anima (`.anm`) is a statically typed, indentation-delimited systems and modeling language in which executable code and formal models live in the same source file. Before `anima run` or `anima build` executes anything, five built-in verification kernels (pure Go, zero external solvers) check data contracts, concurrency & ownership, workflows, relational models, and distributed protocols.
+
+**Contents:**
+[1. Lexical structure](#1-lexical-structure) · [2. Modules & imports](#2-modules--imports) · [3. Types & refinement ranges](#3-types--refinement-ranges) · [4. Expressions & operators](#4-expressions--operators) · [5. Statements & control flow](#5-statements--control-flow) · [6. Functions & SPARK contracts](#6-functions--spark-contracts) · [7. Entities, relations & algebraic types](#7-entities-relations--algebraic-types) · [8. Ownership & ports](#8-ownership--ports) · [9. Concurrency models (FSP / LTS)](#9-concurrency-models-fsp--lts) · [10. Workflows (Petri / WF-nets)](#10-workflows-petri--wf-nets) · [11. Bounded relational models (Alloy)](#11-bounded-relational-models-alloy) · [12. Distributed protocols (BMC)](#12-distributed-protocols-bmc) · [13. Standard library](#13-standard-library) · [14. CLI, LSP & diagnostics](#14-cli-lsp--diagnostics)
+
+---
+
+## 1. Lexical structure
+
+- **Encoding & layout**: UTF-8 source files with Python-style indentation (`INDENT` / `DEDENT`, 4 spaces recommended; tabs and mixed indentation are rejected).
+- **Comments**: Line comments start with `#` and run to the end of the line.
+- **Identifiers**: ASCII letter or `_` followed by letters, digits, or `_`.
+- **Integer literals**: Signed 64-bit integers (`int`). Supports decimal (`42`, `1_000_000`), hexadecimal (`0xFF`), binary (`0b1010`), and octal (`0o755`). Underscore separators are allowed between digits.
+- **String literals**: Double-quoted `"hello\n"` or single-quoted `'hello'`. Supports escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\xNN`. Strings cannot contain NUL (`\x00`).
+- **Format strings**: `f"balance={acc.balance}, ok={ok}"` interpolates expressions inside `{...}` (escape literal braces with `{{` and `}}`).
+- **Booleans & none**: `True`, `False`, `None`.
+
+### Hard keywords
+
+```text
+import  as  def  mut  if  elif  else  match  for  in  while  return
+run_workflow  and  or  not  implies  True  False  None  with
+```
+
+### Contextual modeling keywords
+
+Used at declaration or clause positions: `type`, `entity`, `rel`, `invariant`, `requires`, `ensures`, `decreases`, `old`, `own`, `port`, `extern`, `protocol`, `machine`, `monitor`, `property`, `progress`, `system`, `compose`, `check`, `hide`, `priority_low`, `deadlock_free`, `satisfies`, `ltl`, `always`, `eventually`, `workflow`, `verify`, `pool`, `start`, `step`, `choice`, `merge`, `fork`, `branch`, `join`, `after`, `when`, `sync`, `acquire`, `release`, `call`, `done`, `model`, `scope`, `fact`, `assert`, `run`, `forall`, `all`, `exists`, `some`, `no`, `one`, `lone`, `role`, `state`, `message`, `network`, `max_inflight`, `max_crashes`, `bound`, `max_states`, `action`, `on`, `recv`, `send`, `broadcast`, `reachable`.
+
+---
+
+## 2. Modules & imports
+
+Standard library modules and local `.anm` files are imported at the top of a file:
+
+```anima
+import std.socket as sock
+import std.json as json
+import std.concurrent as conc
+import "./lexer.anm" as lex
+```
+
+- **Standard modules**: `std.fp`, `std.concurrent`, `std.socket`, `std.requests`, `std.json`, `std.bytes`, `std.crypto`, `std.fs`, `std.cli`, `std.time`.
+- **Local modules**: Relative paths (`"./mod.anm"`, `"../common/util.anm"`) load another `.anm` file. Circular imports are rejected. All imported modules are verified together before execution.
+
+---
+
+## 3. Types & refinement ranges
+
+### Built-in types
+
+| Type | Description |
+|---|---|
+| `int` | Signed 64-bit integer (`-2^63` to `2^63 - 1`); arithmetic overflow is statically rejected |
+| `int[lo..hi]` | Refinement integer range (`lo <= x <= hi`), proved at every declaration, assignment, and call |
+| `bool` | Boolean (`True` / `False`) |
+| `str` | Immutable UTF-8 string (no NUL bytes) |
+| `unit` | Empty return type `()` (may be omitted on procedures) |
+| `list[T]` | Growable homogeneous list |
+| `map[K, V]` | Key-value map (`K` is `int`, `str`, or `bool`) |
+| `Option[T]` | `Some(T)` or `None` |
+| `Result[T, E]` | `Ok(T)` or `Err(E)` |
+| `ByteView` | Immutable zero-copy byte slice (`std.bytes`) |
+
+### Type aliases
+
+```anima
+type Money = int[0..1_000_000]
+type Port  = int[1..65535]
+type MaybeUser = Option[User]
+```
+
+### Range preservation
+
+A variable declared with a refinement type keeps its range across all subsequent assignments and loop iterations:
+
+```anima
+i: int[0..10] = 0
+while i < 10:
+    decreases: 10 - i
+    i = i + 1
+```
+
+SPARK proves `i + 1` stays within `0..10` and cannot overflow `int64`.
+
+---
+
+## 4. Expressions & operators
+
+### Precedence (lowest to highest)
+
+| Level | Operators | Meaning |
+|---|---|---|
+| 1 | `\|>` | Pipeline (`x \|> f(a)` desugars to `f(x, a)`) |
+| 2 | `implies` | Logical implication (boolean) |
+| 3 | `or` | Short-circuit logical OR |
+| 4 | `and` | Short-circuit logical AND |
+| 5 | `not` | Logical NOT |
+| 6 | `==` `!=` `<` `<=` `>` `>=` `in` | Comparison and membership |
+| 7 | `with` | Functional entity copy (`e with { field: val }`) |
+| 8 | `\|` | Bitwise OR (`int`) |
+| 9 | `^` | Bitwise XOR (`int`) |
+| 10 | `&` | Bitwise AND (`int`) |
+| 11 | `<<` `>>` | Bit shifts (`int`; shift count proved in `0..63`) |
+| 12 | `+` `-` | Addition, subtraction (overflow checked) |
+| 13 | `*` `/` `%` | Multiplication, division, remainder (divisor `!= 0` and overflow checked) |
+| 14 | `-x` `~x` | Unary negation, bitwise NOT |
+| 15 | `e?` `e[i]` `e.f` `e(...)` | Error propagation, indexing, field/method access, call |
+
+### Lambdas & pipelines
+
+```anima
+double = (x) => x * 2
+total = [1, -2, 3, 4]
+    |> filter((x) => x > 0)
+    |> map((x) => x * 10)
+    |> fold(0, (acc, x) => acc + x)
+```
+
+Pipeline stages include `map`, `filter`, `fold`, `take`, `drop`, `any`, `all`, `sum`, `count`, `reverse`, `unwrap_or`, `and_then`, plus any user-defined function taking the piped value as its first argument.
+
+### Error propagation (`?`)
+
+On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns `Err(e)` / `None` immediately from the enclosing function. Owned handles must still be released before an early return via `?` (checked by the ownership kernel).
+
+---
+
+## 5. Statements & control flow
+
+- **Variable declaration & assignment**:
+  ```anima
+  x = 10
+  y: int[0..100] = 25
+  y += 5
+  xs[0] = 42
+  acc.balance = acc.balance - amt
+  ```
+- **Conditionals**: `if cond: ... elif cond2: ... else: ...`
+- **Bounded `for` loops**:
+  ```anima
+  for i in 0..10:       # 0, 1, ..., 9
+      sum += i
+  for item in items:    # iterate over list[T]
+      print(item)
+  ```
+- **`while` loops with termination**:
+  ```anima
+  while n > 0:
+      invariant: n >= 0
+      decreases: n
+      n = n - 1
+  ```
+- **Exhaustive `match`** (statement or expression):
+  ```anima
+  label = match res:
+      Ok(v)  -> f"ok:{v}"
+      Err(e) -> f"err:{e}"
+  ```
+  All constructors of an `Option`, `Result`, or user `type` ADT must be covered unless a wildcard `_` arm is present.
+
+---
+
+## 6. Functions & SPARK contracts
+
+Functions carry optional preconditions (`requires`), postconditions (`ensures`), and termination measures (`decreases` for recursion):
+
+```anima
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -> bool:
+    requires: acc.balance + acc.escrow <= 1_000_000
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance >= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+```
+
+- **Parameter modes**:
+  - Default: immutable value (entities/lists/maps passed by reference without mutating fields unless `mut`).
+  - `mut x: T`: caller passes `mut arg`; callee may mutate fields/elements. To prevent aliasing hazards, a variable passed as `mut` cannot be read elsewhere in the same statement.
+  - `own h: Handle`: transfers linear ownership of a resource handle into the callee.
+- **Special contract expressions**:
+  - `result`: return value inside `ensures`.
+  - `old(expr)`: value of `expr` at function entry inside `ensures`.
+  - `len(xs)`: length of a `list`, `map`, `str`, or `ByteView`.
+- **Automatic proof obligations**:
+  - Every `int64` arithmetic operation cannot overflow; every `/` and `%` has non-zero divisor; every shift count is in `0..63`.
+  - Every `xs[i]` has `0 <= i < len(xs)`; every `m[k]` is proved present (`k in m`); every `ByteView` read/slice is proved in bounds.
+  - **Vacuity check**: an unsatisfiable `requires` or contradictory entity `invariant` is rejected.
+
+See [docs/contracts.md](contracts.md) and [docs/language.md](language.md) for full details.
+
+---
+
+## 7. Entities, relations & algebraic types
+
+### Entities & relations (`entity`, `rel`)
+
+Entities are UML classes with fields, typed relations, and statically enforced `invariant`s:
+
+```anima
+entity Customer:
+    id: int[1..100_000]
+
+entity Order:
+    amount: int[1..1_000_000]
+    rel buyer  -> 1 Customer
+    rel backup -> 0..1 Customer
+    rel items  -> 1..* LineItem
+    invariant: amount > 0
+```
+
+- **Multiplicities**:
+  - `1 T` → field of type `T`
+  - `0..1 T` → field of type `Option[T]`
+  - `* T`, `0..* T`, `1..* T`, `n T`, `n..m T`, `n..* T` → field of type `list[T]` with length bounds enforced as entity invariants at construction, update, and `json.decode`.
+- **Construction**: `Order(amount=100, buyer=c, backup=None, items=[item])` or positional.
+- **Functional update**: `updated = order with { amount: 200 }` copies the entity, replaces the named fields, and re-proves all invariants.
+
+### Algebraic data types (`type`)
+
+```anima
+type Shape =
+    | Circle(radius: int[1..1000])
+    | Rect(w: int[1..1000], h: int[1..1000])
+    | Empty
+```
+
+Construct with `Circle(radius=10)` or `Circle(10)`, and deconstruct exhaustively with `match`.
+
+---
+
+## 8. Ownership & ports
+
+### Linear handles
+
+System handles (`TcpListener`, `TcpStream`, `UdpSocket`, `File`, `ThreadPool`, `Future[T]`, `Mutex[T]`) are linearly tracked by the ownership checker:
+
+- Every handle has a single owner at any point in time.
+- Passing a handle to an `own` parameter or moving it into a worker closure transfers ownership; using it afterward is a compile-time error.
+- Every handle must be closed (`.close()`, `.join()`, `.shutdown()`) or transferred on every control-flow path, including early returns and `?`.
+
+### External protocol ports (`port`)
+
+A `port` declares external operations along with a typestate finite-state protocol checked by the LTS kernel:
+
+```anima
+port AuditLog:
+    extern def open_log() -> unit
+    extern def write_entry(amt: int, ok: bool) -> unit
+    extern def close_log() -> unit
+    protocol:
+        state Closed:
+            on open_log -> Open
+        state Open:
+            on write_entry -> Open
+            on close_log -> Closed
+```
+
+See [docs/ownership.md](ownership.md) for handle rules.
+
+---
+
+## 9. Concurrency models (FSP / LTS)
+
+Anima includes a complete FSP/LTSA-style concurrency modeling kernel (`machine`, `monitor`, `property`, `progress`, `system`):
+
+```anima
+monitor BridgeController:
+    var red:  int[0..2] = 0
+    var blue: int[0..2] = 0
+    invariant: red == 0 or blue == 0
+
+    state Active:
+        on red_enter when blue == 0 and red < 2 -> Active:
+            red = red + 1
+        on red_exit when red > 0 -> Active:
+            red = red - 1
+        on blue_enter when red == 0 and blue < 2 -> Active:
+            blue = blue + 1
+        on blue_exit when blue > 0 -> Active:
+            blue = blue - 1
+
+property OneWaySafety:
+    state Empty:
+        on red_enter  -> RedBusy
+        on blue_enter -> BlueBusy
+    state RedBusy:
+        on red_exit -> Empty
+    state BlueBusy:
+        on blue_exit -> Empty
+
+progress RedProgress = {red_enter}
+
+system SingleLaneBridge:
+    compose:
+        red:  RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -> eventually red_exit)
+```
+
+- **Supported checks**: `deadlock_free`, `satisfies <Property>`, `satisfies <Progress>` (Tarjan SCC under fair choice), `ltl: always <act>`, `ltl: always (<a1> -> eventually <a2>)` (with vacuity detection).
+- **Composition operators**: shared-action synchronization, bound instances `Phil(left=f0)`, relabeling `B / {a -> b}`, hiding `hide: {tau_act}`, and `priority_low: {act}`.
+- **Export**: `anima export --fsp out.fsp <file.anm>` exports standard LTSA `.fsp`.
+
+See [docs/concurrency.md](concurrency.md).
+
+---
+
+## 10. Workflows (Petri / WF-nets)
+
+A `workflow` is an executable activity graph verified as a Workflow Net (Petri net) for boundedness, 1-safety, and van der Aalst soundness (option to complete, proper completion, no dead transitions):
+
+```anima
+workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -> bool:
+    verify: sound, 1_safe
+    pool slot: int[0..2] = 2
+
+    start -> validate:
+        ok = lock_funds(mut acc, amt)
+
+    choice after validate:
+        when ok     -> settle
+        when not ok -> reject
+
+    fork settle:
+        branch vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch audit:
+            acquire slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release slot
+    join settled
+
+    step finish after settled -> done:
+        return True
+    step reject -> done:
+        return False
+```
+
+Invoke from a function with `run_workflow ProcessPayment(mut acc, 250)`. Export ISO PNML via `anima export --pnml out.pnml <file.anm>`. See [docs/workflows.md](workflows.md).
+
+---
+
+## 11. Bounded relational models (Alloy)
+
+A `model` block performs Alloy/Kodkod-style bounded relational analysis over declared `entity` and `rel` types, compiled directly to CNF and solved by Anima's built-in CDCL SAT solver:
+
+```anima
+entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+    rel files   -> 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParentDir: forall d: Dir => lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir => forall d: Dir => d in r.*subdirs
+    fact EveryFileOwnedOnce: forall f: File => one(f.~files)
+
+    assert NoDirContainsSelf: forall d: Dir => d not in d.^subdirs
+    assert DisjointSubtrees: forall a, b: Dir => (a != b => no(a.subdirs & b.subdirs))
+
+    run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files
+```
+
+- **Scope**: `scope N` or `scope Entity = N` (`1..8` atoms per entity, default `4`).
+- **Built-in relation predicates**: `acyclic(E.r)`, `irreflexive(E.r)`, `reflexive(E.r)`, `symmetric(E.r)`, `antisymmetric(E.r)`, `transitive(E.r)`, `injective(E.r)`, `surjective(E.r)`, `functional(E.r)`, `total(E.r)`.
+- **Navigation & closure**: `.r` (join), `.~r` (transpose), `.^r` (transitive closure), `.*r` (reflexive-transitive closure).
+- **Quantifiers**: `forall`/`all`, `exists`/`some`, `no`, `one`, `lone` (including multi-variable `forall a, b: E => ...`).
+- **Set operations & cardinality**: `|`, `&`, `-`, `==`, `!=`, `in`, `not in`, `subset`, `empty(S)`, `nonempty(S)`, `one(S)`, `lone(S)`, `some(S)`, `no(S)`.
+- **Vacuity**: every `model` must admit at least one non-empty instance; contradictory `fact`s fail verification.
+
+See [docs/contracts.md#bounded-relational-models-model](contracts.md#bounded-relational-models-model).
+
+---
+
+## 12. Distributed protocols (BMC)
+
+A `protocol` block performs explicit-state bounded model checking over finite-state roles, typed messages, and network fault models:
+
+```anima
+protocol TwoPhaseCommit:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state yes_mask: int[0..3] = 0
+        state sent: bool = False
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
+
+    action Coordinator.send_prepare(self):
+        when not self.sent and self.phase == 0
+        self.sent = True
+        broadcast Participant: Prepare(r=0)
+
+    action Participant.vote_yes(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 1
+        send Coordinator[0]: VoteYes(from_id=self.id)
+
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):
+        when self.phase == 0
+        self.yes_mask = self.yes_mask | (1 << from_id)
+        if self.yes_mask == 3:
+            self.phase = 1
+            broadcast Participant: Commit(r=0)
+
+    action Participant.on_commit(self) on recv Commit(r):
+        self.phase = 2
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)
+
+    reachable CanCommit:
+        exists p in Participant: p.phase == 2
+```
+
+- **Fault flags**: `async`, `fifo`, `drop`, `duplicate`, `reorder`, `crash`, `partition`.
+- **Bounds**: `max_inflight` (`0..16`), `max_crashes`, `bound` (`1..64`), `max_states` (`100..500000`). Exhausting `max_states` fails verification as `UNKNOWN`.
+- **Counterexamples**: shortest trace rendered as both text and Mermaid sequence diagram.
+
+See [docs/protocols.md](protocols.md).
+
+---
+
+## 13. Standard library
+
+| Module | Highlights |
+|---|---|
+| `std.fp` (prelude) | `map`, `filter`, `fold`, `take`, `drop`, `any`, `all`, `sum`, `count`, `reverse`, `unwrap_or`, `and_then`, `len`, `str`, `abs`, `min`, `max`, `print`, `assert` |
+| `std.concurrent` | `ThreadPool`, `Future[T]`, `Mutex[T]` (`with_lock`), `parallel_map` |
+| `std.socket` | `TcpListener`, `TcpStream` (`send_text`, `recv_text`, `send_bytes`, `recv_bytes`), `UdpSocket` (`send_to`, `recv_from`) |
+| `std.requests` | HTTP/HTTPS client (`get`, `post`, `request`) |
+| `std.json` | `encode`, `decode` (validates entity invariants & `rel` multiplicities on decode) |
+| `std.bytes` | Immutable `ByteView` (`from_str`, `u16_be`, `u32_be`, `concat`, `slice`, `read_u8`, `read_u16_be`, `read_u32_be`, `to_hex`, `to_base64`) |
+| `std.crypto` | `sha1`, `sha256`, `hmac_sha256`, `random_bytes` |
+| `std.fs` | `read_text`, `write_text`, `exists`, `open` (`File`) |
+| `std.cli` | `args()`, `env(name)` |
+| `std.time` | `now_ms()`, `sleep_ms(ms)` |
+
+Run `anima stdlib` or see [docs/stdlib.md](stdlib.md) for every function signature and argument rule.
+
+---
+
+## 14. CLI, LSP & diagnostics
+
+```text
+anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
+anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
+anima build   [-o out_bin] [--emit-c out.c] <file.anm>
+anima disasm  <file.anm>
+anima uml     [--format mermaid|dot] <file.anm>
+anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
+anima studio  [--addr 127.0.0.1:7788] <file.anm>
+anima lsp
+anima stdlib
+anima version
+```
+
+- **Backends**: `anima run` executes on the deterministic bytecode VM; `anima build` compiles via C11 (auto-detecting `gcc`, `clang`, or MSVC `cl.exe` on Windows; override with `ANIMA_CC`). See [docs/backends.md](backends.md).
+- **Structured JSON diagnostics**: `anima check --json <file.anm>` outputs `anima.diagnostics/v1` JSON with file/line/column spans, kernel name, and counterexample traces for AI/CI tooling.
+- **LSP & Editor**: `anima lsp` runs a stdio Language Server with live five-kernel diagnostics, hover, go-to-definition, completions, and document symbols. Install the universal `.vsix` from GitHub Releases into VS Code, VS Code Insiders, or Cursor (`code --install-extension anima-lang_*.vsix` or `code-insiders --install-extension anima-lang_*.vsix`).

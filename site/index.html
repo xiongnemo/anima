@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima — Formally Verified Systems &amp; Modeling Language</title>
+  <meta name="description" content="Anima is a systems and modeling language where executable code and formal models share one source file, proved by five built-in verification kernels before anything runs." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#quickstart">Quick Start</a>
+        <a href="#kernels">Kernels</a>
+        <a href="#examples">Examples</a>
+        <a href="./reference.html">Language Reference</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge">Single Static Binary · Zero External Solvers · 5 Verification Kernels</div>
+          <h1>The code is the model.<br />Proved before it runs.</h1>
+          <p class="lead">
+            Anima puts data contracts, state machines, Petri workflows, Alloy relational models, and distributed protocol checks in the same <code>.anm</code> file as your executable program. Nothing runs until all five built-in kernels pass.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#quickstart">Quick Start</a>
+            <a class="btn btn-secondary" href="./reference.html">Language Reference</a>
+            <a class="btn btn-secondary" href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Download Binary &amp; VSIX</a>
+          </div>
+          <div class="hero-pills">
+            <span>Bytecode VM + Native C11</span>
+            <span>Windows · Linux · macOS</span>
+            <span>Built-in LSP &amp; Web Studio</span>
+          </div>
+        </div>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="contracts">Contracts</button>
+            <button class="tab-btn" type="button" data-tab-btn="lts">FSP / LTS</button>
+            <button class="tab-btn" type="button" data-tab-btn="workflow">Workflow</button>
+            <button class="tab-btn" type="button" data-tab-btn="alloy">Alloy Model</button>
+            <button class="tab-btn" type="button" data-tab-btn="protocol">Protocol BMC</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="contracts">
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+
+entity Account:
+    balance: Money
+    escrow:  Money
+    invariant: balance + escrow &lt;= 1_000_000
+
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False</code></pre>
+            <div class="code-caption">
+              SPARK weakest-precondition prover checks ranges, overflow, invariants, and <code>ensures</code> with Anima's built-in SMT solver.
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="lts">
+<pre><code class="language-anima">property OneWaySafety:
+    state Empty:
+        on red_enter  -&gt; RedBusy
+        on blue_enter -&gt; BlueBusy
+    state RedBusy:
+        on red_exit -&gt; Empty
+    state BlueBusy:
+        on blue_exit -&gt; Empty
+
+progress RedProgress = {red_enter}
+
+system SingleLaneBridge:
+    compose:
+        red:  RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+            <div class="code-caption">
+              FSP/LTSA-style composition checks deadlock freedom, safety, fair progress (Tarjan SCC), and bounded FLTL.
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="workflow">
+<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:
+    verify: sound, 1_safe
+    pool verifier_slot: int[0..2] = 2
+
+    start -&gt; check_and_lock:
+        ok = lock_funds(mut acc, amt)
+
+    choice after check_and_lock:
+        when ok     -&gt; parallel_settle
+        when not ok -&gt; reject_tx
+
+    fork parallel_settle:
+        branch commit_vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch risk_audit:
+            acquire verifier_slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release verifier_slot
+    join settle_done</code></pre>
+            <div class="code-caption">
+              Verified as a Workflow Net (Petri net) for boundedness, 1-safety, and van der Aalst soundness.
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="alloy">
+<pre><code class="language-anima">entity File:
+    name: str
+
+entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+    rel files   -&gt; 0..* File
+
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+
+    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs
+    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))</code></pre>
+            <div class="code-caption">
+              Alloy/Kodkod-style bounded relational analysis compiled to CNF and solved by Anima's built-in CDCL SAT solver.
+            </div>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="protocol">
+<pre><code class="language-anima">protocol TwoPhaseCommit:
+    role Coordinator(1):
+        state phase: int[0..2] = 0
+        state yes_mask: int[0..3] = 0
+    role Participant(2):
+        state phase: int[0..3] = 0
+
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
+
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)</code></pre>
+            <div class="code-caption">
+              Explicit-state BFS over async/drop/duplicate/reorder/crash/partition faults produces shortest Mermaid counterexamples.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="band">
+      <div class="container">
+        <h2 class="section-title">Quick Start</h2>
+        <p class="section-sub">
+          Install the single static <code>anima</code> binary, optionally install the universal VS Code / Cursor extension (<code>.vsix</code>), and verify your first program in under a minute.
+        </p>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="vsix">VS Code / Insiders / Cursor</button>
+            <button class="tab-btn" type="button" data-tab-btn="release">GitHub Release</button>
+            <button class="tab-btn" type="button" data-tab-btn="linux">Linux (.deb / .rpm / .apk)</button>
+            <button class="tab-btn" type="button" data-tab-btn="source">Build from Source</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="vsix">
+<pre><code># 1. Download anima-lang_&lt;version&gt;.vsix from GitHub Releases:
+#    https://github.com/xiongnemo/anima/releases
+
+# 2. Install into VS Code, VS Code Insiders, or Cursor:
+code --install-extension anima-lang_*.vsix
+code-insiders --install-extension anima-lang_*.vsix
+cursor --install-extension anima-lang_*.vsix
+
+# Open any .anm file: the extension uses `anima` on PATH if present,
+# or automatically downloads &amp; SHA-256-verifies the matching release binary.</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="release">
+<pre><code># Download the archive for your OS/arch from:
+# https://github.com/xiongnemo/anima/releases
+# (windows/linux/darwin × amd64/arm64 + checksums_&lt;version&gt;.txt)
+
+# Verify installation:
+anima --version</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="linux">
+<pre><code># Debian / Ubuntu:
+sudo dpkg -i anima_*_linux_amd64.deb
+
+# Fedora / Rocky / RHEL:
+sudo rpm -i anima_*_linux_amd64.rpm
+
+# Alpine:
+sudo apk add --allow-untrusted anima_*_linux_amd64.apk
+
+# Also distributed via https://package.anzupop.com/</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="source">
+<pre><code>git clone https://github.com/xiongnemo/anima.git
+cd anima
+CGO_ENABLED=0 go build -o anima ./cmd/anima
+./anima --version</code></pre>
+          </div>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">STEP 01 · VERIFY</div>
+            <h3>Prove all 5 kernels</h3>
+            <pre><code>anima check --explain examples/escrow_service.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STEP 02 · RUN (VM)</div>
+            <h3>Deterministic bytecode VM</h3>
+            <pre><code>anima run examples/secure_gateway.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STEP 03 · BUILD (NATIVE)</div>
+            <h3>Compile via C11 (GCC / Clang / MSVC)</h3>
+            <pre><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STEP 04 · VISUALIZE</div>
+            <h3>UML diagrams &amp; interactive Studio</h3>
+            <pre><code>anima studio examples/escrow_service.anm</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="kernels" class="band">
+      <div class="container">
+        <h2 class="section-title">Five Verification Kernels, Zero External Solvers</h2>
+        <p class="section-sub">
+          Every kernel is written in pure Go and compiled into one static binary. <code>anima run</code> and <code>anima build</code> refuse any program that fails verification.
+        </p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SPARK / SMT</span>
+            <h3>Data Contracts &amp; Refinement Types</h3>
+            <p>Proves <code>int[lo..hi]</code> ranges, <code>requires</code>/<code>ensures</code>/<code>old(...)</code>, entity invariants, <code>rel</code> multiplicities, int64 overflow, bounds, exhaustive <code>match</code>, termination (<code>decreases</code>), and non-vacuity.</p>
+          </div>
+          <div class="card">
+            <span class="tag">FSP / LTS</span>
+            <h3>Concurrency &amp; Linear Ownership</h3>
+            <p>Model-checks <code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>, and <code>ltl</code> over parallel compositions, plus single-owner linear tracking for sockets, files, thread pools, and <code>port</code> protocols.</p>
+          </div>
+          <div class="card">
+            <span class="tag">PETRI / WF-NET</span>
+            <h3>Sound Executable Workflows</h3>
+            <p>Compiles <code>workflow</code> graphs with <code>choice</code>/<code>merge</code>, <code>fork</code>/<code>join</code>, and token <code>pool</code>s into Petri nets to prove boundedness, 1-safety, and van der Aalst soundness.</p>
+          </div>
+          <div class="card">
+            <span class="tag">ALLOY / CDCL</span>
+            <h3>Bounded Relational Analysis</h3>
+            <p>Solves <code>model</code> / <code>fact</code> / <code>assert</code> / <code>run</code> over finite scopes with transitive closure (<code>.^r</code>, <code>.*r</code>), transpose (<code>.~r</code>), and cardinality predicates via an embedded CDCL SAT solver.</p>
+          </div>
+          <div class="card">
+            <span class="tag">PROTOCOL BMC</span>
+            <h3>Distributed Protocol Checking</h3>
+            <p>Unfolds <code>protocol</code> roles and typed messages under <code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code>, and <code>partition</code> faults with shortest Mermaid counterexamples.</p>
+          </div>
+          <div class="card">
+            <span class="tag">DUAL BACKENDS + LSP</span>
+            <h3>VM, Native C11 &amp; Editor Tooling</h3>
+            <p>Runs identically on the deterministic bytecode VM (<code>--save-cex</code>/<code>--replay</code>) and native C11 (Boehm GC, Linux &amp; Windows GCC/Clang/MSVC), with built-in <code>anima lsp</code> and <code>--json</code> diagnostics.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="examples" class="band">
+      <div class="container">
+        <h2 class="section-title">Verified Systems &amp; Self-Hosted Components</h2>
+        <p class="section-sub">
+          Every example is verified by all five kernels and tested for output parity on both VM and native backends in CI.
+        </p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">NETWORKING</span>
+            <h3>Mini Redis + 3-Node Raft</h3>
+            <p>RESP2 server compatible with <code>redis-cli</code> and <code>redis-py</code>, with a verified <code>RaftElection</code> distributed protocol model and sound write workflow.</p>
+          </div>
+          <div class="card">
+            <span class="tag">P2P &amp; REALTIME</span>
+            <h3>Leaderless P2P Chat Node</h3>
+            <p>Vector-clock causal delivery, dynamic UDP gossip mesh discovery, and built-in HTTP + RFC 6455 WebSocket UI with verified SHA-1/Base64 framing.</p>
+          </div>
+          <div class="card">
+            <span class="tag">PROTOCOLS</span>
+            <h3>DNS, TFTP, STUN &amp; HTTP</h3>
+            <p>Authoritative RFC 1035 DNS (proved compression termination), RFC 1350 TFTP (Sorcerer's Apprentice prevented), STUN NAT detector, and thread-pooled HTTP server.</p>
+          </div>
+          <div class="card">
+            <span class="tag">SELF-HOSTED</span>
+            <h3>Lexer, CDCL SAT &amp; Parser in Anima</h3>
+            <p><code>selfhost/lexer.anm</code>, <code>selfhost/sat.anm</code>, and <code>selfhost/parser.anm</code> (multi-file <code>import</code>) are self-verified by SPARK and tested token/AST/SAT-for-SAT against Go.</p>
+          </div>
+        </div>
+
+        <div class="cta-row" style="margin-top: 28px;">
+          <a class="btn btn-primary" href="./reference.html">Read the Full Language Reference &rarr;</a>
+          <a class="btn btn-secondary" href="https://github.com/xiongnemo/anima/tree/main/examples" target="_blank" rel="noopener">Browse All Examples on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Anima — Executable Formally Verified Unified Modeling &amp; Systems Language</div>
+      <div>
+        <a href="./reference.html">Language Reference</a> ·
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a> ·
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a> ·
+        <a href="https://package.anzupop.com/" target="_blank" rel="noopener">Packages</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

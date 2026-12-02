@@ -69,8 +69,11 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
 ## Documentation
 
+> **Web docs & Quickstart:** [xiongnemo.github.io/anima](https://xiongnemo.github.io/anima/) (Landing page + searchable Language Reference)
+
 | Document | What it covers |
 |---|---|
+| [docs/reference.md](docs/reference.md) | **Anima Language Reference** — complete syntax, types, contracts, entities, concurrency, workflows, Alloy models, distributed protocols, stdlib & CLI |
 | [docs/language.md](docs/language.md) | variables, comparisons, calls, lambdas, values of unknown or open type, returns, `match` |
 | [docs/contracts.md](docs/contracts.md) | what the contract kernel proves and what it knows: overflow, entities and aliases, element ranges, indexes, map keys, pipelines, byte views |
 | [docs/ownership.md](docs/ownership.md) | handles: sockets, files, thread pools, futures, and `?` |

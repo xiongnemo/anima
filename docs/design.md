@@ -87,6 +87,7 @@ Beyond those:
 
 - **Specification checks in the manner of Alloy (done)**: vacuity (a contract nothing can violate), multiplicity obligations on relations, and bounded relational analysis (`internal/verify/rel`).
 - **Bounded model checking of distributed protocols (done)**: first-class `protocol` declarations unfolded over bounded delays and network faults (`internal/verify/dist`), with 2PC, Raft, and Paxos benchmarks.
-- **Self-hosting (in progress)**: parts of the toolchain written in Anima and verified by it — self-hosted lexer (`selfhost/lexer.anm`) done with token-for-token Go parity across both backends.
-- **A repair loop for generated code**: counterexamples and errors fed back to a model that proposes the fix, and the kernels deciding again.
+- **Self-hosting (in progress)**: parts of the toolchain written in Anima and verified by it — self-hosted lexer (`selfhost/lexer.anm`), CDCL SAT core (`selfhost/sat.anm`), and core parser (`selfhost/parser.anm`, using local multi-file `import`) are done with Go parity across both backends.
+- **Editor & release tooling (done)**: built-in `anima lsp` server, universal VS Code / Cursor `.vsix` with auto-download & SHA-256 verification, `anima check --json` (`anima.diagnostics/v1`), and automated multi-platform Release CI.
+- **A repair loop for generated code**: counterexamples and structured `anima check --json` diagnostics fed back to a model that proposes the fix, and the kernels deciding again.
 - **A policy runtime for agents**: a plan of tool calls is run only when its workflow is sound and its handles are accounted for.
