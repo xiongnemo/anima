@@ -1825,6 +1825,40 @@ def parse_import_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPo
     _ = ast.add_decl(mut a, ast.DeclNode(kind="import", name=path, extra=alias, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
     return Ok(p)
 
+def collect_adt_variants(toks: list[lex.Token], start: TokPos, stop: TokPos, n: TokPos) -> str:
+    requires: n <= len(toks)
+    out = ""
+    if start >= stop or stop > n or start > n:
+        return out
+    q: TokPos = start
+    depth: int[0..1_000_000] = 0
+    expect_var = True
+    while q < stop:
+        invariant: q >= start and q <= stop and depth >= 0 and depth <= 1_000_000
+        decreases: stop - q
+        tk = toks[q]
+        k = tk.kind
+        if k == "(" or k == "[":
+            if depth < 999_999:
+                depth = depth + 1
+            expect_var = False
+        elif k == ")" or k == "]":
+            if depth > 0:
+                depth = depth - 1
+        elif depth == 0:
+            if k == "|" or k == "NEWLINE" or k == "INDENT" or k == "=":
+                expect_var = True
+            elif k == "IDENT" and expect_var:
+                if out != "":
+                    out = out + "," + tk.text
+                else:
+                    out = tk.text
+                expect_var = False
+            elif k != "DEDENT":
+                expect_var = False
+        q = q + 1
+    return out
+
 def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[TokPos, str]:
     requires: pos <= n
     requires: n <= len(toks)
@@ -1851,6 +1885,7 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
     if tok_kind(toks, p, n) == "=":
         if p < n:
             p = p + 1
+        adt_start: TokPos = p
         if tok_kind(toks, p, n) == "NEWLINE" and p < n:
             p_sn2 = skip_newlines(toks, p + 1, n)
             if p_sn2 <= p or p_sn2 > n:
@@ -1858,13 +1893,15 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
             p = p_sn2
             if tok_kind(toks, p, n) == "INDENT":
                 p = skip_indented_block(toks, p, n)?
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         if tok_kind(toks, p, n) == "|":
             p = skip_to_eol(toks, p, n)
             if p > n:
                 return Err("skip_to_eol out of bounds")
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         # Check if inline ADT (`A | B`) vs alias (`int[0..10]`): scan to EOL for top-level `|`
         has_bar = False
@@ -1887,7 +1924,8 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
             p = skip_to_eol(toks, p, n)
             if p > n:
                 return Err("skip_to_eol out of bounds")
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         tr = parse_type(mut a, toks, p, n, fuel - 1)?
         if tr.next_pos > n:
@@ -1905,9 +1943,11 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
         p = expect_eol(toks, p, n)?
         if p > n:
             return Err("eol out of bounds")
+        adt_start2: TokPos = p
         if tok_kind(toks, p, n) == "INDENT":
             p = skip_indented_block(toks, p, n)?
-        _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+        vstr = collect_adt_variants(toks, adt_start2, p, n)
+        _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
         return Ok(p)
     return Err(f"line {ln}: expected = or : in type decl")
 

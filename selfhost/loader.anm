@@ -1,0 +1,716 @@
+# selfhost/loader.anm — Self-Hosted, Formally Verified Multi-File Module Loader
+# Resolves local .anm imports recursively, detects cycles, deduplicates diamond
+# imports and std.* imports, and flattens all modules into a single ast.ProgramArena
+# with __mod<N>__ symbol mangling matching internal/loader/loader.go.
+
+import std.fs as fs
+import std.cli as cli
+import std.bytes as bytes
+import "./ast.anm" as ast
+import "./parser_ast.anm" as par
+
+type StrPos = int[0..1_000_000]
+type ModFuel = int[0..64]
+
+# ---------------------------------------------------------------------------
+# Path Helpers
+# ---------------------------------------------------------------------------
+
+def starts_with(s: str, pre: str) -> bool:
+    bs = bytes.from_str(s)
+    bp = bytes.from_str(pre)
+    ns = bs.len()
+    np = bp.len()
+    if np > ns or np > 1_000_000:
+        return False
+    i: StrPos = 0
+    while i < np:
+        invariant: i >= 0 and i <= np
+        decreases: np - i
+        if bs.read_u8(i) != bp.read_u8(i):
+            return False
+        i = i + 1
+    return True
+
+def ends_with(s: str, suf: str) -> bool:
+    bs = bytes.from_str(s)
+    bp = bytes.from_str(suf)
+    ns = bs.len()
+    np = bp.len()
+    if np > ns or ns > 1_000_000 or np > 1_000_000:
+        return False
+    off: StrPos = ns - np
+    i: StrPos = 0
+    while i < np:
+        invariant: i >= 0 and i <= np
+        decreases: np - i
+        if bs.read_u8(off + i) != bp.read_u8(i):
+            return False
+        i = i + 1
+    return True
+
+def split_str(s: str, sep_byte: int[0..255]) -> list[str]:
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n > 1_000_000:
+        return [s]
+    parts: list[str] = []
+    start: StrPos = 0
+    i: StrPos = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and start >= 0 and start <= i
+        decreases: n - i
+        if bs.read_u8(i) == sep_byte:
+            seg = bs.slice(start, i).to_str()
+            match seg:
+                Ok(t) ->
+                    parts = parts.append(t)
+                Err(_) ->
+                    parts = parts.append("")
+            start = i + 1
+        i = i + 1
+    tail = bs.slice(start, n).to_str()
+    match tail:
+        Ok(t) ->
+            parts = parts.append(t)
+        Err(_) ->
+            parts = parts.append("")
+    return parts
+
+def norm_slashes(p: str) -> str:
+    # Convert backslashes (92) to forward slashes (47)
+    segs = split_str(p, 92)
+    out = ""
+    first = True
+    for seg in segs:
+        if first:
+            out = seg
+            first = False
+        else:
+            out = f"{out}/{seg}"
+    return out
+
+def clean_path(raw: str) -> str:
+    p = norm_slashes(raw)
+    is_abs = starts_with(p, "/")
+    segs = split_str(p, 47)
+    stack: list[str] = []
+    for seg in segs:
+        if seg == "" or seg == ".":
+            _ = 0
+        elif seg == "..":
+            slen = len(stack)
+            if slen > 0 and stack[slen - 1] != "..":
+                # pop last element
+                next_st: list[str] = []
+                k: int[0..1_000_000] = 0
+                lim = slen - 1
+                if lim <= 1_000_000:
+                    while k < lim:
+                        invariant: k >= 0 and k <= lim
+                        decreases: lim - k
+                        next_st = next_st.append(stack[k])
+                        k = k + 1
+                stack = next_st
+            elif not is_abs:
+                stack = stack.append("..")
+        else:
+            stack = stack.append(seg)
+    out = ""
+    first = True
+    for s in stack:
+        if first:
+            out = s
+            first = False
+        else:
+            out = f"{out}/{s}"
+    if is_abs:
+        return f"/{out}"
+    if out == "":
+        return "."
+    return out
+
+def dirname(raw: str) -> str:
+    p = clean_path(raw)
+    bs = bytes.from_str(p)
+    n = bs.len()
+    if n == 0 or n > 1_000_000:
+        return "."
+    last_slash: int[-1..1_000_000] = -1
+    i: StrPos = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and last_slash >= -1 and last_slash < n
+        decreases: n - i
+        if bs.read_u8(i) == 47:
+            last_slash = i
+        i = i + 1
+    if last_slash < 0:
+        return "."
+    if last_slash == 0:
+        return "/"
+    match bs.slice(0, last_slash).to_str():
+        Ok(d) -> return d
+        Err(_) -> return "."
+
+def is_std_import(imp_path: str) -> bool:
+    return starts_with(imp_path, "std.")
+
+def canonical_std_path(imp_path: str) -> str:
+    if imp_path == "std.http":
+        return "std.requests"
+    return imp_path
+
+def resolve_local_import_path(from_file: str, imp_path: str) -> str:
+    d = dirname(from_file)
+    if ends_with(imp_path, ".anm"):
+        if d == ".":
+            return clean_path(imp_path)
+        return clean_path(f"{d}/{imp_path}")
+    # dotted module path: a.b -> a/b.anm
+    parts = split_str(imp_path, 46)
+    rel = ""
+    first = True
+    for seg in parts:
+        if first:
+            rel = seg
+            first = False
+        else:
+            rel = f"{rel}/{seg}"
+    rel = f"{rel}.anm"
+    if d == ".":
+        return clean_path(rel)
+    return clean_path(f"{d}/{rel}")
+
+def split_dot_once(s: str) -> list[str]:
+    # Returns [lhs, rhs] if s contains '.', else [s]
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n > 1_000_000:
+        return [s]
+    i: StrPos = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if bs.read_u8(i) == 46:
+            lhs = ""
+            rhs = ""
+            match bs.slice(0, i).to_str():
+                Ok(t) -> lhs = t
+                Err(_) -> lhs = ""
+            match bs.slice(i + 1, n).to_str():
+                Ok(t) -> rhs = t
+                Err(_) -> rhs = ""
+            return [lhs, rhs]
+        i = i + 1
+    return [s]
+
+# ---------------------------------------------------------------------------
+# Linker State & Arena Merging
+# ---------------------------------------------------------------------------
+
+entity LinkerState:
+    out: ast.ProgramArena
+    visiting: map[str, bool]
+    loaded_prefix: map[str, str]
+    loaded_exports: map[str, bool]
+    std_imports: map[str, str]
+    std_decls: list[ast.DeclNode]
+    next_mod_id: int[0..100_000]
+
+def new_linker() -> LinkerState:
+    return LinkerState(
+        out=ast.new_arena(),
+        visiting={},
+        loaded_prefix={},
+        loaded_exports={},
+        std_imports={},
+        std_decls=[],
+        next_mod_id=0
+    )
+
+def collect_exports(a: ast.ProgramArena) -> map[str, bool]:
+    ex: map[str, bool] = {}
+    for d in a.decls:
+        if d.kind != "import" and d.name != "":
+            ex[d.name] = True
+    return ex
+
+def off_id(idx: int, off: int) -> int:
+    if idx < 0:
+        return -1
+    if idx > 1_000_000 or off < 0 or off > 1_000_000:
+        return idx
+    return idx + off
+
+def rewrite_type_name(
+    tname: str,
+    prefix: str,
+    is_root: bool,
+    own_syms: map[str, bool],
+    local_alias_path: map[str, str],
+    loaded_prefix: map[str, str],
+    loaded_exports: map[str, bool]
+) -> Result[str, str]:
+    parts = split_dot_once(tname)
+    if len(parts) == 2:
+        al = parts[0]
+        sym = parts[1]
+        if al in local_alias_path:
+            mpath = local_alias_path[al]
+            ekey = f"{mpath}|{sym}"
+            if not (ekey in loaded_exports):
+                return Err(f"module \"{al}\" has no exported symbol \"{sym}\"")
+            mpref = ""
+            if mpath in loaded_prefix:
+                mpref = loaded_prefix[mpath]
+            return Ok(f"{mpref}{sym}")
+        return Ok(tname)
+    if not is_root and (tname in own_syms):
+        return Ok(f"{prefix}{tname}")
+    return Ok(tname)
+
+def merge_module_arena(
+    out: ast.ProgramArena,
+    sub: ast.ProgramArena,
+    prefix: str,
+    is_root: bool,
+    own_syms: map[str, bool],
+    local_alias_path: map[str, str],
+    std_alias_rewrite: map[str, str],
+    loaded_prefix: map[str, str],
+    loaded_exports: map[str, bool]
+) -> Result[ast.ProgramArena, str]:
+    # Record current lengths in out as offsets
+    m_types = out.types
+    m_type_ids = out.type_ids
+    m_stmts = out.stmts
+    m_stmt_ids = out.stmt_ids
+    m_if_branches = out.if_branches
+    m_match_arms = out.match_arms
+    m_pats = out.pats
+    m_pat_ids = out.pat_ids
+    m_exprs = out.exprs
+    m_expr_ids = out.expr_ids
+    m_call_args = out.call_args
+    m_fstr_parts = out.fstr_parts
+    m_map_entries = out.map_entries
+    m_with_fields = out.with_fields
+    m_params = out.params
+    m_fields = out.fields
+    m_decls = out.decls
+
+    type_off = len(m_types)
+    tid_off = len(m_type_ids)
+    stmt_off = len(m_stmts)
+    sid_off = len(m_stmt_ids)
+    br_off = len(m_if_branches)
+    arm_off = len(m_match_arms)
+    pat_off = len(m_pats)
+    pid_off = len(m_pat_ids)
+    expr_off = len(m_exprs)
+    eid_off = len(m_expr_ids)
+    carg_off = len(m_call_args)
+    fpart_off = len(m_fstr_parts)
+    mentry_off = len(m_map_entries)
+    wfield_off = len(m_with_fields)
+    param_off = len(m_params)
+    field_off = len(m_fields)
+
+    # 1. Types (rewrite names & child indices)
+    for tn in sub.types:
+        rname = tn.name
+        if tn.kind == "simple" or tn.kind == "generic":
+            rname = rewrite_type_name(tn.name, prefix, is_root, own_syms, local_alias_path, loaded_prefix, loaded_exports)?
+        m_types = m_types.append(ast.TypeNode(
+            kind=tn.kind,
+            name=rname,
+            lo=tn.lo,
+            hi=tn.hi,
+            args_start=off_id(tn.args_start, tid_off),
+            args_len=tn.args_len,
+            ret=off_id(tn.ret, type_off),
+            has_cap=tn.has_cap,
+            cap=tn.cap,
+            line=tn.line,
+            col=tn.col
+        ))
+    for ti in sub.type_ids:
+        m_type_ids = m_type_ids.append(off_id(ti, type_off))
+
+    # 2. Params & Fields
+    for pm in sub.params:
+        m_params = m_params.append(ast.ParamNode(
+            name=pm.name,
+            type_id=off_id(pm.type_id, type_off),
+            is_mut=pm.is_mut,
+            is_own=pm.is_own,
+            line=pm.line,
+            col=pm.col
+        ))
+    for fl in sub.fields:
+        rtgt = fl.target
+        if rtgt != "":
+            rtgt = rewrite_type_name(rtgt, prefix, is_root, own_syms, local_alias_path, loaded_prefix, loaded_exports)?
+        m_fields = m_fields.append(ast.FieldNode(
+            name=fl.name,
+            type_id=off_id(fl.type_id, type_off),
+            mult=fl.mult,
+            target=rtgt,
+            line=fl.line,
+            col=fl.col
+        ))
+
+    # 3. Patterns
+    for pt in sub.pats:
+        pname = pt.name
+        if pt.kind == "variant":
+            pname = rewrite_type_name(pname, prefix, is_root, own_syms, local_alias_path, loaded_prefix, loaded_exports)?
+        m_pats = m_pats.append(ast.PatNode(
+            kind=pt.kind,
+            name=pname,
+            int_lo=pt.int_lo,
+            int_hi=pt.int_hi,
+            bool_val=pt.bool_val,
+            fields_start=off_id(pt.fields_start, pid_off),
+            fields_len=pt.fields_len,
+            line=pt.line,
+            col=pt.col
+        ))
+    for pi in sub.pat_ids:
+        m_pat_ids = m_pat_ids.append(off_id(pi, pat_off))
+
+    # 4. Collect local variable names bound inside statements/params so we never mangle shadowed locals
+    local_vars: map[str, bool] = {}
+    for pm in sub.params:
+        local_vars[pm.name] = True
+    for st in sub.stmts:
+        if (st.kind == "let" or st.kind == "for") and st.name != "" and st.name != "_":
+            local_vars[st.name] = True
+    for pt in sub.pats:
+        if pt.kind == "var" and pt.name != "" and pt.name != "_":
+            local_vars[pt.name] = True
+
+    # 5. Expressions (rewrite alias.sym -> __modN__sym, own module symbols, std alias rewrites)
+    for ex in sub.exprs:
+        ek = ex.kind
+        eop = ex.op
+        el = off_id(ex.left, expr_off)
+        er = off_id(ex.right, expr_off)
+        ist = ex.items_start
+        ilen = ex.items_len
+        tstart = off_id(ex.targs_start, tid_off)
+        tlen = ex.targs_len
+
+        if ek == "call" or ek == "run_workflow":
+            ist = off_id(ex.items_start, carg_off)
+        elif ek == "fstr":
+            ist = off_id(ex.items_start, fpart_off)
+        elif ek == "map":
+            ist = off_id(ex.items_start, mentry_off)
+        elif ek == "with":
+            ist = off_id(ex.items_start, wfield_off)
+        elif ek == "match":
+            ist = off_id(ex.items_start, arm_off)
+        elif ek == "list":
+            ist = off_id(ex.items_start, eid_off)
+
+        if ek == "field" and ex.left >= 0 and ex.left < len(sub.exprs):
+            lhs_ex = sub.exprs[ex.left]
+            if lhs_ex.kind == "ident":
+                al = lhs_ex.op
+                if al in local_alias_path:
+                    mpath = local_alias_path[al]
+                    ekey = f"{mpath}|{eop}"
+                    if not (ekey in loaded_exports):
+                        return Err(f"line {ex.line}: module \"{al}\" has no exported symbol \"{eop}\"")
+                    mpref = ""
+                    if mpath in loaded_prefix:
+                        mpref = loaded_prefix[mpath]
+                    ek = "ident"
+                    eop = f"{mpref}{eop}"
+                    el = -1
+        elif ek == "ident":
+            if eop in std_alias_rewrite:
+                eop = std_alias_rewrite[eop]
+            elif not is_root and (eop in own_syms) and not (eop in local_vars):
+                eop = f"{prefix}{eop}"
+        elif ek == "run_workflow":
+            eop = rewrite_type_name(eop, prefix, is_root, own_syms, local_alias_path, loaded_prefix, loaded_exports)?
+
+        m_exprs = m_exprs.append(ast.ExprNode(
+            kind=ek,
+            op=eop,
+            int_val=ex.int_val,
+            bool_val=ex.bool_val,
+            left=el,
+            right=er,
+            items_start=ist,
+            items_len=ilen,
+            targs_start=tstart,
+            targs_len=tlen,
+            line=ex.line,
+            col=ex.col
+        ))
+
+    for ei in sub.expr_ids:
+        m_expr_ids = m_expr_ids.append(off_id(ei, expr_off))
+    for ca in sub.call_args:
+        m_call_args = m_call_args.append(ast.CallArgNode(
+            name=ca.name,
+            is_mut=ca.is_mut,
+            is_own=ca.is_own,
+            val=off_id(ca.val, expr_off)
+        ))
+    for fp in sub.fstr_parts:
+        m_fstr_parts = m_fstr_parts.append(ast.FStrPartNode(
+            is_expr=fp.is_expr,
+            text=fp.text,
+            expr_id=off_id(fp.expr_id, expr_off)
+        ))
+    for me in sub.map_entries:
+        m_map_entries = m_map_entries.append(ast.MapEntryNode(
+            key=off_id(me.key, expr_off),
+            val=off_id(me.val, expr_off)
+        ))
+    for wf in sub.with_fields:
+        m_with_fields = m_with_fields.append(ast.WithFieldNode(
+            name=wf.name,
+            val=off_id(wf.val, expr_off)
+        ))
+
+    # 6. Statements, IfBranches, MatchArms
+    for br in sub.if_branches:
+        m_if_branches = m_if_branches.append(ast.IfBranchNode(
+            cond=off_id(br.cond, expr_off),
+            body_start=off_id(br.body_start, sid_off),
+            body_len=br.body_len,
+            line=br.line,
+            col=br.col
+        ))
+    for ma in sub.match_arms:
+        m_match_arms = m_match_arms.append(ast.MatchArmNode(
+            pat=off_id(ma.pat, pat_off),
+            guard=off_id(ma.guard, expr_off),
+            val=off_id(ma.val, expr_off),
+            body_start=off_id(ma.body_start, sid_off),
+            body_len=ma.body_len,
+            line=ma.line,
+            col=ma.col
+        ))
+    for st in sub.stmts:
+        bst = off_id(st.body_start, sid_off)
+        est = off_id(st.else_start, sid_off)
+        if st.kind == "if":
+            bst = off_id(st.body_start, br_off)
+        elif st.kind == "match":
+            bst = off_id(st.body_start, arm_off)
+        elif st.kind == "while":
+            est = off_id(st.else_start, eid_off)
+        m_stmts = m_stmts.append(ast.StmtNode(
+            kind=st.kind,
+            name=st.name,
+            type_id=off_id(st.type_id, type_off),
+            expr1=off_id(st.expr1, expr_off),
+            expr2=off_id(st.expr2, expr_off),
+            expr3=off_id(st.expr3, expr_off),
+            body_start=bst,
+            body_len=st.body_len,
+            else_start=est,
+            else_len=st.else_len,
+            line=st.line,
+            col=st.col
+        ))
+    for si in sub.stmt_ids:
+        m_stmt_ids = m_stmt_ids.append(off_id(si, stmt_off))
+
+    # 7. Non-import declarations (mangled when not root)
+    for d in sub.decls:
+        if d.kind != "import":
+            dname = d.name
+            if not is_root and dname != "":
+                dname = f"{prefix}{dname}"
+            m_decls = m_decls.append(ast.DeclNode(
+                kind=d.kind,
+                name=dname,
+                extra=d.extra,
+                ret_type=off_id(d.ret_type, type_off),
+                params_start=off_id(d.params_start, param_off),
+                params_len=d.params_len,
+                fields_start=off_id(d.fields_start, field_off),
+                fields_len=d.fields_len,
+                rels_start=off_id(d.rels_start, field_off),
+                rels_len=d.rels_len,
+                req_start=off_id(d.req_start, eid_off),
+                req_len=d.req_len,
+                ens_start=off_id(d.ens_start, eid_off),
+                ens_len=d.ens_len,
+                decreases_id=off_id(d.decreases_id, expr_off),
+                body_start=off_id(d.body_start, sid_off),
+                body_len=d.body_len,
+                tok_start=d.tok_start,
+                tok_end=d.tok_end,
+                line=d.line,
+                col=d.col
+            ))
+    return Ok(ast.ProgramArena(
+        decls=m_decls,
+        params=m_params,
+        fields=m_fields,
+        types=m_types,
+        type_ids=m_type_ids,
+        stmts=m_stmts,
+        stmt_ids=m_stmt_ids,
+        if_branches=m_if_branches,
+        match_arms=m_match_arms,
+        pats=m_pats,
+        pat_ids=m_pat_ids,
+        exprs=m_exprs,
+        expr_ids=m_expr_ids,
+        call_args=m_call_args,
+        fstr_parts=m_fstr_parts,
+        map_entries=m_map_entries,
+        with_fields=m_with_fields,
+        str_pool=out.str_pool,
+        error=""
+    ))
+
+def link_program(
+    mut st: LinkerState,
+    mod_path: str,
+    prog: ast.ProgramArena,
+    is_root: bool,
+    fuel: ModFuel
+) -> Result[str, str]:
+    decreases: fuel
+    if fuel == 0:
+        return Err("module import depth limit exceeded")
+    prefix = ""
+    if not is_root:
+        if st.next_mod_id >= 99_999:
+            return Err("too many imported modules")
+        prefix = f"__mod{st.next_mod_id}__"
+        st.next_mod_id = st.next_mod_id + 1
+
+    local_alias_path: map[str, str] = {}
+    std_alias_rewrite: map[str, str] = {}
+
+    for d in prog.decls:
+        if d.kind == "import":
+            if is_std_import(d.name):
+                canon = canonical_std_path(d.name)
+                al = d.extra
+                if al in st.std_imports:
+                    if st.std_imports[al] != canon:
+                        new_al = f"{prefix}{al}"
+                        if new_al == al:
+                            if st.next_mod_id >= 99_999:
+                                return Err("too many modules")
+                            new_al = f"__std{st.next_mod_id}_{al}"
+                            st.next_mod_id = st.next_mod_id + 1
+                        std_alias_rewrite[al] = new_al
+                        st.std_imports[new_al] = canon
+                        st.std_decls = st.std_decls.append(ast.DeclNode(
+                            kind="import", name=d.name, extra=new_al,
+                            ret_type=-1, params_start=0, params_len=0,
+                            fields_start=0, fields_len=0, rels_start=0, rels_len=0,
+                            req_start=0, req_len=0, ens_start=0, ens_len=0,
+                            decreases_id=-1, body_start=0, body_len=0,
+                            tok_start=d.tok_start, tok_end=d.tok_end, line=d.line, col=d.col
+                        ))
+                else:
+                    st.std_imports[al] = canon
+                    st.std_decls = st.std_decls.append(d)
+            else:
+                al = d.extra
+                if al in local_alias_path:
+                    return Err(f"line {d.line}: duplicate import alias \"{al}\"")
+                target = resolve_local_import_path(mod_path, d.name)
+                if target in st.visiting:
+                    return Err(f"line {d.line}: circular import involving \"{d.name}\"")
+                if target in st.loaded_prefix:
+                    local_alias_path[al] = target
+                else:
+                    raw = fs.read_text(target)?
+                    sub_prog = par.parse_source(raw)?
+                    st.visiting[target] = True
+                    sub_pref = link_program(mut st, target, sub_prog, False, fuel - 1)?
+                    _ = st.visiting.delete(target)
+                    st.loaded_prefix[target] = sub_pref
+                    local_alias_path[al] = target
+
+    own_syms = collect_exports(prog)
+    for d in prog.decls:
+        if d.kind != "import" and d.name != "":
+            st.loaded_exports[f"{mod_path}|{d.name}"] = True
+
+    st.out = merge_module_arena(st.out, prog, prefix, is_root, own_syms, local_alias_path, std_alias_rewrite, st.loaded_prefix, st.loaded_exports)?
+    return Ok(prefix)
+
+def load_source(file_path: str, src: str) -> Result[ast.ProgramArena, str]:
+    prog = par.parse_source(src)?
+    has_local = False
+    for d in prog.decls:
+        if d.kind == "import" and not is_std_import(d.name):
+            has_local = True
+    if not has_local:
+        return Ok(prog)
+    cpath = clean_path(file_path)
+    st = new_linker()
+    st.visiting[cpath] = True
+    _ = link_program(mut st, cpath, prog, True, 60)?
+    # Prepend deduplicated std_decls before body decls
+    final_decls: list[ast.DeclNode] = []
+    for sd in st.std_decls:
+        final_decls = final_decls.append(sd)
+    for bd in st.out.decls:
+        final_decls = final_decls.append(bd)
+    st.out.decls = final_decls
+    return Ok(st.out)
+
+def load_file(file_path: str) -> Result[ast.ProgramArena, str]:
+    src = fs.read_text(file_path)?
+    return load_source(file_path, src)
+
+# ---------------------------------------------------------------------------
+# Summary Printer (for differential parity against internal/loader.Load)
+# ---------------------------------------------------------------------------
+
+def dump_loaded_summary(path: str) -> int:
+    match load_file(path):
+        Err(e) ->
+            print(f"ERR:{e}")
+            return 1
+        Ok(a) ->
+            for d in a.decls:
+                if d.kind == "import":
+                    print(f"IMPORT {d.name} as {d.extra}")
+                elif d.kind == "type_alias" or d.kind == "type_adt":
+                    print(f"TYPE {d.name}")
+                elif d.kind == "entity":
+                    print(f"ENTITY {d.name} fields={d.fields_len} rels={d.rels_len} invs={d.req_len}")
+                elif d.kind == "def":
+                    print(f"DEF {d.name} params={d.params_len} req={d.req_len} ens={d.ens_len} stmts={d.body_len}")
+                elif d.kind == "workflow":
+                    print(f"WORKFLOW {d.name} params={d.params_len}")
+                else:
+                    print(f"{d.kind} {d.name}")
+            return 0
+
+def self_test() -> int:
+    if clean_path("a/b/../c/./d.anm") != "a/c/d.anm":
+        print("FAIL clean_path")
+        return 1
+    if resolve_local_import_path("selfhost/parser_ast.anm", "./lexer.anm") != "selfhost/lexer.anm":
+        print("FAIL resolve_local_import_path")
+        return 1
+    print("selfhost_loader self_test PASS")
+    return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 2 and args[1] == "summary":
+        if len(args) < 3:
+            print("ERR:usage: summary <file>")
+            return 1
+        return dump_loaded_summary(args[2])
+    return self_test()
