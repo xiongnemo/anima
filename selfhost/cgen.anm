@@ -1244,7 +1244,7 @@ def emit_call_with_extra(
             arr = fresh_tmp(mut g, "vf")
             _lv = cg_line(mut g, f"AnimaVal {arr}[{len(vitems)}] = {{{join_comma(vitems)}}};")
             return f"v_variant({c_escape_str(nm)}, {len(vitems)}, {arr})"
-        if (nm in g.local_vars) or (nm in g.upval_map) or (nm in g.wf_vars):
+        if (nm in g.local_vars) or (nm in g.upval_map):
             citems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
             if len(citems) == 0:
                 return f"v_call_clos({var_ref(g, nm)}, 0, NULL)"
@@ -1253,6 +1253,13 @@ def emit_call_with_extra(
             return f"v_call_clos({var_ref(g, nm)}, {len(citems)}, {arr})"
         if nm in info.funcs:
             return emit_call_user(mut g, a, info, nm, ex, has_piped, piped_val, fuel - 1)
+        if nm in g.wf_vars:
+            citems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
+            if len(citems) == 0:
+                return f"v_call_clos({var_ref(g, nm)}, 0, NULL)"
+            arr = fresh_tmp(mut g, "cargs")
+            _lc = cg_line(mut g, f"AnimaVal {arr}[{len(citems)}] = {{{join_comma(citems)}}};")
+            return f"v_call_clos({var_ref(g, nm)}, {len(citems)}, {arr})"
         pitems = eval_call_args(mut g, a, info, ex, has_piped, piped_val, fuel - 1)
         return emit_prelude_call(mut g, nm, pitems)
 
