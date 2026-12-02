@@ -1711,27 +1711,28 @@ def compile_machine(la: LtsAst, m: LtsMachineDecl) -> ComponentLTS:
                             ie2 = check_state_invs(la, la.states[dst_sidx], cv_names, ex.vals)
                             if ie2 != "":
                                 return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=ie2)
-                            dk = machine_state_key(tr.target_state, cv_names, ex.vals)
-                            dst_id = -1
-                            if dk in key_map:
-                                dst_id = key_map[dk]
-                            else:
-                                dst_id = len(states)
-                                states = states.append(dk)
-                                term = term.append(tr.target_state == "END" or tr.target_state == "done")
-                                edges = edges.append(CompEdgeList(edges=[]))
-                                key_map[dk] = dst_id
+                        dk = machine_state_key(tr.target_state, cv_names, ex.vals)
+                        dst_id = -1
+                        if dk in key_map:
+                            dst_id = key_map[dk]
+                        else:
+                            dst_id = len(states)
+                            states = states.append(dk)
+                            term = term.append(tr.target_state == "END" or tr.target_state == "done")
+                            edges = edges.append(CompEdgeList(edges=[]))
+                            key_map[dk] = dst_id
+                            if dst_sidx >= 0 and dst_sidx < len(la.states):
                                 q_sidx = q_sidx.append(dst_sidx)
                                 q_vals = q_vals.append(IntVec(items=ex.vals))
                                 q_id = q_id.append(dst_id)
-                            cur_edges = cur_edges.append(CompEdge(
-                                action=tr.action,
-                                base_action=base_act(tr.action),
-                                actor=m.name,
-                                target_mon="",
-                                target=dst_id,
-                                hidden=tr.action == "tau",
-                            ))
+                        cur_edges = cur_edges.append(CompEdge(
+                            action=tr.action,
+                            base_action=base_act(tr.action),
+                            actor=m.name,
+                            target_mon=split_dot_head(tr.action),
+                            target=dst_id,
+                            hidden=tr.action == "tau",
+                        ))
                 ti = ti + 1
             if cur_id >= 0 and cur_id < len(edges):
                 edges[cur_id] = CompEdgeList(edges=cur_edges)
