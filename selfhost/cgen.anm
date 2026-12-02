@@ -1244,6 +1244,8 @@ def emit_call_with_extra(
 
         recv = emit_expr(mut g, a, info, obj_id, fuel - 1)
         mitems: list[str] = []
+        if has_piped:
+            mitems = mitems.append(piped_val)
         tmo = ""
         st = ex.items_start
         ln = ex.items_len
