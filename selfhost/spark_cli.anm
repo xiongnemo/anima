@@ -1,0 +1,169 @@
+# Self-hosted SMT + SPARK CLI Driver (Bootstrap PR 4)
+# Used for differential parity testing against Go's internal/verify/smt and internal/verify/spark.
+
+import std.cli as cli
+import "./loader.anm" as loader
+import "./smt.anm" as smt
+import "./spark.anm" as spark
+
+def run_smt_case(name: str, ar: smt.ExprArena, expr_id: int) -> int:
+    res = smt.check_sat(ar, expr_id)
+    print(f"SMT_CASE {name} {res.status}")
+    return 0
+
+def run_smt_suite() -> int:
+    # 1. Simple octagon SAT: x >= 0 and x <= 10 and y == x + 1
+    ar1 = smt.arena_new()
+    x1 = smt.term_var("x")
+    y1 = smt.term_var("y")
+    c1a = smt.mk_ge(mut ar1, x1, smt.term_const(0))
+    c1b = smt.mk_le(mut ar1, x1, smt.term_const(10))
+    c1c = smt.mk_eq(mut ar1, y1, smt.term_add(x1, smt.term_const(1)))
+    c1ab = smt.mk_and2(mut ar1, c1a, c1b)
+    f1 = smt.mk_and2(mut ar1, c1ab, c1c)
+    _ = run_smt_case("oct_sat", ar1, f1)
+
+    # 2. Simple octagon UNSAT: x >= 5 and x <= 4
+    ar2 = smt.arena_new()
+    x2 = smt.term_var("x")
+    c2a = smt.mk_ge(mut ar2, x2, smt.term_const(5))
+    c2b = smt.mk_le(mut ar2, x2, smt.term_const(4))
+    f2 = smt.mk_and2(mut ar2, c2a, c2b)
+    _ = run_smt_case("oct_unsat", ar2, f2)
+
+    # 3. Transitive octagon UNSAT: x < y and y < z and z <= x
+    ar3 = smt.arena_new()
+    x3 = smt.term_var("x")
+    y3 = smt.term_var("y")
+    z3 = smt.term_var("z")
+    c3a = smt.mk_lt(mut ar3, x3, y3)
+    c3b = smt.mk_lt(mut ar3, y3, z3)
+    c3c = smt.mk_le(mut ar3, z3, x3)
+    c3ab = smt.mk_and2(mut ar3, c3a, c3b)
+    f3 = smt.mk_and2(mut ar3, c3ab, c3c)
+    _ = run_smt_case("oct_trans_unsat", ar3, f3)
+
+    # 4. Parity integer UNSAT (Simplex SAT over Q, BnB UNSAT over Z): 2*x == 1
+    ar4 = smt.arena_new()
+    x4 = smt.term_var("x")
+    f4 = smt.mk_eq(mut ar4, smt.term_scale(x4, 2), smt.term_const(1))
+    _ = run_smt_case("lia_parity_unsat", ar4, f4)
+
+    # 5. Multi-var LIA parity UNSAT: 2*x + 2*y == 3
+    ar5 = smt.arena_new()
+    x5 = smt.term_var("x")
+    y5 = smt.term_var("y")
+    f5 = smt.mk_eq(mut ar5, smt.term_add(smt.term_scale(x5, 2), smt.term_scale(y5, 2)), smt.term_const(3))
+    _ = run_smt_case("lia_2x_2y_3_unsat", ar5, f5)
+
+    # 6. Multi-var LIA SAT: 2*x + 3*y == 7 and x >= 0 and y >= 0
+    ar6 = smt.arena_new()
+    x6 = smt.term_var("x")
+    y6 = smt.term_var("y")
+    c6a = smt.mk_eq(mut ar6, smt.term_add(smt.term_scale(x6, 2), smt.term_scale(y6, 3)), smt.term_const(7))
+    c6b = smt.mk_ge(mut ar6, x6, smt.term_const(0))
+    c6c = smt.mk_ge(mut ar6, y6, smt.term_const(0))
+    c6bc = smt.mk_and2(mut ar6, c6b, c6c)
+    f6 = smt.mk_and2(mut ar6, c6a, c6bc)
+    _ = run_smt_case("lia_2x_3y_7_sat", ar6, f6)
+
+    # 7. CDCL(T) Boolean + LIA UNSAT: (x > 0 or y > 0) and x <= 0 and y <= 0
+    ar7 = smt.arena_new()
+    x7 = smt.term_var("x")
+    y7 = smt.term_var("y")
+    c7x = smt.mk_gt(mut ar7, x7, smt.term_const(0))
+    c7y = smt.mk_gt(mut ar7, y7, smt.term_const(0))
+    c7a = smt.mk_or2(mut ar7, c7x, c7y)
+    c7b = smt.mk_le(mut ar7, x7, smt.term_const(0))
+    c7c = smt.mk_le(mut ar7, y7, smt.term_const(0))
+    c7bc = smt.mk_and2(mut ar7, c7b, c7c)
+    f7 = smt.mk_and2(mut ar7, c7a, c7bc)
+    _ = run_smt_case("cdcl_lia_unsat", ar7, f7)
+
+    # 8. CDCL(T) Boolean + LIA SAT: (x >= 10 or x <= -10) and x != 10 and x >= 0 and x <= 12
+    ar8 = smt.arena_new()
+    x8 = smt.term_var("x")
+    c8x1 = smt.mk_ge(mut ar8, x8, smt.term_const(10))
+    c8x2 = smt.mk_le(mut ar8, x8, smt.term_const(-10))
+    c8a = smt.mk_or2(mut ar8, c8x1, c8x2)
+    c8b = smt.mk_neq(mut ar8, x8, smt.term_const(10))
+    c8c = smt.mk_ge(mut ar8, x8, smt.term_const(0))
+    c8d = smt.mk_le(mut ar8, x8, smt.term_const(12))
+    c8ab = smt.mk_and2(mut ar8, c8a, c8b)
+    c8cd = smt.mk_and2(mut ar8, c8c, c8d)
+    f8 = smt.mk_and2(mut ar8, c8ab, c8cd)
+    _ = run_smt_case("cdcl_lia_sat", ar8, f8)
+
+    # 9. FitsInt64 valid: 0 <= x <= 1000 and 0 <= y <= 1000 and not FitsInt64(x + y) -> UNSAT
+    ar9 = smt.arena_new()
+    x9 = smt.term_var("x")
+    y9 = smt.term_var("y")
+    c9x1 = smt.mk_ge(mut ar9, x9, smt.term_const(0))
+    c9x2 = smt.mk_le(mut ar9, x9, smt.term_const(1000))
+    c9a = smt.mk_and2(mut ar9, c9x1, c9x2)
+    c9y1 = smt.mk_ge(mut ar9, y9, smt.term_const(0))
+    c9y2 = smt.mk_le(mut ar9, y9, smt.term_const(1000))
+    c9b = smt.mk_and2(mut ar9, c9y1, c9y2)
+    c9fit = smt.mk_fits_int64(mut ar9, smt.term_add(x9, y9))
+    c9c = smt.mk_not(mut ar9, c9fit)
+    c9ab = smt.mk_and2(mut ar9, c9a, c9b)
+    f9 = smt.mk_and2(mut ar9, c9ab, c9c)
+    _ = run_smt_case("fits_int64_safe_unsat", ar9, f9)
+
+    # 10. FitsInt64 overflow counterexample: FitsInt64(x) and FitsInt64(y) and not FitsInt64(x + y) -> SAT
+    ar10 = smt.arena_new()
+    x10 = smt.term_var("x")
+    y10 = smt.term_var("y")
+    c10a = smt.mk_fits_int64(mut ar10, x10)
+    c10b = smt.mk_fits_int64(mut ar10, y10)
+    c10fit = smt.mk_fits_int64(mut ar10, smt.term_add(x10, y10))
+    c10c = smt.mk_not(mut ar10, c10fit)
+    c10ab = smt.mk_and2(mut ar10, c10a, c10b)
+    f10 = smt.mk_and2(mut ar10, c10ab, c10c)
+    _ = run_smt_case("fits_int64_overflow_sat", ar10, f10)
+
+    # 11. Implication tautology negated: not ((x > 5) => (x > 0)) -> UNSAT
+    ar11 = smt.arena_new()
+    x11 = smt.term_var("x")
+    c11a = smt.mk_gt(mut ar11, x11, smt.term_const(5))
+    c11b = smt.mk_gt(mut ar11, x11, smt.term_const(0))
+    imp11 = smt.mk_implies(mut ar11, c11a, c11b)
+    f11 = smt.mk_not(mut ar11, imp11)
+    _ = run_smt_case("implies_taut_unsat", ar11, f11)
+
+    # 12. Disjoint components: (a >= 1 and a <= 5) and (2*b == 1) -> UNSAT
+    ar12 = smt.arena_new()
+    a12 = smt.term_var("a")
+    b12 = smt.term_var("b")
+    c12a1 = smt.mk_ge(mut ar12, a12, smt.term_const(1))
+    c12a2 = smt.mk_le(mut ar12, a12, smt.term_const(5))
+    c12a = smt.mk_and2(mut ar12, c12a1, c12a2)
+    c12b = smt.mk_eq(mut ar12, smt.term_scale(b12, 2), smt.term_const(1))
+    f12 = smt.mk_and2(mut ar12, c12a, c12b)
+    _ = run_smt_case("disjoint_comp_unsat", ar12, f12)
+
+    return 0
+
+def run_spark_file(path: str) -> int:
+    res = loader.load_file(path)
+    match res:
+        Err(msg) ->
+            print(f"LOAD_ERR: {msg}")
+            return 2
+        Ok(a) ->
+            rep = spark.verify_program(a)
+            print(f"SUMMARY proved={rep.proved} failed={rep.failed} unknown={rep.unknown}")
+            for vc in rep.vcs:
+                print(f"VC {vc.status} {vc.name}")
+            if rep.failed > 0 or rep.unknown > 0:
+                return 1
+            return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 2 and args[1] == "--smt-test":
+        return run_smt_suite()
+    if len(args) >= 3 and args[1] == "--spark":
+        return run_spark_file(args[2])
+    print("usage: spark_cli --smt-test | --spark <file.anm>")
+    return 1
