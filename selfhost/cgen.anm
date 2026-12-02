@@ -1925,9 +1925,7 @@ def collect_wf_fork_vars(a: ast.ProgramArena, wn: ast.WfNode, mut acc: NameAcc) 
                     if ost + oi >= 0 and ost + oi < len(a.wf_branch_ops):
                         op = a.wf_branch_ops[ost + oi]
                         if op.kind == "stmt" and op.stmt_id >= 0 and op.stmt_id < len(a.stmts):
-                            st0 = a.stmts[op.stmt_id]
-                            if st0.kind == "assign" and st0.name != "" and st0.name != "_":
-                                _ad = name_acc_add(mut acc, st0.name)
+                            _cv = collect_wf_stmt_vars(a, op.stmt_id, mut acc, 32)
                     oi = oi + 1
         bi = bi + 1
     return 0
