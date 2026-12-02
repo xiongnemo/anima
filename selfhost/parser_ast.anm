@@ -2315,7 +2315,9 @@ def parse_wf_branch_ops(mut a: ast.ProgramArena, toks: list[lex.Token], pos: Tok
                     tgt = tok_text(toks, p, n)
                     if p < n:
                         p = p + 1
-                    if tok_kind(toks, p, n) == "." and p + 1 < n:
+                    while tok_kind(toks, p, n) == "." and p + 1 < n and is_ident_like(tok_kind(toks, p + 1, n)):
+                        invariant: p >= 0 and p <= n
+                        decreases: n - p
                         tgt = f"{tgt}.{tok_text(toks, p + 1, n)}"
                         p = p + 2
                 ops = ops.append(ast.WfBranchOp(kind="sync", target=tgt, stmt_id=-1))
