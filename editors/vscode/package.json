@@ -1,0 +1,56 @@
+{
+  "name": "anima-lang",
+  "displayName": "Anima Language Support",
+  "description": "Syntax highlighting and real-time formal verification (SPARK, FSP/LTS, Petri/WF-Net, Alloy/Rel, Distributed Protocol) for Anima (.anm) via anima lsp.",
+  "version": "0.1.0",
+  "publisher": "xiongnemo",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:anima"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "anima",
+        "aliases": [
+          "Anima",
+          "anima"
+        ],
+        "extensions": [
+          ".anm"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "anima",
+        "scopeName": "source.anima",
+        "path": "./syntaxes/anima.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Anima",
+      "properties": {
+        "anima.serverPath": {
+          "type": "string",
+          "scope": "application",
+          "default": "anima",
+          "description": "Path to the anima executable used to launch `anima lsp` (application/user setting only for security)."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "anima.restartServer",
+        "title": "Anima: Restart Language Server"
+      }
+    ]
+  }
+}

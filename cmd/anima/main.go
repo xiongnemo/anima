@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/loader"
+	"github.com/xiongnemo/anima/internal/lsp"
 	"github.com/xiongnemo/anima/internal/native"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
@@ -48,6 +49,8 @@ func main() {
 		code = cmdExport(args)
 	case "studio":
 		code = cmdStudio(args)
+	case "lsp":
+		code = cmdLSP(args)
 	case "stdlib":
 		code = cmdStdlib()
 	case "version", "--version", "-v":
@@ -78,6 +81,7 @@ Usage:
   anima uml     [--format mermaid|dot] <file.anm>
   anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
   anima studio  [--addr 127.0.0.1:7788] <file.anm>
+  anima lsp
   anima stdlib
 `)
 }
@@ -556,6 +560,15 @@ func cmdStudio(args []string) int {
 	fmt.Printf("Anima Studio (Orchis Dark Material) running at http://%s\n", *addr)
 	if err := srv.ListenAndServe(*addr); err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdLSP(_ []string) int {
+	srv := lsp.NewServer()
+	if err := srv.Serve(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "anima lsp: %v\n", err)
 		return 1
 	}
 	return 0
