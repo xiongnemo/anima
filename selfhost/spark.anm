@@ -459,6 +459,25 @@ def expr_key_repr(prog: ast.ProgramArena, env: SymEnv, eid: int) -> str:
         return ver_name(env, nm)
     return ""
 
+def expr_key_repr_old(prog: ast.ProgramArena, env: SymEnv, eid: int, use_old: bool) -> str:
+    if not use_old:
+        return expr_key_repr(prog, env, eid)
+    if eid < 0 or eid >= len(prog.exprs):
+        return ""
+    e = prog.exprs[eid]
+    if e.kind == "str":
+        return f"str:{e.op}"
+    if e.kind == "int":
+        return f"int:{e.int_val}"
+    if e.kind == "bool":
+        if e.bool_val:
+            return "bool:True"
+        return "bool:False"
+    nm = expr_ident_name(prog, eid)
+    if nm != "":
+        return f"{nm}@0"
+    return ""
+
 def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, use_old: bool, check_vcs: bool, fuel: SparkFuel) -> TermResult:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
@@ -614,10 +633,12 @@ def eval_bool_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 return rr
             return BoolResult(ok=True, expr_id=smt.mk_implies(mut ctx.ar, lr.expr_id, rr.expr_id))
         if e.op == "in":
-            kr = expr_key_repr(prog, env, e.left)
+            kr = expr_key_repr_old(prog, env, e.left, use_old)
             mn = expr_ident_name(prog, e.right)
             if kr != "" and mn != "":
                 vm = ver_name(env, mn)
+                if use_old:
+                    vm = f"{mn}@0"
                 return BoolResult(ok=True, expr_id=smt.mk_var(mut ctx.ar, f"in({kr},{vm})"))
             fv_in = fresh_var(mut ctx, "in")
             return BoolResult(ok=True, expr_id=smt.mk_var(mut ctx.ar, fv_in))
