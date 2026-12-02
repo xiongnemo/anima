@@ -315,6 +315,7 @@ model TreeProps:
     assert DisjointKids: forall a, b: Node => (a != b => no(a.children & b.children))
     assert NoSharedChild: no a, b: Node => (a != b and some(a.children & b.children))
     assert LoneRoot: lone r: Node => no(r.~children)
+    assert QuantWordAsVar: forall one: Node => one in Node
     run HasChild: some r: Node => some(r.children)
 `
 	rep := verifySrc(t, src)

@@ -223,10 +223,21 @@ var relBuiltinPreds = map[string]bool{
 	"total":         true,
 }
 
+func (p *Parser) isRelQuantifierStart() bool {
+	if !(p.atWord("forall") || p.atWord("all") || p.atWord("exists") || p.atWord("some") ||
+		p.atWord("no") || p.atWord("one") || p.atWord("lone")) {
+		return false
+	}
+	if p.peek(1).Kind != lexer.TokIdent {
+		return false
+	}
+	next2 := p.peek(2).Kind
+	return next2 == lexer.TokColon || next2 == lexer.TokComma
+}
+
 func (p *Parser) parseRelAtom() (ast.RelFormula, error) {
 	// Quantifiers: forall/all, exists/some, no, one, lone x[, y...]: Entity => formula
-	if (p.atWord("forall") || p.atWord("all") || p.atWord("exists") || p.atWord("some") ||
-		p.atWord("no") || p.atWord("one") || p.atWord("lone")) && p.peek(1).Kind != lexer.TokLParen {
+	if p.isRelQuantifierStart() {
 		qtok := p.advance()
 		kind := qtok.Text
 		switch kind {
