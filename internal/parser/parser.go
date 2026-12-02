@@ -2089,6 +2089,15 @@ func (p *Parser) parsePattern() (ast.Pattern, error) {
 			return &ast.WildcardPat{Span: t.Span}, nil
 		}
 		name := p.advance().Text
+		qualified := false
+		if p.match(lexer.TokDot) {
+			subName, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			name = name + "." + subName.Text
+			qualified = true
+		}
 		if p.match(lexer.TokLParen) {
 			var sub []ast.Pattern
 			for !p.at(lexer.TokRParen) {
@@ -2106,8 +2115,8 @@ func (p *Parser) parsePattern() (ast.Pattern, error) {
 			}
 			return &ast.VariantPat{Span: t.Span, Name: name, Fields: sub}, nil
 		}
-		// Uppercase bare identifier (like Degraded or None) -> VariantPat with 0 fields
-		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
+		// Uppercase bare identifier (like Degraded or None) or qualified mod.Variant -> VariantPat with 0 fields
+		if qualified || (len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z') {
 			return &ast.VariantPat{Span: t.Span, Name: name}, nil
 		}
 		return &ast.VarPat{Span: t.Span, Name: name}, nil
@@ -2657,11 +2666,19 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		wfFull := wname.Text
+		if p.match(lexer.TokDot) {
+			subName, err := p.expectIdent()
+			if err != nil {
+				return nil, err
+			}
+			wfFull = wfFull + "." + subName.Text
+		}
 		args, err := p.parseCallArgs()
 		if err != nil {
 			return nil, err
 		}
-		return &ast.RunWorkflowExpr{Span: t.Span, Name: wname.Text, Args: args}, nil
+		return &ast.RunWorkflowExpr{Span: t.Span, Name: wfFull, Args: args}, nil
 	case lexer.TokIdent:
 		if t.Text == "old" && p.peek(1).Kind == lexer.TokLParen {
 			p.advance()
