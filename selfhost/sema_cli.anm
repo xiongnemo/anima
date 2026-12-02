@@ -1,0 +1,35 @@
+# Self-hosted Loader + Semantic Analyzer CLI Driver
+# Used for differential parity testing against Go's internal/loader + internal/sema.
+
+import std.cli as cli
+import "./loader.anm" as loader
+import "./sema.anm" as sema
+
+def check_file(path: str) -> int:
+    res = loader.load_file(path)
+    match res:
+        Err(msg) ->
+            print(f"LOAD_ERR: {msg}")
+            return 1
+        Ok(a) ->
+            info = sema.check_program(a)
+            if len(info.errors) > 0:
+                for e in info.errors:
+                    print(f"SEMA_ERR: {e.msg}")
+                return 2
+            print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
+            return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 2 and args[1] == "--self-test":
+        r1 = loader.self_test()
+        if r1 != 0:
+            return r1
+        return sema.self_test()
+    if len(args) >= 3 and args[1] == "--check":
+        return check_file(args[2])
+    if len(args) >= 3 and args[1] == "--load":
+        return loader.dump_loaded_summary(args[2])
+    print("usage: sema_cli --self-test | --check <file.anm> | --load <file.anm>")
+    return 1

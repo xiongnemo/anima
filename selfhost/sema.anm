@@ -1,0 +1,1570 @@
+# selfhost/sema.anm — Self-Hosted, Formally Verified Semantic Analyzer & Type Checker
+# Performs symbol collection, duplicate detection, type resolution, expression type
+# inference, statement/function/contract type checking, mut-argument checking, and
+# standard library validation on a flattened ast.ProgramArena.
+
+import std.bytes as bytes
+import "./ast.anm" as ast
+
+type SemaFuel = int[0..128]
+type SemaIdx = int[0..1_000_000]
+
+entity TypeSlot:
+    ty: str
+
+entity EnvSlot:
+    ty: str
+
+entity SemaErr:
+    msg: str
+
+entity SemaInfo:
+    imports: map[str, str]
+    type_aliases: map[str, str]
+    entities: map[str, int]
+    entity_fields: map[str, str]
+    entity_field_count: map[str, int]
+    entity_field_index: map[str, int]
+    entity_field_name: map[str, str]
+    entity_field_type_by_idx: map[str, str]
+    funcs: map[str, int]
+    func_ret: map[str, str]
+    func_arity: map[str, int]
+    func_param_types: map[str, str]
+    func_param_mut: map[str, bool]
+    func_param_names: map[str, int]
+    workflows: map[str, int]
+    ports: map[str, bool]
+    machines: map[str, bool]
+    variants: map[str, str]
+    variant_arity: map[str, int]
+    expr_types: list[TypeSlot]
+    errors: list[SemaErr]
+
+def new_sema_info(num_exprs: int) -> SemaInfo:
+    ets: list[TypeSlot] = []
+    lim = num_exprs
+    if lim < 0:
+        lim = 0
+    if lim > 1_000_000:
+        lim = 1_000_000
+    i: SemaIdx = 0
+    while i < lim:
+        invariant: i >= 0 and i <= lim
+        decreases: lim - i
+        ets = ets.append(TypeSlot(ty="any"))
+        i = i + 1
+    vs: map[str, str] = {}
+    vs["Ok"] = "Result"
+    vs["Err"] = "Result"
+    vs["Some"] = "Option"
+    vs["None"] = "Option"
+    return SemaInfo(
+        imports={},
+        type_aliases={},
+        entities={},
+        entity_fields={},
+        entity_field_count={},
+        entity_field_index={},
+        entity_field_name={},
+        entity_field_type_by_idx={},
+        funcs={},
+        func_ret={},
+        func_arity={},
+        func_param_types={},
+        func_param_mut={},
+        func_param_names={},
+        workflows={},
+        ports={},
+        machines={},
+        variants=vs,
+        variant_arity={},
+        expr_types=ets,
+        errors=[]
+    )
+
+def add_err(mut info: SemaInfo, line: int, msg: str) -> int:
+    info.errors = info.errors.append(SemaErr(msg=f"line {line}: {msg}"))
+    return 0
+
+def set_expr_type(mut info: SemaInfo, eid: int, ty: str) -> int:
+    if eid >= 0 and eid < len(info.expr_types):
+        info.expr_types[eid] = TypeSlot(ty=ty)
+    return 0
+
+# ---------------------------------------------------------------------------
+# String / Generic Type Helpers
+# ---------------------------------------------------------------------------
+
+def str_starts_with(s: str, pre: str) -> bool:
+    bs = bytes.from_str(s)
+    bp = bytes.from_str(pre)
+    ns = bs.len()
+    np = bp.len()
+    if np > ns or np > 1_000_000:
+        return False
+    i: SemaIdx = 0
+    while i < np:
+        invariant: i >= 0 and i <= np
+        decreases: np - i
+        if bs.read_u8(i) != bp.read_u8(i):
+            return False
+        i = i + 1
+    return True
+
+def strip_generic_inner(s: str, prefix_len: int[0..32]) -> str:
+    # Given "list[int]" with prefix_len=5, returns "int"
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n <= prefix_len + 1 or n > 1_000_000:
+        return "any"
+    if bs.read_u8(n - 1) != 93:
+        return "any"
+    match bs.slice(prefix_len, n - 1).to_str():
+        Ok(t) -> return t
+        Err(_) -> return "any"
+
+def split_top_comma(s: str) -> list[str]:
+    # Splits "K,V" at top-level comma (depth 0 outside [...] and (...))
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n > 1_000_000:
+        return [s]
+    depth: int[0..1_000_000] = 0
+    i: SemaIdx = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and depth >= 0 and depth <= 1_000_000
+        decreases: n - i
+        b = bs.read_u8(i)
+        if b == 91 or b == 40:
+            if depth < 999_999:
+                depth = depth + 1
+        elif b == 93 or b == 41:
+            if depth > 0:
+                depth = depth - 1
+        elif b == 44 and depth == 0:
+            lhs = "any"
+            rhs = "any"
+            match bs.slice(0, i).to_str():
+                Ok(t) -> lhs = t
+                Err(_) -> lhs = "any"
+            match bs.slice(i + 1, n).to_str():
+                Ok(t) -> rhs = t
+                Err(_) -> rhs = "any"
+            return [lhs, rhs]
+        i = i + 1
+    return [s]
+
+def split_csv(s: str) -> list[str]:
+    out: list[str] = []
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n == 0 or n > 1_000_000:
+        return out
+    start: SemaIdx = 0
+    i: SemaIdx = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and start >= 0 and start <= i
+        decreases: n - i
+        if bs.read_u8(i) == 44:
+            match bs.slice(start, i).to_str():
+                Ok(part) -> out = out.append(part)
+                Err(_) -> out = out
+            start = i + 1
+        i = i + 1
+    if start <= n:
+        match bs.slice(start, n).to_str():
+            Ok(tail) -> out = out.append(tail)
+            Err(_) -> out = out
+    return out
+
+def parse_small_nat(s: str) -> int:
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n == 0 or n > 6:
+        return 0
+    acc: int[0..1_000_000] = 0
+    i: int[0..6] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 1_000_000
+        decreases: n - i
+        b = bs.read_u8(i)
+        if b < 48 or b > 57:
+            return acc
+        d = b - 48
+        if acc <= 99_999:
+            acc = acc * 10 + d
+        i = i + 1
+    return acc
+
+def register_adt_variant(mut info: SemaInfo, adt_name: str, entry: str) -> int:
+    bs = bytes.from_str(entry)
+    n = bs.len()
+    if n == 0 or n > 1_000_000:
+        return 0
+    colon: int[-1..1_000_000] = -1
+    i: SemaIdx = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and colon >= -1 and colon < n
+        decreases: n - i
+        if bs.read_u8(i) == 58 and colon == -1:
+            colon = i
+        i = i + 1
+    if colon > 0 and colon < n:
+        vname = ""
+        match bs.slice(0, colon).to_str():
+            Ok(t) -> vname = t
+            Err(_) -> vname = ""
+        if vname != "":
+            info.variants[vname] = adt_name
+            if colon + 1 <= n:
+                match bs.slice(colon + 1, n).to_str():
+                    Ok(num_s) -> info.variant_arity[vname] = parse_small_nat(num_s)
+                    Err(_) -> info.variant_arity[vname] = 0
+        return 0
+    info.variants[entry] = adt_name
+    return 0
+
+def list_elem_type(ty: str) -> str:
+    if str_starts_with(ty, "list["):
+        return strip_generic_inner(ty, 5)
+    return "any"
+
+def map_val_type(ty: str) -> str:
+    if str_starts_with(ty, "map["):
+        inner = strip_generic_inner(ty, 4)
+        parts = split_top_comma(inner)
+        if len(parts) == 2:
+            return parts[1]
+    return "any"
+
+def result_ok_type(ty: str) -> str:
+    if str_starts_with(ty, "Result["):
+        inner = strip_generic_inner(ty, 7)
+        parts = split_top_comma(inner)
+        if len(parts) >= 1:
+            return parts[0]
+    if str_starts_with(ty, "Option["):
+        return strip_generic_inner(ty, 7)
+    return "any"
+
+def is_known_std_module(path: str) -> bool:
+    return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.time")
+
+def canonical_std(path: str) -> str:
+    if path == "std.http":
+        return "std.requests"
+    return path
+
+def is_builtin_type_name(name: str) -> bool:
+    return (name == "int" or name == "bool" or name == "str" or name == "void" or name == "ByteView" or name == "list" or name == "map" or name == "Option" or name == "Result" or name == "Channel" or name == "Future" or name == "Mutex" or name == "Semaphore" or name == "ThreadPool" or name == "File" or name == "TcpListener" or name == "TcpStream" or name == "UdpSocket" or name == "Session" or name == "Response")
+
+def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if fuel == 0 or tid < 0 or tid >= len(a.types):
+        return "any"
+    tn = a.types[tid]
+    if tn.kind == "int_range":
+        return "int"
+    if tn.kind == "simple":
+        nm = tn.name
+        if nm in info.type_aliases:
+            return info.type_aliases[nm]
+        return nm
+    if tn.kind == "generic":
+        nm = tn.name
+        if tn.args_len == 0:
+            return nm
+        st = tn.args_start
+        ln = tn.args_len
+        if st < 0 or ln < 0 or st > len(a.type_ids) or ln > len(a.type_ids) - st or ln > 64:
+            return nm
+        acc = f"{nm}["
+        i: int[0..64] = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.type_ids):
+                arg_ty = resolve_type_node(a, info, a.type_ids[st + i], fuel - 1)
+                if i > 0:
+                    acc = f"{acc},{arg_ty}"
+                else:
+                    acc = f"{acc}{arg_ty}"
+            i = i + 1
+        return f"{acc}]"
+    if tn.kind == "func":
+        rty = resolve_type_node(a, info, tn.ret, fuel - 1)
+        return f"fn->{rty}"
+    return "any"
+
+def norm_handle_name(t: str) -> str:
+    s = t
+    if str_starts_with(s, "handle:"):
+        b0 = bytes.from_str(s)
+        n0 = b0.len()
+        if n0 >= 7:
+            match b0.slice(7, n0).to_str():
+                Ok(t0) -> s = t0
+                Err(_) -> s = s
+    # Strip trailing generic params e.g. conc.Mutex[bool] -> conc.Mutex
+    bs = bytes.from_str(s)
+    n = bs.len()
+    cut: SemaIdx = 0
+    if n <= 1_000_000:
+        cut = n
+        i: SemaIdx = 0
+        while i < n:
+            invariant: i >= 0 and i <= n and cut <= n
+            decreases: n - i
+            if bs.read_u8(i) == 91:
+                cut = i
+                i = n
+            else:
+                i = i + 1
+    if cut < n and cut >= 0:
+        match bs.slice(0, cut).to_str():
+            Ok(t1) -> s = t1
+            Err(_) -> s = s
+    # Strip module qualifier e.g. bytes.ByteView -> ByteView
+    bs2 = bytes.from_str(s)
+    n2 = bs2.len()
+    dot: int[-1..1_000_000] = -1
+    if n2 <= 1_000_000:
+        j: SemaIdx = 0
+        while j < n2:
+            invariant: j >= 0 and j <= n2 and dot >= -1 and dot < n2
+            decreases: n2 - j
+            if bs2.read_u8(j) == 46:
+                dot = j
+            j = j + 1
+    if dot >= 0 and dot + 1 < n2:
+        match bs2.slice(dot + 1, n2).to_str():
+            Ok(t2) -> return t2
+            Err(_) -> return s
+    return s
+
+def is_handle_base(name: str) -> bool:
+    return (name == "ByteView" or name == "File" or name == "TcpListener" or name == "TcpStream" or name == "UdpSocket" or name == "Session" or name == "Response" or name == "Channel" or name == "Future" or name == "Mutex" or name == "Semaphore" or name == "ThreadPool")
+
+def types_compatible(expected: str, actual: str) -> bool:
+    if expected == "any" or actual == "any" or expected == "" or actual == "":
+        return True
+    if expected == actual:
+        return True
+    if str_starts_with(expected, "list[") and str_starts_with(actual, "list["):
+        return types_compatible(list_elem_type(expected), list_elem_type(actual))
+    if str_starts_with(expected, "map[") and str_starts_with(actual, "map["):
+        e_in = strip_generic_inner(expected, 4)
+        a_in = strip_generic_inner(actual, 4)
+        ep = split_top_comma(e_in)
+        ap = split_top_comma(a_in)
+        if len(ep) == 2 and len(ap) == 2:
+            return types_compatible(ep[0], ap[0]) and types_compatible(ep[1], ap[1])
+        return True
+    if str_starts_with(expected, "Option["):
+        if actual == "Option":
+            return True
+        if str_starts_with(actual, "Option["):
+            return types_compatible(strip_generic_inner(expected, 7), strip_generic_inner(actual, 7))
+        return False
+    if expected == "Option" and str_starts_with(actual, "Option["):
+        return True
+    if str_starts_with(expected, "Result["):
+        if actual == "Result":
+            return True
+        if str_starts_with(actual, "Result["):
+            e_in = strip_generic_inner(expected, 7)
+            a_in = strip_generic_inner(actual, 7)
+            ep = split_top_comma(e_in)
+            ap = split_top_comma(a_in)
+            if len(ep) == 2 and len(ap) == 2:
+                return types_compatible(ep[0], ap[0]) and types_compatible(ep[1], ap[1])
+            return False
+        return False
+    if expected == "Result" and str_starts_with(actual, "Result["):
+        return True
+    if str_starts_with(expected, "fn->") and str_starts_with(actual, "fn->"):
+        return True
+    eb = norm_handle_name(expected)
+    ab = norm_handle_name(actual)
+    if eb == ab and is_handle_base(eb):
+        return True
+    return False
+
+# ---------------------------------------------------------------------------
+# Standard Library Return Type Signatures
+# ---------------------------------------------------------------------------
+
+def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
+    if mod_path == "std.fs":
+        if fn_name == "read_text":
+            return "Result[str,str]"
+        if fn_name == "write_atomic":
+            return "Result[int,str]"
+        if fn_name == "open":
+            return "Result[handle:fs.File,str]"
+        if fn_name == "exists":
+            return "bool"
+        return "any"
+    if mod_path == "std.cli":
+        if fn_name == "args":
+            return "list[str]"
+        if fn_name == "env_get":
+            return "Option[str]"
+        return "any"
+    if mod_path == "std.time":
+        if fn_name == "now_ms":
+            return "int"
+        if fn_name == "sleep_ms":
+            return "void"
+        return "any"
+    if mod_path == "std.bytes":
+        if fn_name == "to_hex":
+            return "str"
+        return "ByteView"
+    if mod_path == "std.crypto":
+        if fn_name == "constant_time_eq":
+            return "bool"
+        return "str"
+    if mod_path == "std.json":
+        if fn_name == "encode":
+            return "str"
+        if fn_name == "decode":
+            if targs_str != "":
+                return f"Result[{targs_str},str]"
+            return "Result[any,str]"
+        return "any"
+    if mod_path == "std.socket":
+        if fn_name == "listen_tcp":
+            return "Result[handle:sock.TcpListener,str]"
+        if fn_name == "connect_tcp":
+            return "Result[handle:sock.TcpStream,str]"
+        if fn_name == "bind_udp":
+            return "Result[handle:sock.UdpSocket,str]"
+        return "any"
+    if mod_path == "std.requests":
+        if fn_name == "get" or fn_name == "post":
+            return "Result[Response,str]"
+        if fn_name == "Session":
+            return "handle:requests.Session"
+        if fn_name == "gather":
+            return "list[any]"
+        return "any"
+    if mod_path == "std.concurrent":
+        if fn_name == "ThreadPool":
+            return "handle:conc.ThreadPool"
+        if fn_name == "Channel":
+            return "handle:conc.Channel"
+        if fn_name == "Mutex":
+            return "handle:conc.Mutex"
+        if fn_name == "Semaphore":
+            return "handle:conc.Semaphore"
+        if fn_name == "parallel_map":
+            return "list[any]"
+        return "any"
+    if mod_path == "std.fp":
+        if fn_name == "sum":
+            return "int"
+        if fn_name == "any" or fn_name == "all":
+            return "bool"
+        if fn_name == "find":
+            return "Option[any]"
+        if fn_name == "fold" or fn_name == "unwrap_or" or fn_name == "and_then":
+            return "any"
+        return "list[any]"
+    return "any"
+
+def method_return_type(obj_ty: str, mname: str) -> str:
+    if mname == "len":
+        return "int"
+    if mname == "append" or mname == "concat":
+        return obj_ty
+    if mname == "contains" or mname == "starts_with" or mname == "ends_with" or mname == "is_ok" or mname == "is_err" or mname == "is_some" or mname == "is_none":
+        return "bool"
+    if mname == "delete":
+        return "bool"
+    if mname == "keys":
+        return "list[str]"
+    if mname == "read_u8" or mname == "read_u16_be" or mname == "read_u32_be":
+        return "int"
+    if mname == "to_str":
+        return "Result[str,str]"
+    if mname == "to_hex" or mname == "trim" or mname == "to_upper" or mname == "to_lower" or mname == "replace":
+        return "str"
+    if mname == "split":
+        return "list[str]"
+    if mname == "slice":
+        if obj_ty == "ByteView":
+            return "ByteView"
+        return obj_ty
+    if mname == "get":
+        if str_starts_with(obj_ty, "map["):
+            return f"Option[{map_val_type(obj_ty)}]"
+        if str_starts_with(obj_ty, "list["):
+            return f"Option[{list_elem_type(obj_ty)}]"
+        return "any"
+    if mname == "unwrap_or":
+        return result_ok_type(obj_ty)
+    return "any"
+
+# ---------------------------------------------------------------------------
+# Expression Type Inference & Checking
+# ---------------------------------------------------------------------------
+
+def check_expr(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    env: map[str, EnvSlot],
+    eid: int,
+    fuel: SemaFuel
+) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    ex = a.exprs[eid]
+    ek = ex.kind
+
+    if ek == "int":
+        _s = set_expr_type(mut info, eid, "int")
+        return "int"
+    if ek == "bool":
+        _s = set_expr_type(mut info, eid, "bool")
+        return "bool"
+    if ek == "str":
+        _s = set_expr_type(mut info, eid, "str")
+        return "str"
+    if ek == "none":
+        _s = set_expr_type(mut info, eid, "Option[any]")
+        return "Option[any]"
+    if ek == "fstr":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.fstr_parts) and ln <= len(a.fstr_parts) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.fstr_parts):
+                    fp = a.fstr_parts[st + i]
+                    if fp.is_expr:
+                        _t = check_expr(a, mut info, env, fp.expr_id, fuel - 1)
+                i = i + 1
+        _s = set_expr_type(mut info, eid, "str")
+        return "str"
+
+    if ek == "ident":
+        nm = ex.op
+        if nm in env:
+            ty = env[nm].ty
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm in info.funcs:
+            rty = "any"
+            if nm in info.func_ret:
+                rty = info.func_ret[nm]
+            ty = f"fn->{rty}"
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm in info.entities:
+            _s = set_expr_type(mut info, eid, nm)
+            return nm
+        if nm in info.imports:
+            ty = f"module:{info.imports[nm]}"
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm in info.variants:
+            ty = info.variants[nm]
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm in info.ports or nm in info.machines:
+            _s = set_expr_type(mut info, eid, nm)
+            return nm
+        if nm == "len" or nm == "print" or nm == "str" or nm == "int" or nm == "abs" or nm == "min" or nm == "max" or nm == "assert" or nm == "panic" or nm == "range" or nm == "result" or nm == "map" or nm == "filter" or nm == "fold" or nm == "sum" or nm == "zip" or nm == "take" or nm == "drop" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then":
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        _e = add_err(mut info, ex.line, f"undefined identifier \"{nm}\"")
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    if ek == "old":
+        ty = check_expr(a, mut info, env, ex.left, fuel - 1)
+        _s = set_expr_type(mut info, eid, ty)
+        return ty
+
+    if ek == "unary":
+        ty = check_expr(a, mut info, env, ex.left, fuel - 1)
+        if ex.op == "-":
+            if not types_compatible("int", ty):
+                _e = add_err(mut info, ex.line, f"unary '-' requires int, got {ty}")
+            _s = set_expr_type(mut info, eid, "int")
+            return "int"
+        if ex.op == "not":
+            if not types_compatible("bool", ty):
+                _e = add_err(mut info, ex.line, f"unary 'not' requires bool, got {ty}")
+            _s = set_expr_type(mut info, eid, "bool")
+            return "bool"
+        _s = set_expr_type(mut info, eid, ty)
+        return ty
+
+    if ek == "binary":
+        lt = check_expr(a, mut info, env, ex.left, fuel - 1)
+        rt = check_expr(a, mut info, env, ex.right, fuel - 1)
+        op = ex.op
+        if op == "+" or op == "-" or op == "*" or op == "/" or op == "%" or op == "&" or op == "|" or op == "^" or op == "<<" or op == ">>":
+            if op == "+" and ((lt == "str" and (rt == "str" or rt == "any")) or (rt == "str" and lt == "any")):
+                _s = set_expr_type(mut info, eid, "str")
+                return "str"
+            if not types_compatible("int", lt) or not types_compatible("int", rt):
+                _e = add_err(mut info, ex.line, f"operator '{op}' requires int operands, got {lt} and {rt}")
+            _s = set_expr_type(mut info, eid, "int")
+            return "int"
+        if op == "<" or op == "<=" or op == ">" or op == ">=":
+            if not (lt == "str" and rt == "str"):
+                if not types_compatible("int", lt) or not types_compatible("int", rt):
+                    _e = add_err(mut info, ex.line, f"comparison '{op}' requires int operands, got {lt} and {rt}")
+            _s = set_expr_type(mut info, eid, "bool")
+            return "bool"
+        if op == "==" or op == "!=":
+            if not types_compatible(lt, rt):
+                _e = add_err(mut info, ex.line, f"equality '{op}' incompatible types {lt} and {rt}")
+            _s = set_expr_type(mut info, eid, "bool")
+            return "bool"
+        if op == "and" or op == "or" or op == "implies":
+            if not types_compatible("bool", lt) or not types_compatible("bool", rt):
+                _e = add_err(mut info, ex.line, f"logical '{op}' requires bool operands, got {lt} and {rt}")
+            _s = set_expr_type(mut info, eid, "bool")
+            return "bool"
+        if op == "in":
+            _s = set_expr_type(mut info, eid, "bool")
+            return "bool"
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    if ek == "range":
+        lt = check_expr(a, mut info, env, ex.left, fuel - 1)
+        rt = check_expr(a, mut info, env, ex.right, fuel - 1)
+        if not types_compatible("int", lt) or not types_compatible("int", rt):
+            _e = add_err(mut info, ex.line, f"range bounds must be int, got {lt} and {rt}")
+        _s = set_expr_type(mut info, eid, "list[int]")
+        return "list[int]"
+
+    if ek == "field":
+        ot = check_expr(a, mut info, env, ex.left, fuel - 1)
+        if str_starts_with(ot, "module:"):
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        if ot in info.entities:
+            fkey = f"{ot}.{ex.op}"
+            if fkey in info.entity_fields:
+                fty = info.entity_fields[fkey]
+                _s = set_expr_type(mut info, eid, fty)
+                return fty
+            _e = add_err(mut info, ex.line, f"entity \"{ot}\" has no field \"{ex.op}\"")
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    if ek == "index":
+        lt = check_expr(a, mut info, env, ex.left, fuel - 1)
+        it = check_expr(a, mut info, env, ex.right, fuel - 1)
+        if str_starts_with(lt, "list["):
+            if not types_compatible("int", it):
+                _e = add_err(mut info, ex.line, f"list index must be int, got {it}")
+            ety = list_elem_type(lt)
+            _s = set_expr_type(mut info, eid, ety)
+            return ety
+        if str_starts_with(lt, "map["):
+            vty = map_val_type(lt)
+            _s = set_expr_type(mut info, eid, vty)
+            return vty
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    if ek == "list":
+        st = ex.items_start
+        ln = ex.items_len
+        elem_ty = "any"
+        if st >= 0 and ln >= 0 and st <= len(a.expr_ids) and ln <= len(a.expr_ids) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.expr_ids):
+                    et = check_expr(a, mut info, env, a.expr_ids[st + i], fuel - 1)
+                    if elem_ty == "any" and et != "any":
+                        elem_ty = et
+                i = i + 1
+        ty = f"list[{elem_ty}]"
+        _s = set_expr_type(mut info, eid, ty)
+        return ty
+
+    if ek == "map":
+        st = ex.items_start
+        ln = ex.items_len
+        kty = "any"
+        vty = "any"
+        if st >= 0 and ln >= 0 and st <= len(a.map_entries) and ln <= len(a.map_entries) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.map_entries):
+                    me = a.map_entries[st + i]
+                    kt = check_expr(a, mut info, env, me.key, fuel - 1)
+                    vt = check_expr(a, mut info, env, me.val, fuel - 1)
+                    if kty == "any" and kt != "any":
+                        kty = kt
+                    if vty == "any" and vt != "any":
+                        vty = vt
+                i = i + 1
+        ty = f"map[{kty},{vty}]"
+        _s = set_expr_type(mut info, eid, ty)
+        return ty
+
+    if ek == "try":
+        it = check_expr(a, mut info, env, ex.left, fuel - 1)
+        rty = result_ok_type(it)
+        _s = set_expr_type(mut info, eid, rty)
+        return rty
+
+    if ek == "pipe":
+        return check_pipe_expr(a, mut info, env, eid, fuel - 1)
+
+    if ek == "lambda":
+        # Lambda params are not stored as separate names in ExprNode; check body leniently
+        _s = set_expr_type(mut info, eid, "fn->any")
+        return "fn->any"
+
+    if ek == "with":
+        bt = check_expr(a, mut info, env, ex.left, fuel - 1)
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.with_fields) and ln <= len(a.with_fields) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.with_fields):
+                    wf = a.with_fields[st + i]
+                    vt = check_expr(a, mut info, env, wf.val, fuel - 1)
+                    if bt in info.entities:
+                        fkey = f"{bt}.{wf.name}"
+                        if not (fkey in info.entity_fields):
+                            _e = add_err(mut info, ex.line, f"entity \"{bt}\" has no field \"{wf.name}\"")
+                        else:
+                            if not types_compatible(info.entity_fields[fkey], vt):
+                                _e = add_err(mut info, ex.line, f"with field \"{wf.name}\" expects {info.entity_fields[fkey]}, got {vt}")
+                i = i + 1
+        _s = set_expr_type(mut info, eid, bt)
+        return bt
+
+    if ek == "match":
+        _t = check_expr(a, mut info, env, ex.left, fuel - 1)
+        st = ex.items_start
+        ln = ex.items_len
+        res_ty = "any"
+        if st >= 0 and ln >= 0 and st <= len(a.match_arms) and ln <= len(a.match_arms) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.match_arms):
+                    arm = a.match_arms[st + i]
+                    arm_env: map[str, EnvSlot] = {}
+                    _cp = copy_env_into(env, mut arm_env)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    if arm.guard >= 0:
+                        _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
+                    vt = check_expr(a, mut info, arm_env, arm.val, fuel - 1)
+                    if res_ty == "any" and vt != "any":
+                        res_ty = vt
+                i = i + 1
+        _s = set_expr_type(mut info, eid, res_ty)
+        return res_ty
+
+    if ek == "run_workflow":
+        st = ex.items_start
+        ln = ex.items_len
+        if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.call_args):
+                    ca = a.call_args[st + i]
+                    _t = check_expr(a, mut info, env, ca.val, fuel - 1)
+                i = i + 1
+        if not (ex.op in info.workflows):
+            _e = add_err(mut info, ex.line, f"undefined workflow \"{ex.op}\"")
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    if ek == "call":
+        return check_call_expr(a, mut info, env, eid, fuel - 1)
+
+    _s = set_expr_type(mut info, eid, "any")
+    return "any"
+
+def check_bound_func_arg(mut info: SemaInfo, line: int, nm: str, pidx: int, is_mut: bool, arg_ty: str) -> int:
+    if pidx < 0 or pidx > 64:
+        return 0
+    pkey = f"{nm}#{pidx}"
+    want_mut = False
+    if pkey in info.func_param_mut:
+        want_mut = info.func_param_mut[pkey]
+    if want_mut and not is_mut:
+        _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" must be passed with 'mut'")
+    if not want_mut and is_mut:
+        _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" is not declared 'mut'")
+    if pkey in info.func_param_types:
+        want_t = info.func_param_types[pkey]
+        if not types_compatible(want_t, arg_ty):
+            _e = add_err(mut info, line, f"argument {pidx + 1} of \"{nm}\" expects {want_t}, got {arg_ty}")
+    return 0
+
+def resolve_func_arg_idx(mut info: SemaInfo, line: int, nm: str, ca_name: str, pos_idx: int, seen_named: bool) -> int:
+    if ca_name != "":
+        nkey = f"{nm}.{ca_name}"
+        if nkey in info.func_param_names:
+            return info.func_param_names[nkey]
+        _e = add_err(mut info, line, f"function \"{nm}\" has no parameter \"{ca_name}\"")
+        return -1
+    if seen_named:
+        _e = add_err(mut info, line, f"positional argument after named argument in call to \"{nm}\"")
+        return -1
+    return pos_idx
+
+def check_user_func_args(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    line: int,
+    nm: str,
+    st: int,
+    ln: int,
+    arg_tys: list[str],
+    has_piped: bool,
+    piped_ty: str
+) -> int:
+    want_arity = 0
+    if nm in info.func_arity:
+        want_arity = info.func_arity[nm]
+    if ln < 0 or ln > 63:
+        return 0
+    got_arity = ln
+    if has_piped:
+        got_arity = ln + 1
+    if got_arity != want_arity:
+        _e = add_err(mut info, line, f"function \"{nm}\" expects {want_arity} arguments, got {got_arity}")
+        return 0
+    seen_params: map[int, bool] = {}
+    if has_piped:
+        seen_params[0] = True
+        _b0 = check_bound_func_arg(mut info, line, nm, 0, False, piped_ty)
+    if st < 0 or st > len(a.call_args) or ln > len(a.call_args) - st:
+        return 0
+    seen_named = False
+    j: int[0..64] = 0
+    while j < ln:
+        invariant: j >= 0 and j <= ln
+        decreases: ln - j
+        if st + j >= 0 and st + j < len(a.call_args):
+            ca = a.call_args[st + j]
+            if ca.name != "":
+                seen_named = True
+            pos_i = j
+            if has_piped:
+                pos_i = j + 1
+            pidx = resolve_func_arg_idx(mut info, line, nm, ca.name, pos_i, seen_named)
+            if pidx >= 0 and pidx <= 64:
+                if pidx in seen_params:
+                    _e = add_err(mut info, line, f"duplicate argument for parameter {pidx + 1} of \"{nm}\"")
+                else:
+                    seen_params[pidx] = True
+                    aty = "any"
+                    if j < len(arg_tys):
+                        aty = arg_tys[j]
+                    _ba = check_bound_func_arg(mut info, line, nm, pidx, ca.is_mut, aty)
+        j = j + 1
+    return 0
+
+def check_one_entity_arg(
+    mut info: SemaInfo,
+    mut given: map[int, bool],
+    line: int,
+    nm: str,
+    fcount: int,
+    ln: int,
+    j: int,
+    ca_name: str,
+    is_mut: bool,
+    arg_ty: str
+) -> int:
+    if is_mut:
+        _e = add_err(mut info, line, f"field argument of entity \"{nm}\" cannot be passed with 'mut'")
+    fi = -1
+    if ca_name != "":
+        fikey = f"{nm}.{ca_name}"
+        if fikey in info.entity_field_index:
+            fi = info.entity_field_index[fikey]
+        else:
+            _e = add_err(mut info, line, f"entity \"{nm}\" has no field \"{ca_name}\"")
+    elif j >= 0 and j < fcount:
+        fi = j
+    else:
+        _e = add_err(mut info, line, f"entity \"{nm}\" has {fcount} fields, got {ln} arguments")
+    if fi < 0:
+        return 0
+    idx_key = f"{nm}#{fi}"
+    fname = ""
+    if idx_key in info.entity_field_name:
+        fname = info.entity_field_name[idx_key]
+    if fi in given:
+        _e = add_err(mut info, line, f"field \"{nm}.{fname}\" is given twice")
+        return 0
+    given[fi] = True
+    if idx_key in info.entity_field_type_by_idx:
+        want_ft = info.entity_field_type_by_idx[idx_key]
+        if not types_compatible(want_ft, arg_ty):
+            _e = add_err(mut info, line, f"field \"{nm}.{fname}\" expects {want_ft}, got {arg_ty}")
+    return 0
+
+def check_entity_ctor_args(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    line: int,
+    nm: str,
+    st: int,
+    ln: int,
+    arg_tys: list[str]
+) -> int:
+    fcount = 0
+    if nm in info.entity_field_count:
+        fcount = info.entity_field_count[nm]
+    given: map[int, bool] = {}
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 64:
+        j: int[0..64] = 0
+        while j < ln:
+            invariant: j >= 0 and j <= ln
+            decreases: ln - j
+            if st + j >= 0 and st + j < len(a.call_args):
+                ca = a.call_args[st + j]
+                aty = "any"
+                if j < len(arg_tys):
+                    aty = arg_tys[j]
+                _ea = check_one_entity_arg(mut info, mut given, line, nm, fcount, ln, j, ca.name, ca.is_mut, aty)
+            j = j + 1
+    if fcount > 0 and fcount <= 64:
+        k: int[0..64] = 0
+        while k < fcount:
+            invariant: k >= 0 and k <= fcount
+            decreases: fcount - k
+            if not (k in given):
+                idx_key = f"{nm}#{k}"
+                fname = ""
+                if idx_key in info.entity_field_name:
+                    fname = info.entity_field_name[idx_key]
+                _e = add_err(mut info, line, f"missing required field \"{nm}.{fname}\"")
+            k = k + 1
+    return 0
+
+def check_pipe_expr(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    env: map[str, EnvSlot],
+    eid: int,
+    fuel: SemaFuel
+) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    ex = a.exprs[eid]
+    lt = check_expr(a, mut info, env, ex.left, fuel - 1)
+    rid = ex.right
+    if rid >= 0 and rid < len(a.exprs):
+        re = a.exprs[rid]
+        if re.kind == "ident" and (re.op in info.funcs):
+            nm = re.op
+            empty_tys: list[str] = []
+            _cu = check_user_func_args(a, mut info, ex.line, nm, 0, 0, empty_tys, True, lt)
+            rty = "any"
+            if nm in info.func_ret:
+                rty = info.func_ret[nm]
+            _s1 = set_expr_type(mut info, rid, f"fn->{rty}")
+            _s2 = set_expr_type(mut info, eid, rty)
+            return rty
+        if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
+            ce = a.exprs[re.left]
+            if ce.kind == "ident" and (ce.op in info.funcs):
+                nm = ce.op
+                st = re.items_start
+                ln = re.items_len
+                arg_tys: list[str] = []
+                if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 63:
+                    i: int[0..64] = 0
+                    while i < ln:
+                        invariant: i >= 0 and i <= ln
+                        decreases: ln - i
+                        if st + i >= 0 and st + i < len(a.call_args):
+                            ca = a.call_args[st + i]
+                            at = check_expr(a, mut info, env, ca.val, fuel - 1)
+                            arg_tys = arg_tys.append(at)
+                        i = i + 1
+                _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, True, lt)
+                rty = "any"
+                if nm in info.func_ret:
+                    rty = info.func_ret[nm]
+                _s1 = set_expr_type(mut info, rid, rty)
+                _s2 = set_expr_type(mut info, eid, rty)
+                return rty
+    rt = check_expr(a, mut info, env, ex.right, fuel - 1)
+    _s = set_expr_type(mut info, eid, rt)
+    return rt
+
+def check_call_expr(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    env: map[str, EnvSlot],
+    eid: int,
+    fuel: SemaFuel
+) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    ex = a.exprs[eid]
+    st = ex.items_start
+    ln = ex.items_len
+    arg_tys: list[str] = []
+    if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 10_000:
+        i: int[0..10_000] = 0
+        while i < ln:
+            invariant: i >= 0 and i <= ln
+            decreases: ln - i
+            if st + i >= 0 and st + i < len(a.call_args):
+                ca = a.call_args[st + i]
+                at = check_expr(a, mut info, env, ca.val, fuel - 1)
+                arg_tys = arg_tys.append(at)
+            i = i + 1
+
+    # Callee dispatch
+    cid = ex.left
+    if cid < 0 or cid >= len(a.exprs):
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+    ce = a.exprs[cid]
+
+    # Case 1: direct identifier call: fn(...), Entity(...), Ok(...), len(...)
+    if ce.kind == "ident":
+        nm = ce.op
+        if nm == "len":
+            if ln != 1:
+                _e = add_err(mut info, ex.line, f"len() expects 1 argument, got {ln}")
+            _s = set_expr_type(mut info, eid, "int")
+            return "int"
+        if nm == "str":
+            _s = set_expr_type(mut info, eid, "str")
+            return "str"
+        if nm == "int" or nm == "abs" or nm == "min" or nm == "max":
+            _s = set_expr_type(mut info, eid, "int")
+            return "int"
+        if nm == "print" or nm == "assert" or nm == "panic":
+            _s = set_expr_type(mut info, eid, "void")
+            return "void"
+        if nm == "Ok":
+            ok_ty = "any"
+            if len(arg_tys) >= 1:
+                ok_ty = arg_tys[0]
+            ty = f"Result[{ok_ty},any]"
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm == "Err":
+            err_ty = "any"
+            if len(arg_tys) >= 1:
+                err_ty = arg_tys[0]
+            ty = f"Result[any,{err_ty}]"
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm == "Some":
+            s_ty = "any"
+            if len(arg_tys) >= 1:
+                s_ty = arg_tys[0]
+            ty = f"Option[{s_ty}]"
+            _s = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm in info.entities:
+            _ce = check_entity_ctor_args(a, mut info, ex.line, nm, st, ln, arg_tys)
+            _s = set_expr_type(mut info, eid, nm)
+            return nm
+        if nm in info.variants:
+            vty = info.variants[nm]
+            if nm in info.variant_arity:
+                want_va = info.variant_arity[nm]
+                if ln != want_va:
+                    _e = add_err(mut info, ex.line, f"variant \"{nm}\" expects {want_va} arguments, got {ln}")
+            _s = set_expr_type(mut info, eid, vty)
+            return vty
+        if nm in info.funcs:
+            _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, False, "")
+            rty = "any"
+            if nm in info.func_ret:
+                rty = info.func_ret[nm]
+            _s = set_expr_type(mut info, eid, rty)
+            return rty
+        if nm in env:
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        if nm == "map" or nm == "filter" or nm == "fold" or nm == "sum" or nm == "zip" or nm == "take" or nm == "drop" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+
+    # Case 2: method or module call: obj.method(...) or stdmod.fn(...)
+    if ce.kind == "field" and ce.left >= 0 and ce.left < len(a.exprs):
+        lhs = a.exprs[ce.left]
+        mod_al = lhs.op
+        if lhs.kind == "ident" and (mod_al in info.imports):
+            mod_path = info.imports[mod_al]
+            targ_s = ""
+            if ex.targs_len > 0 and ex.targs_start >= 0 and ex.targs_start < len(a.type_ids):
+                targ_s = resolve_type_node(a, info, a.type_ids[ex.targs_start], fuel - 1)
+            rty = std_call_return_type(mod_path, ce.op, targ_s)
+            _s = set_expr_type(mut info, eid, rty)
+            return rty
+        if lhs.kind == "ident" and (lhs.op in info.ports):
+            _s = set_expr_type(mut info, eid, "any")
+            return "any"
+        ot = check_expr(a, mut info, env, ce.left, fuel - 1)
+        mty = method_return_type(ot, ce.op)
+        _s = set_expr_type(mut info, eid, mty)
+        return mty
+
+    _t = check_expr(a, mut info, env, cid, fuel - 1)
+    _s = set_expr_type(mut info, eid, "any")
+    return "any"
+
+# ---------------------------------------------------------------------------
+# Pattern Binding & Statement Checking
+# ---------------------------------------------------------------------------
+
+def copy_env_into(src: map[str, EnvSlot], mut dst: map[str, EnvSlot]) -> int:
+    ks = src.keys()
+    for k in ks:
+        if k in src:
+            dst[k] = src[k]
+    return 0
+
+def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, fuel: SemaFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or pid < 0 or pid >= len(a.pats):
+        return 0
+    pt = a.pats[pid]
+    if pt.kind == "var" and pt.name != "" and pt.name != "_":
+        out[pt.name] = EnvSlot(ty="any")
+        return 0
+    if pt.kind == "variant":
+        st = pt.fields_start
+        ln = pt.fields_len
+        if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 64:
+            i: int[0..64] = 0
+            while i < ln:
+                invariant: i >= 0 and i <= ln
+                decreases: ln - i
+                if st + i >= 0 and st + i < len(a.pat_ids):
+                    _b = bind_pat_mut(a, mut out, a.pat_ids[st + i], fuel - 1)
+                i = i + 1
+    return 0
+
+def check_stmt_list(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    mut cur: map[str, EnvSlot],
+    ret_ty: str,
+    start: int,
+    count: int,
+    fuel: SemaFuel
+) -> int:
+    decreases: fuel
+    if fuel == 0 or start < 0 or count <= 0 or start > len(a.stmt_ids) or count > len(a.stmt_ids) - start or count > 10_000:
+        return 0
+    i: int[0..10_000] = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start + i >= 0 and start + i < len(a.stmt_ids):
+            sid = a.stmt_ids[start + i]
+            _s = check_stmt(a, mut info, mut cur, ret_ty, sid, fuel - 1)
+        i = i + 1
+    return 0
+
+def check_stmt(
+    a: ast.ProgramArena,
+    mut info: SemaInfo,
+    mut cur: map[str, EnvSlot],
+    ret_ty: str,
+    sid: int,
+    fuel: SemaFuel
+) -> int:
+    decreases: fuel
+    if fuel == 0 or sid < 0 or sid >= len(a.stmts):
+        return 0
+    st = a.stmts[sid]
+    sk = st.kind
+
+    if sk == "let":
+        vt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        sname = st.name
+        if st.type_id >= 0:
+            ann = resolve_type_node(a, info, st.type_id, fuel - 1)
+            if not types_compatible(ann, vt):
+                _e = add_err(mut info, st.line, f"assignment to \"{sname}\" expects {ann}, got {vt}")
+            if sname != "" and sname != "_":
+                cur[sname] = EnvSlot(ty=ann)
+        else:
+            if sname != "" and sname != "_":
+                if sname in cur:
+                    existing_ty = cur[sname].ty
+                    if not types_compatible(existing_ty, vt):
+                        _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
+                else:
+                    cur[sname] = EnvSlot(ty=vt)
+        return 0
+
+    if sk == "field_assign":
+        ot = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        vt = check_expr(a, mut info, cur, st.expr2, fuel - 1)
+        if ot in info.entities:
+            fkey = f"{ot}.{st.name}"
+            if not (fkey in info.entity_fields):
+                _e = add_err(mut info, st.line, f"entity \"{ot}\" has no field \"{st.name}\"")
+            elif not types_compatible(info.entity_fields[fkey], vt):
+                _e = add_err(mut info, st.line, f"field \"{st.name}\" expects {info.entity_fields[fkey]}, got {vt}")
+        return 0
+
+    if sk == "index_assign":
+        _t = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        _t = check_expr(a, mut info, cur, st.expr2, fuel - 1)
+        _t = check_expr(a, mut info, cur, st.expr3, fuel - 1)
+        return 0
+
+    if sk == "compound":
+        lt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        rt = check_expr(a, mut info, cur, st.expr2, fuel - 1)
+        if not types_compatible("int", lt) or not types_compatible("int", rt):
+            _e = add_err(mut info, st.line, f"compound assignment '{st.name}' requires int, got {lt} and {rt}")
+        return 0
+
+    if sk == "return":
+        if st.expr1 >= 0:
+            vt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+            if ret_ty != "void" and not types_compatible(ret_ty, vt):
+                _e = add_err(mut info, st.line, f"return value expects {ret_ty}, got {vt}")
+        return 0
+
+    if sk == "expr":
+        _t = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        return 0
+
+    if sk == "if":
+        bst = st.body_start
+        bln = st.body_len
+        if bst >= 0 and bln >= 0 and bst <= len(a.if_branches) and bln <= len(a.if_branches) - bst and bln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < bln:
+                invariant: i >= 0 and i <= bln
+                decreases: bln - i
+                if bst + i >= 0 and bst + i < len(a.if_branches):
+                    br = a.if_branches[bst + i]
+                    ct = check_expr(a, mut info, cur, br.cond, fuel - 1)
+                    if not types_compatible("bool", ct):
+                        _e = add_err(mut info, br.line, f"if condition must be bool, got {ct}")
+                    br_env: map[str, EnvSlot] = {}
+                    _cp = copy_env_into(cur, mut br_env)
+                    _env = check_stmt_list(a, mut info, mut br_env, ret_ty, br.body_start, br.body_len, fuel - 1)
+                i = i + 1
+        if st.else_len > 0:
+            el_env: map[str, EnvSlot] = {}
+            _cp = copy_env_into(cur, mut el_env)
+            _env = check_stmt_list(a, mut info, mut el_env, ret_ty, st.else_start, st.else_len, fuel - 1)
+        return 0
+
+    if sk == "while":
+        ct = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        if not types_compatible("bool", ct):
+            _e = add_err(mut info, st.line, f"while condition must be bool, got {ct}")
+        ist = st.else_start
+        iln = st.else_len
+        if ist >= 0 and iln >= 0 and ist <= len(a.expr_ids) and iln <= len(a.expr_ids) - ist and iln <= 1000:
+            j: int[0..1000] = 0
+            while j < iln:
+                invariant: j >= 0 and j <= iln
+                decreases: iln - j
+                if ist + j >= 0 and ist + j < len(a.expr_ids):
+                    _t = check_expr(a, mut info, cur, a.expr_ids[ist + j], fuel - 1)
+                j = j + 1
+        if st.expr2 >= 0:
+            _t = check_expr(a, mut info, cur, st.expr2, fuel - 1)
+        w_env: map[str, EnvSlot] = {}
+        _cp = copy_env_into(cur, mut w_env)
+        _env = check_stmt_list(a, mut info, mut w_env, ret_ty, st.body_start, st.body_len, fuel - 1)
+        return 0
+
+    if sk == "for":
+        it = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        b_env: map[str, EnvSlot] = {}
+        _cp = copy_env_into(cur, mut b_env)
+        if st.name != "" and st.name != "_":
+            b_env[st.name] = EnvSlot(ty=list_elem_type(it))
+        _env = check_stmt_list(a, mut info, mut b_env, ret_ty, st.body_start, st.body_len, fuel - 1)
+        return 0
+
+    if sk == "match":
+        _t = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        ast_s = st.body_start
+        aln = st.body_len
+        if ast_s >= 0 and aln >= 0 and ast_s <= len(a.match_arms) and aln <= len(a.match_arms) - ast_s and aln <= 10_000:
+            i: int[0..10_000] = 0
+            while i < aln:
+                invariant: i >= 0 and i <= aln
+                decreases: aln - i
+                if ast_s + i >= 0 and ast_s + i < len(a.match_arms):
+                    arm = a.match_arms[ast_s + i]
+                    arm_env: map[str, EnvSlot] = {}
+                    _cp = copy_env_into(cur, mut arm_env)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    if arm.guard >= 0:
+                        _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
+                    _env = check_stmt_list(a, mut info, mut arm_env, ret_ty, arm.body_start, arm.body_len, fuel - 1)
+                i = i + 1
+        return 0
+
+    return 0
+
+# ---------------------------------------------------------------------------
+# Program-Level Semantic Analysis (Pass 1: Signatures, Pass 2: Bodies)
+# ---------------------------------------------------------------------------
+
+def check_program(a: ast.ProgramArena) -> SemaInfo:
+    info = new_sema_info(len(a.exprs))
+
+    # Pass 1a: collect imports, type aliases, entity/func/workflow/port/machine names
+    di = 0
+    for d in a.decls:
+        if d.kind == "import":
+            if is_known_std_module(d.name):
+                info.imports[d.extra] = canonical_std(d.name)
+            else:
+                _e = add_err(mut info, d.line, f"unknown import \"{d.name}\"")
+        elif d.kind == "type_alias":
+            if d.name in info.type_aliases:
+                _e = add_err(mut info, d.line, f"duplicate type \"{d.name}\"")
+            else:
+                rty = resolve_type_node(a, info, d.ret_type, 32)
+                info.type_aliases[d.name] = rty
+        elif d.kind == "type_adt":
+            info.type_aliases[d.name] = d.name
+            if d.extra != "":
+                vnames = split_csv(d.extra)
+                for vn in vnames:
+                    if vn != "":
+                        _rv = register_adt_variant(mut info, d.name, vn)
+        elif d.kind == "entity":
+            if d.name in info.entities:
+                _e = add_err(mut info, d.line, f"duplicate entity \"{d.name}\"")
+            else:
+                info.entities[d.name] = di
+                info.entity_field_count[d.name] = d.fields_len
+        elif d.kind == "def":
+            if d.name in info.funcs:
+                _e = add_err(mut info, d.line, f"duplicate function \"{d.name}\"")
+            else:
+                info.funcs[d.name] = di
+                info.func_arity[d.name] = d.params_len
+        elif d.kind == "workflow":
+            info.workflows[d.name] = di
+        elif d.kind == "port":
+            info.ports[d.name] = True
+        elif d.kind == "machine" or d.kind == "monitor":
+            info.machines[d.name] = True
+        if di < 1_000_000:
+            di = di + 1
+
+    # Pass 1b: resolve entity field types and function parameter/return types
+    for d in a.decls:
+        if d.kind == "entity":
+            fst = d.fields_start
+            fln = d.fields_len
+            info.entity_field_count[d.name] = fln
+            if fst >= 0 and fln >= 0 and fst <= len(a.fields) and fln <= len(a.fields) - fst and fln <= 1000:
+                i: int[0..1000] = 0
+                while i < fln:
+                    invariant: i >= 0 and i <= fln
+                    decreases: fln - i
+                    if fst + i >= 0 and fst + i < len(a.fields):
+                        fl = a.fields[fst + i]
+                        fty = resolve_type_node(a, info, fl.type_id, 32)
+                        info.entity_fields[f"{d.name}.{fl.name}"] = fty
+                        info.entity_field_index[f"{d.name}.{fl.name}"] = i
+                        info.entity_field_name[f"{d.name}#{i}"] = fl.name
+                        info.entity_field_type_by_idx[f"{d.name}#{i}"] = fty
+                    i = i + 1
+            rst = d.rels_start
+            rln = d.rels_len
+            if fln >= 0 and fln <= 1000 and rln >= 0 and rln <= 1000:
+                info.entity_field_count[d.name] = fln + rln
+            if rst >= 0 and rln >= 0 and rst <= len(a.fields) and rln <= len(a.fields) - rst and rln <= 1000 and fln >= 0 and fln <= 1000:
+                j: int[0..1000] = 0
+                while j < rln:
+                    invariant: j >= 0 and j <= rln
+                    decreases: rln - j
+                    if rst + j >= 0 and rst + j < len(a.fields):
+                        rl = a.fields[rst + j]
+                        rfty = f"list[{rl.target}]"
+                        if rl.mult == "1" or rl.mult == "1..1":
+                            rfty = rl.target
+                        elif rl.mult == "0..1" or rl.mult == "?":
+                            rfty = f"Option[{rl.target}]"
+                        ridx = fln + j
+                        info.entity_fields[f"{d.name}.{rl.name}"] = rfty
+                        info.entity_field_index[f"{d.name}.{rl.name}"] = ridx
+                        info.entity_field_name[f"{d.name}#{ridx}"] = rl.name
+                        info.entity_field_type_by_idx[f"{d.name}#{ridx}"] = rfty
+                    j = j + 1
+        elif d.kind == "def":
+            rty = "void"
+            if d.ret_type >= 0:
+                rty = resolve_type_node(a, info, d.ret_type, 32)
+            info.func_ret[d.name] = rty
+            pst = d.params_start
+            pln = d.params_len
+            if pst >= 0 and pln >= 0 and pst <= len(a.params) and pln <= len(a.params) - pst and pln <= 64:
+                i: int[0..64] = 0
+                while i < pln:
+                    invariant: i >= 0 and i <= pln
+                    decreases: pln - i
+                    if pst + i >= 0 and pst + i < len(a.params):
+                        pm = a.params[pst + i]
+                        pty = resolve_type_node(a, info, pm.type_id, 32)
+                        info.func_param_types[f"{d.name}#{i}"] = pty
+                        info.func_param_mut[f"{d.name}#{i}"] = pm.is_mut
+                        info.func_param_names[f"{d.name}.{pm.name}"] = i
+                    i = i + 1
+
+    # Pass 2: check entity invariants and function contracts + bodies
+    for d in a.decls:
+        if d.kind == "entity":
+            e_env: map[str, EnvSlot] = {}
+            fst = d.fields_start
+            fln = d.fields_len
+            if fst >= 0 and fln >= 0 and fst <= len(a.fields) and fln <= len(a.fields) - fst and fln <= 1000:
+                i: int[0..1000] = 0
+                while i < fln:
+                    invariant: i >= 0 and i <= fln
+                    decreases: fln - i
+                    if fst + i >= 0 and fst + i < len(a.fields):
+                        fl = a.fields[fst + i]
+                        fkey = f"{d.name}.{fl.name}"
+                        if fkey in info.entity_fields:
+                            e_env[fl.name] = EnvSlot(ty=info.entity_fields[fkey])
+                    i = i + 1
+            rst = d.rels_start
+            rln = d.rels_len
+            if rst >= 0 and rln >= 0 and rst <= len(a.fields) and rln <= len(a.fields) - rst and rln <= 1000:
+                j: int[0..1000] = 0
+                while j < rln:
+                    invariant: j >= 0 and j <= rln
+                    decreases: rln - j
+                    if rst + j >= 0 and rst + j < len(a.fields):
+                        rl = a.fields[rst + j]
+                        e_env[rl.name] = EnvSlot(ty=f"list[{rl.target}]")
+                    j = j + 1
+            ist = d.req_start
+            iln = d.req_len
+            if ist >= 0 and iln >= 0 and ist <= len(a.expr_ids) and iln <= len(a.expr_ids) - ist and iln <= 1000:
+                k: int[0..1000] = 0
+                while k < iln:
+                    invariant: k >= 0 and k <= iln
+                    decreases: iln - k
+                    if ist + k >= 0 and ist + k < len(a.expr_ids):
+                        _t = check_expr(a, mut info, e_env, a.expr_ids[ist + k], 64)
+                    k = k + 1
+        elif d.kind == "def":
+            f_env: map[str, EnvSlot] = {}
+            pst = d.params_start
+            pln = d.params_len
+            if pst >= 0 and pln >= 0 and pst <= len(a.params) and pln <= len(a.params) - pst and pln <= 64:
+                i: int[0..64] = 0
+                while i < pln:
+                    invariant: i >= 0 and i <= pln
+                    decreases: pln - i
+                    if pst + i >= 0 and pst + i < len(a.params):
+                        pm = a.params[pst + i]
+                        pkey = f"{d.name}#{i}"
+                        if pkey in info.func_param_types:
+                            f_env[pm.name] = EnvSlot(ty=info.func_param_types[pkey])
+                        else:
+                            f_env[pm.name] = EnvSlot(ty="any")
+                    i = i + 1
+            rty = "void"
+            dname = d.name
+            if dname in info.func_ret:
+                rty = info.func_ret[dname]
+            # Check requires
+            qst = d.req_start
+            qln = d.req_len
+            if qst >= 0 and qln >= 0 and qst <= len(a.expr_ids) and qln <= len(a.expr_ids) - qst and qln <= 1000:
+                q: int[0..1000] = 0
+                while q < qln:
+                    invariant: q >= 0 and q <= qln
+                    decreases: qln - q
+                    if qst + q >= 0 and qst + q < len(a.expr_ids):
+                        _t = check_expr(a, mut info, f_env, a.expr_ids[qst + q], 64)
+                    q = q + 1
+            # Check ensures (with `result` bound to return type)
+            ens_env: map[str, EnvSlot] = {}
+            _cp = copy_env_into(f_env, mut ens_env)
+            ens_env["result"] = EnvSlot(ty=rty)
+            est = d.ens_start
+            eln = d.ens_len
+            if est >= 0 and eln >= 0 and est <= len(a.expr_ids) and eln <= len(a.expr_ids) - est and eln <= 1000:
+                e_i: int[0..1000] = 0
+                while e_i < eln:
+                    invariant: e_i >= 0 and e_i <= eln
+                    decreases: eln - e_i
+                    if est + e_i >= 0 and est + e_i < len(a.expr_ids):
+                        _t = check_expr(a, mut info, ens_env, a.expr_ids[est + e_i], 64)
+                    e_i = e_i + 1
+            # Check decreases
+            if d.decreases_id >= 0:
+                _t = check_expr(a, mut info, f_env, d.decreases_id, 64)
+            # Check body
+            _env = check_stmt_list(a, mut info, mut f_env, rty, d.body_start, d.body_len, 96)
+
+    return info
+
+def self_test() -> int:
+    # Build a small valid arena: def f(x: int) -> int: return x + 1
+    a = ast.new_arena()
+    t_int = ast.add_type(mut a, ast.TypeNode(kind="simple", name="int", lo=0, hi=0, args_start=0, args_len=0, ret=-1, has_cap=False, cap=0, line=1, col=1))
+    p_st = len(a.params)
+    a.params = a.params.append(ast.ParamNode(is_mut=False, is_own=False, name="x", type_id=t_int, line=1, col=7))
+    e_x = ast.add_expr(mut a, ast.ExprNode(kind="ident", op="x", int_val=0, bool_val=False, left=-1, right=-1, items_start=0, items_len=0, targs_start=0, targs_len=0, line=2, col=12))
+    e_1 = ast.add_expr(mut a, ast.ExprNode(kind="int", op="", int_val=1, bool_val=False, left=-1, right=-1, items_start=0, items_len=0, targs_start=0, targs_len=0, line=2, col=16))
+    e_add = ast.add_expr(mut a, ast.ExprNode(kind="binary", op="+", int_val=0, bool_val=False, left=e_x, right=e_1, items_start=0, items_len=0, targs_start=0, targs_len=0, line=2, col=14))
+    s_ret = ast.add_stmt(mut a, ast.StmtNode(kind="return", name="", type_id=-1, expr1=e_add, expr2=-1, expr3=-1, body_start=0, body_len=0, else_start=0, else_len=0, line=2, col=5))
+    b_st = len(a.stmt_ids)
+    a.stmt_ids = a.stmt_ids.append(s_ret)
+    _ = ast.add_decl(mut a, ast.DeclNode(kind="def", name="f", extra="", ret_type=t_int, params_start=p_st, params_len=1, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=b_st, body_len=1, tok_start=0, tok_end=0, line=1, col=1))
+    info = check_program(a)
+    if len(info.errors) != 0:
+        print(f"FAIL valid program got {len(info.errors)} errors")
+        return 1
+    if not types_compatible("list[int]", "list[any]"):
+        print("FAIL types_compatible")
+        return 1
+    print("selfhost_sema self_test PASS")
+    return 0
+
+def main() -> int:
+    return self_test()

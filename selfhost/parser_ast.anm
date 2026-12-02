@@ -1825,6 +1825,83 @@ def parse_import_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPo
     _ = ast.add_decl(mut a, ast.DeclNode(kind="import", name=path, extra=alias, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
     return Ok(p)
 
+def count_variant_fields(toks: list[lex.Token], lparen: TokPos, stop: TokPos, n: TokPos) -> int:
+    requires: n <= len(toks)
+    if lparen >= stop or stop > n or lparen >= n:
+        return 0
+    if toks[lparen].kind != "(":
+        return 0
+    r: TokPos = lparen + 1
+    depth: int[0..1_000_000] = 0
+    fields: int[0..1000] = 0
+    has_tok = False
+    while r < stop:
+        invariant: r >= lparen + 1 and r <= stop and depth >= 0 and depth <= 1_000_000 and fields >= 0 and fields <= 1000
+        decreases: stop - r
+        k = toks[r].kind
+        if depth == 0:
+            if k == ")":
+                if has_tok and fields < 1000:
+                    return fields + 1
+                return fields
+            if k == ",":
+                if fields < 999:
+                    fields = fields + 1
+                has_tok = False
+            elif k == "(" or k == "[":
+                has_tok = True
+                if depth < 999_999:
+                    depth = depth + 1
+            else:
+                has_tok = True
+        else:
+            if k == "(" or k == "[":
+                if depth < 999_999:
+                    depth = depth + 1
+            elif k == ")" or k == "]":
+                if depth > 0:
+                    depth = depth - 1
+        r = r + 1
+    return fields
+
+def collect_adt_variants(toks: list[lex.Token], start: TokPos, stop: TokPos, n: TokPos) -> str:
+    requires: n <= len(toks)
+    out = ""
+    if start >= stop or stop > n or start > n:
+        return out
+    q: TokPos = start
+    depth: int[0..1_000_000] = 0
+    expect_var = True
+    while q < stop:
+        invariant: q >= start and q <= stop and depth >= 0 and depth <= 1_000_000
+        decreases: stop - q
+        tk = toks[q]
+        k = tk.kind
+        if k == "(" or k == "[":
+            if depth < 999_999:
+                depth = depth + 1
+            expect_var = False
+        elif k == ")" or k == "]":
+            if depth > 0:
+                depth = depth - 1
+        elif depth == 0:
+            if k == "|" or k == "NEWLINE" or k == "INDENT" or k == "=":
+                expect_var = True
+            elif k == "IDENT" and expect_var:
+                fc = 0
+                if q + 1 < stop and toks[q + 1].kind == "(":
+                    fc = count_variant_fields(toks, q + 1, stop, n)
+                entry = f"{tk.text}:{fc}"
+                if out != "":
+                    out = out + "," + entry
+                else:
+                    out = entry
+                expect_var = False
+            elif k != "DEDENT":
+                expect_var = False
+        q = q + 1
+    return out
+
 def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, n: TokPos, fuel: Fuel) -> Result[TokPos, str]:
     requires: pos <= n
     requires: n <= len(toks)
@@ -1851,6 +1928,7 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
     if tok_kind(toks, p, n) == "=":
         if p < n:
             p = p + 1
+        adt_start: TokPos = p
         if tok_kind(toks, p, n) == "NEWLINE" and p < n:
             p_sn2 = skip_newlines(toks, p + 1, n)
             if p_sn2 <= p or p_sn2 > n:
@@ -1858,13 +1936,15 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
             p = p_sn2
             if tok_kind(toks, p, n) == "INDENT":
                 p = skip_indented_block(toks, p, n)?
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         if tok_kind(toks, p, n) == "|":
             p = skip_to_eol(toks, p, n)
             if p > n:
                 return Err("skip_to_eol out of bounds")
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         # Check if inline ADT (`A | B`) vs alias (`int[0..10]`): scan to EOL for top-level `|`
         has_bar = False
@@ -1887,7 +1967,8 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
             p = skip_to_eol(toks, p, n)
             if p > n:
                 return Err("skip_to_eol out of bounds")
-            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+            vstr = collect_adt_variants(toks, adt_start, p, n)
+            _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
             return Ok(p)
         tr = parse_type(mut a, toks, p, n, fuel - 1)?
         if tr.next_pos > n:
@@ -1905,9 +1986,11 @@ def parse_type_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos,
         p = expect_eol(toks, p, n)?
         if p > n:
             return Err("eol out of bounds")
+        adt_start2: TokPos = p
         if tok_kind(toks, p, n) == "INDENT":
             p = skip_indented_block(toks, p, n)?
-        _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra="", ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
+        vstr = collect_adt_variants(toks, adt_start2, p, n)
+        _ = ast.add_decl(mut a, ast.DeclNode(kind="type_adt", name=name, extra=vstr, ret_type=-1, params_start=0, params_len=0, fields_start=0, fields_len=0, rels_start=0, rels_len=0, req_start=0, req_len=0, ens_start=0, ens_len=0, decreases_id=-1, body_start=0, body_len=0, tok_start=pos, tok_end=p, line=ln, col=cl))
         return Ok(p)
     return Err(f"line {ln}: expected = or : in type decl")
 
