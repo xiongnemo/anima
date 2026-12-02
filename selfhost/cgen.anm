@@ -497,6 +497,8 @@ def emit_pat_cond(a: ast.ProgramArena, pid: int, subj: str, fuel: CGenFuel) -> s
             bv = "true"
         return f"(({subj}).kind == VAL_BOOL && ({subj}).u.b == {bv})"
     if pk == "variant":
+        if pat.name == "None" and pat.fields_len == 0:
+            return f"(({subj}).kind == VAL_NONE || (({subj}).kind == VAL_VARIANT && strcmp(({subj}).u.var->name, \"None\") == 0 && ({subj}).u.var->len == 0))"
         cond = f"(({subj}).kind == VAL_VARIANT && strcmp(({subj}).u.var->name, {c_escape_str(pat.name)}) == 0 && ({subj}).u.var->len == {pat.fields_len})"
         st = pat.fields_start
         ln = pat.fields_len
