@@ -1,7 +1,12 @@
 (() => {
   // 1. Theme toggle
   const root = document.documentElement;
-  const saved = localStorage.getItem('anima-theme');
+  let saved = null;
+  try {
+    saved = localStorage.getItem('anima-theme');
+  } catch {
+    saved = null;
+  }
   if (saved === 'light' || saved === 'dark') {
     root.setAttribute('data-theme', saved);
   }
@@ -16,7 +21,11 @@
     themeBtn.addEventListener('click', () => {
       const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
       root.setAttribute('data-theme', next);
-      localStorage.setItem('anima-theme', next);
+      try {
+        localStorage.setItem('anima-theme', next);
+      } catch {
+        // Ignore storage errors when browser storage is blocked.
+      }
       updateThemeLabel();
     });
   }
