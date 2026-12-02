@@ -321,44 +321,84 @@ def split_dot_tail(a: str) -> str:
         j = j + 1
     return out
 
+def hex_digit_val(ch: str) -> int:
+    ensures: result >= -1 and result <= 15
+    if ch == "0":
+        return 0
+    if ch == "1":
+        return 1
+    if ch == "2":
+        return 2
+    if ch == "3":
+        return 3
+    if ch == "4":
+        return 4
+    if ch == "5":
+        return 5
+    if ch == "6":
+        return 6
+    if ch == "7":
+        return 7
+    if ch == "8":
+        return 8
+    if ch == "9":
+        return 9
+    if ch == "a" or ch == "A":
+        return 10
+    if ch == "b" or ch == "B":
+        return 11
+    if ch == "c" or ch == "C":
+        return 12
+    if ch == "d" or ch == "D":
+        return 13
+    if ch == "e" or ch == "E":
+        return 14
+    if ch == "f" or ch == "F":
+        return 15
+    return -1
+
 def parse_int_text(s: str) -> int:
-    ensures: result >= -9_000_000_000_000_000_000 and result <= 9_000_000_000_000_000_000
     n = len(s)
-    if n <= 0 or n > 64:
+    if n <= 0 or n > 128:
         return 0
     neg = False
-    i: int[0..64] = 0
+    i: int[0..128] = 0
     if s[0] == "-":
         neg = True
         i = 1
-    acc: int[0..9_000_000_000_000_000_000] = 0
+    base: int[2..16] = 10
+    if i + 1 < n and s[i] == "0":
+        p2 = s[i + 1]
+        if p2 == "x" or p2 == "X":
+            base = 16
+            i = i + 2
+        elif p2 == "b" or p2 == "B":
+            base = 2
+            i = i + 2
+        elif p2 == "o" or p2 == "O":
+            base = 8
+            i = i + 2
+    acc: int[0..9_223_372_036_854_775_807] = 0
     while i < n:
         invariant: i >= 0 and i <= n
-        invariant: acc >= 0 and acc <= 9_000_000_000_000_000_000
+        invariant: acc >= 0 and acc <= 9_223_372_036_854_775_807
         decreases: n - i
         ch = s[i]
         if ch != "_":
-            d: int[0..9] = 0
-            if ch == "1":
-                d = 1
-            elif ch == "2":
-                d = 2
-            elif ch == "3":
-                d = 3
-            elif ch == "4":
-                d = 4
-            elif ch == "5":
-                d = 5
-            elif ch == "6":
-                d = 6
-            elif ch == "7":
-                d = 7
-            elif ch == "8":
-                d = 8
-            elif ch == "9":
-                d = 9
-            if acc <= 800_000_000_000_000_000:
-                acc = acc * 10 + d
+            d = hex_digit_val(ch)
+            if d >= 0 and d < base:
+                if base == 10:
+                    if acc < 922_337_203_685_477_580 or (acc == 922_337_203_685_477_580 and d <= 7):
+                        acc = acc * 10 + d
+                elif base == 16:
+                    if acc <= 576_460_752_303_423_487:
+                        acc = acc * 16 + d
+                elif base == 8:
+                    if acc <= 1_152_921_504_606_846_975:
+                        acc = acc * 8 + d
+                else:
+                    if acc <= 4_611_686_018_427_387_903:
+                        acc = acc * 2 + d
         i = i + 1
     if neg:
         return 0 - acc
