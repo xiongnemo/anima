@@ -610,6 +610,110 @@ system RelabeledSys:
         satisfies OneWorker
 `,
 		},
+		{
+			name:   "implicit_end_pass",
+			wantOK: true,
+			src: `machine OneShot:
+    state Init:
+        on work -> END
+
+system OneShotSys:
+    compose:
+        m: OneShot
+    check:
+        deadlock_free
+`,
+		},
+		{
+			name:   "implicit_error_deadlock",
+			wantOK: false,
+			src: `machine Faulty:
+    state Init:
+        on crash -> ERROR
+
+system FaultySys:
+    compose:
+        m: Faulty
+    check:
+        deadlock_free
+`,
+		},
+		{
+			name:   "elif_and_radix_literals",
+			wantOK: false,
+			src: `machine RadixElif:
+    n: int[0..20] = 0x10
+    state S:
+        invariant: n >= 0 and n <= 16
+        on step -> S:
+            if n == 0b101:
+                n = 0x7
+            elif n == 0x10:
+                n = 0x11
+            else:
+                n = 0
+
+system RadixElifSys:
+    compose:
+        m: RadixElif
+    check:
+        deadlock_free
+`,
+		},
+		{
+			name:   "wf_choice_after_join_and_merge",
+			wantOK: true,
+			src: `workflow ForkJoinChoice():
+    start -> F
+    fork F:
+        branch A:
+            step a1
+        branch B:
+            step b1
+    join J
+    choice after J:
+        when True -> Left
+        when False -> Right
+    step Left:
+        x = 1
+    step Right:
+        x = 2
+    merge M after Left, Right -> done
+
+system WfChoiceSys:
+    compose:
+        w: ForkJoinChoice
+    check:
+        deadlock_free
+`,
+		},
+		{
+			name:   "wf_try_exit_and_match_return",
+			wantOK: true,
+			src: `def helper(x: int) -> Result[int, str]:
+    if x > 0:
+        return Ok(x)
+    return Err("bad")
+
+workflow TryMatchWf(x: int) -> Result[int, str]:
+    start -> Check
+    step Check -> Finish:
+        v = helper(x)?
+        match v:
+            1 ->
+                return Ok(1)
+            _ ->
+                return Ok(2)
+    step Finish -> done:
+        return Ok(0)
+
+system TryMatchSys:
+    compose:
+        w: TryMatchWf
+    check:
+        deadlock_free
+`,
+		},
 	}
 	for _, tc := range ltsCases {
 		t.Run("lts_fixture/"+tc.name, func(t *testing.T) {
@@ -620,4 +724,77 @@ system RelabeledSys:
 			checkLTSParity(t, cliBin, tc.name, p, tc.wantOK)
 		})
 	}
+
+	// Regression: unbound monitor call must be rejected (not run independently).
+	t.Run("lts_fixture/unbound_monitor_rejected", func(t *testing.T) {
+		p := filepath.Join(tmp, "lts_unbound_monitor.anm")
+		src := `machine Caller:
+    state Idle:
+        on MissingMon.enter -> Done
+    state Done:
+        on reset -> Idle
+
+system MissingMonSys:
+    compose:
+        c: Caller
+    check:
+        deadlock_free
+`
+		if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+			t.Fatalf("write fixture: %v", err)
+		}
+		cmd := exec.Command(cliBin, "--lts", p)
+		outBytes, err := cmd.CombinedOutput()
+		out := string(outBytes)
+		if err == nil || !strings.Contains(out, "unbound target MissingMon") {
+			t.Fatalf("expected unbound monitor rejection, got err=%v out=\n%s", err, out)
+		}
+	})
+
+	// Regression: multi-file imports must verify imported workflows and systems.
+	t.Run("multi_file/imported_failing_models", func(t *testing.T) {
+		subPath := filepath.Join(tmp, "imp_bad.anm")
+		mainPath := filepath.Join(tmp, "imp_main.anm")
+		subSrc := `workflow BadImportedWf():
+    start -> A
+    step A -> done:
+        x = 1
+    step DeadStep -> done:
+        x = 2
+
+machine BadImpA:
+    state S0:
+        on ping -> S1
+    state S1:
+        on pong -> S0
+
+system BadImpSys:
+    compose:
+        a: BadImpA
+    check:
+        deadlock_free
+        ltl: never ping
+`
+		mainSrc := `import "./imp_bad.anm" as b
+
+def main() -> int:
+    return 0
+`
+		if err := os.WriteFile(subPath, []byte(subSrc), 0o600); err != nil {
+			t.Fatalf("write sub: %v", err)
+		}
+		if err := os.WriteFile(mainPath, []byte(mainSrc), 0o600); err != nil {
+			t.Fatalf("write main: %v", err)
+		}
+		pBytes, pErr := exec.Command(cliBin, "--petri", mainPath).CombinedOutput()
+		pOut := string(pBytes)
+		if pErr == nil || !strings.Contains(pOut, "PETRI_SUMMARY workflows=1 ok=false") {
+			t.Fatalf("expected imported failing workflow to fail, got err=%v out=\n%s", pErr, pOut)
+		}
+		lBytes, lErr := exec.Command(cliBin, "--lts", mainPath).CombinedOutput()
+		lOut := string(lBytes)
+		if lErr == nil || !strings.Contains(lOut, "LTS_SUMMARY systems=1 ok=false") {
+			t.Fatalf("expected imported failing system to fail, got err=%v out=\n%s", lErr, lOut)
+		}
+	})
 }
