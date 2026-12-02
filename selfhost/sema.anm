@@ -1358,14 +1358,25 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                     i = i + 1
             rst = d.rels_start
             rln = d.rels_len
-            if rst >= 0 and rln >= 0 and rst <= len(a.fields) and rln <= len(a.fields) - rst and rln <= 1000:
+            if fln >= 0 and fln <= 1000 and rln >= 0 and rln <= 1000:
+                info.entity_field_count[d.name] = fln + rln
+            if rst >= 0 and rln >= 0 and rst <= len(a.fields) and rln <= len(a.fields) - rst and rln <= 1000 and fln >= 0 and fln <= 1000:
                 j: int[0..1000] = 0
                 while j < rln:
                     invariant: j >= 0 and j <= rln
                     decreases: rln - j
                     if rst + j >= 0 and rst + j < len(a.fields):
                         rl = a.fields[rst + j]
-                        info.entity_fields[f"{d.name}.{rl.name}"] = f"list[{rl.target}]"
+                        rfty = f"list[{rl.target}]"
+                        if rl.mult == "1" or rl.mult == "1..1":
+                            rfty = rl.target
+                        elif rl.mult == "0..1" or rl.mult == "?":
+                            rfty = f"Option[{rl.target}]"
+                        ridx = fln + j
+                        info.entity_fields[f"{d.name}.{rl.name}"] = rfty
+                        info.entity_field_index[f"{d.name}.{rl.name}"] = ridx
+                        info.entity_field_name[f"{d.name}#{ridx}"] = rl.name
+                        info.entity_field_type_by_idx[f"{d.name}#{ridx}"] = rfty
                     j = j + 1
         elif d.kind == "def":
             rty = "void"
