@@ -2109,7 +2109,7 @@ static char *url_host(Span h, Url *u) {
         free(plain.p);
         return bad;
     }
-    long colon = span_rfind(h, ':');
+    long colon = span_find(h, ':');
     if (colon >= 0) {
         Span port = {h.p + colon, h.n - (size_t)colon};
         if (!url_port_ok(port)) return url_why("invalid port ", port, " after host");
