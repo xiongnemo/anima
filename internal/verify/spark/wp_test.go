@@ -4877,3 +4877,22 @@ entity Bad:
 		})
 	}
 }
+
+func TestMutAliasThroughAliasedOptionMap(t *testing.T) {
+	src := `
+type Age = int[0..150]
+
+def drop_key(mut a: map[str, Option[Age]], b: map[str, Option[int[0..150]]]) -> int:
+    _ = a.delete("k")
+    return len(b)
+
+def caller(mut m1: map[str, Option[Age]]) -> int:
+    m2: map[str, Option[int[0..150]]] = m1
+    return drop_key(mut m1, m2)
+`
+	rep := verifySrc(t, src)
+	if rep.OK() {
+		t.Fatalf("expected mut_alias rejection when Option[Age] and Option[int[0..150]] share a map type")
+	}
+}
+

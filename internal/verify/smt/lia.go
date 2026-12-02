@@ -28,10 +28,23 @@ type LIAResult struct {
 }
 
 // CheckLIA decides feasibility over Z of a conjunction of TaggedAtoms
-// using Octagon pre-filtering + Exact Rational Simplex (big.Rat) + Integer Branch-and-Bound.
+// using isolated-variable elimination + Octagon pre-filtering + Exact Rational Simplex (big.Rat) + Integer Branch-and-Bound.
 func CheckLIA(tagged []TaggedAtom) LIAResult {
-	// Fast check: 0-var atoms and Octagon closure
-	rawAtoms := make([]LinearAtom, 0, len(tagged))
+	// Pass 1: Normalize, check 0-var contradictions, and identify variables that appear
+	// ONLY in single-variable constraints. Such variables are completely independent of
+	// all multi-variable constraints and can be solved in O(1) exact integer arithmetic.
+	multiVar := make(map[string]bool)
+	type soloBound struct {
+		hasLo bool
+		lo    int64
+		loLit int
+		hasHi bool
+		hi    int64
+		hiLit int
+	}
+	solo := make(map[string]*soloBound)
+	kept := make([]TaggedAtom, 0, len(tagged))
+
 	for _, ta := range tagged {
 		a := ta.Atom.Normalized()
 		if len(a.Coeffs) == 0 {
@@ -44,12 +57,199 @@ func CheckLIA(tagged []TaggedAtom) LIAResult {
 			}
 			continue
 		}
-		rawAtoms = append(rawAtoms, a)
+		if len(a.Coeffs) > 1 {
+			for v := range a.Coeffs {
+				multiVar[v] = true
+			}
+		}
+		kept = append(kept, TaggedAtom{LitID: ta.LitID, Atom: a})
+	}
+
+	filtered := make([]TaggedAtom, 0, len(kept))
+	for _, ta := range kept {
+		a := ta.Atom
+		if len(a.Coeffs) == 1 {
+			var v string
+			var c int64
+			for k, val := range a.Coeffs {
+				v, c = k, val
+			}
+			if !multiVar[v] && c != math.MinInt64 && a.Bound != math.MinInt64 {
+				sb := solo[v]
+				if sb == nil {
+					sb = &soloBound{}
+					solo[v] = sb
+				}
+				// c * v <= a.Bound
+				if c > 0 {
+					// v <= floor(a.Bound / c)
+					ub := floorDivInt64(a.Bound, c)
+					if !sb.hasHi || ub < sb.hi {
+						sb.hasHi = true
+						sb.hi = ub
+						sb.hiLit = ta.LitID
+					}
+				} else {
+					// (-c) * v >= -a.Bound => v >= ceil(-a.Bound / (-c))
+					lb := ceilDivInt64(-a.Bound, -c)
+					if !sb.hasLo || lb > sb.lo {
+						sb.hasLo = true
+						sb.lo = lb
+						sb.loLit = ta.LitID
+					}
+				}
+				continue
+			}
+		}
+		filtered = append(filtered, ta)
+	}
+
+	soloModel := make(map[string]int64, len(solo))
+	for v, sb := range solo {
+		if sb.hasLo && sb.hasHi && sb.lo > sb.hi {
+			var core []int
+			if sb.loLit != 0 {
+				core = append(core, sb.loLit)
+			}
+			if sb.hiLit != 0 && sb.hiLit != sb.loLit {
+				core = append(core, sb.hiLit)
+			}
+			return LIAResult{Status: LIAUnsat, Core: core, Explain: "contradictory single-variable integer bounds"}
+		}
+		switch {
+		case sb.hasLo && sb.hasHi:
+			if sb.lo <= 0 && 0 <= sb.hi {
+				soloModel[v] = 0
+			} else {
+				soloModel[v] = sb.lo
+			}
+		case sb.hasLo:
+			if sb.lo <= 0 {
+				soloModel[v] = 0
+			} else {
+				soloModel[v] = sb.lo
+			}
+		case sb.hasHi:
+			if sb.hi >= 0 {
+				soloModel[v] = 0
+			} else {
+				soloModel[v] = sb.hi
+			}
+		default:
+			soloModel[v] = 0
+		}
+	}
+
+	if len(filtered) == 0 {
+		return LIAResult{Status: LIASat, Model: soloModel}
+	}
+
+	// Pass 1b: Identify constant-pinned variables (lo == hi from single-variable bounds,
+	// e.g. `#int64_half == -(1<<62)`). A pinned variable has zero degrees of freedom, so it
+	// never couples two otherwise-independent constraints: we exclude pinned variables from
+	// union-find edges and attach their pin atoms to every component that references them.
+	pinCandidates := make(map[string]*liaPinInfo)
+	for _, ta := range filtered {
+		a := ta.Atom
+		if len(a.Coeffs) == 1 {
+			var v string
+			var c int64
+			for k, val := range a.Coeffs {
+				v, c = k, val
+			}
+			if c == 1 {
+				pi := pinCandidates[v]
+				if pi == nil {
+					pi = &liaPinInfo{}
+					pinCandidates[v] = pi
+				}
+				if !pi.hasHi || a.Bound < pi.hi.Atom.Bound {
+					pi.hasHi = true
+					pi.hi = ta
+				}
+			} else if c == -1 && a.Bound != math.MinInt64 {
+				pi := pinCandidates[v]
+				if pi == nil {
+					pi = &liaPinInfo{}
+					pinCandidates[v] = pi
+				}
+				if !pi.hasLo || -a.Bound > -pi.lo.Atom.Bound {
+					pi.hasLo = true
+					pi.lo = ta
+				}
+			}
+		}
+	}
+	pinned := make(map[string]*liaPinInfo)
+	for v, pi := range pinCandidates {
+		if pi.hasLo && pi.hasHi {
+			loVal := -pi.lo.Atom.Bound
+			hiVal := pi.hi.Atom.Bound
+			if loVal > hiVal {
+				var core []int
+				if pi.lo.LitID != 0 {
+					core = append(core, pi.lo.LitID)
+				}
+				if pi.hi.LitID != 0 && pi.hi.LitID != pi.lo.LitID {
+					core = append(core, pi.hi.LitID)
+				}
+				return LIAResult{Status: LIAUnsat, Core: core, Explain: "contradictory variable bounds"}
+			}
+			if loVal == hiVal {
+				pi.val = loVal
+				pinned[v] = pi
+			}
+		}
+	}
+
+	// Pass 2: Partition remaining constraints into connected components by shared non-pinned variables.
+	// A conjunction of disjoint constraint systems is SAT iff every component is SAT,
+	// and UNSAT iff any component is UNSAT. Solving smallest components first finds
+	// conflicts exponentially faster without changing exactness or UNSAT cores.
+	components := partitionConnectedComponents(filtered, pinned)
+	if len(components) > 1 {
+		sort.Slice(components, func(i, j int) bool {
+			return len(components[i]) < len(components[j])
+		})
+	}
+
+	mergedModel := make(map[string]int64, len(soloModel))
+	for k, v := range soloModel {
+		mergedModel[k] = v
+	}
+	var unknownRes *LIAResult
+	for _, comp := range components {
+		res := checkLIAComponent(comp)
+		if res.Status == LIAUnsat {
+			return res
+		}
+		if res.Status == LIAUnknown {
+			if unknownRes == nil {
+				cp := res
+				unknownRes = &cp
+			}
+			continue
+		}
+		for k, v := range res.Model {
+			mergedModel[k] = v
+		}
+	}
+	if unknownRes != nil {
+		return *unknownRes
+	}
+	return LIAResult{Status: LIASat, Model: mergedModel}
+}
+
+func checkLIAComponent(filtered []TaggedAtom) LIAResult {
+	// Fast check: Octagon closure on this connected component
+	rawAtoms := make([]LinearAtom, len(filtered))
+	for i, ta := range filtered {
+		rawAtoms[i] = ta.Atom
 	}
 
 	if unsat, expl, _ := OctagonAnalyze(rawAtoms); unsat {
 		// Fall through to Simplex ONLY if we need minimal LitID core, or run Simplex to get exact core!
-		res := solveSimplexWithCore(tagged)
+		res := solveSimplexWithCore(filtered)
 		if res.Status == LIAUnsat {
 			if res.Explain == "" {
 				res.Explain = expl
@@ -62,7 +262,124 @@ func CheckLIA(tagged []TaggedAtom) LIAResult {
 	}
 
 	budget := 2000
-	return solveLIA_BnB(tagged, &budget)
+	return solveLIA_BnB(filtered, &budget)
+}
+
+type liaPinInfo struct {
+	val   int64
+	lo    TaggedAtom
+	hi    TaggedAtom
+	hasLo bool
+	hasHi bool
+}
+
+func partitionConnectedComponents(atoms []TaggedAtom, pinned map[string]*liaPinInfo) [][]TaggedAtom {
+	n := len(atoms)
+	if n <= 1 {
+		return [][]TaggedAtom{atoms}
+	}
+	// Separate out pure single-variable atoms on pinned variables (they are re-attached
+	// to any component that mentions that pinned variable, and checked directly against pi.val).
+	active := make([]TaggedAtom, 0, n)
+	pinOnly := make([]TaggedAtom, 0)
+	for _, ta := range atoms {
+		if len(ta.Atom.Coeffs) == 1 {
+			var v string
+			for k := range ta.Atom.Coeffs {
+				v = k
+			}
+			if _, isPinned := pinned[v]; isPinned {
+				pinOnly = append(pinOnly, ta)
+				continue
+			}
+		}
+		active = append(active, ta)
+	}
+	if len(active) == 0 {
+		return [][]TaggedAtom{atoms}
+	}
+	m := len(active)
+	parent := make([]int, m)
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[ra] = rb
+		}
+	}
+	firstByVar := make(map[string]int, m)
+	for i, ta := range active {
+		for v := range ta.Atom.Coeffs {
+			if _, isPinned := pinned[v]; isPinned {
+				continue
+			}
+			if first, ok := firstByVar[v]; ok {
+				union(first, i)
+			} else {
+				firstByVar[v] = i
+			}
+		}
+	}
+	groups := make(map[int][]TaggedAtom)
+	roots := make([]int, 0)
+	for i, ta := range active {
+		r := find(i)
+		if _, ok := groups[r]; !ok {
+			roots = append(roots, r)
+		}
+		groups[r] = append(groups[r], ta)
+	}
+	out := make([][]TaggedAtom, 0, len(roots)+1)
+	if len(pinOnly) > 0 {
+		// Keep a small component for any non-unit constraints on pinned variables (e.g. 2*v <= B)
+		out = append(out, pinOnly)
+	}
+	for _, r := range roots {
+		comp := groups[r]
+		if len(pinned) > 0 {
+			seenPin := make(map[string]bool)
+			for _, ta := range comp {
+				for v := range ta.Atom.Coeffs {
+					if pi, ok := pinned[v]; ok && !seenPin[v] {
+						seenPin[v] = true
+						comp = append(comp, pi.lo, pi.hi)
+					}
+				}
+			}
+		}
+		out = append(out, comp)
+	}
+	return out
+}
+
+func floorDivInt64(a, b int64) int64 {
+	// b > 0
+	q := a / b
+	r := a % b
+	if r < 0 {
+		q--
+	}
+	return q
+}
+
+func ceilDivInt64(a, b int64) int64 {
+	// b > 0
+	q := a / b
+	r := a % b
+	if r > 0 {
+		q++
+	}
+	return q
 }
 
 func solveLIA_BnB(tagged []TaggedAtom, budget *int) LIAResult {

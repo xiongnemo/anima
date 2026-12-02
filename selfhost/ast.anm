@@ -1,0 +1,287 @@
+# Self-hosted, self-verified flat-arena AST for Anima (Bootstrap PR 1).
+#
+# All AST nodes live in contiguous flat lists inside `ProgramArena` and
+# reference children by bounded `NodeId` indices (`-1` means absent). This
+# representation avoids recursive heap pointers, stays cache-friendly on both
+# VM and native C11 backends, and lets SPARK prove every arena access in bounds.
+
+type NodeId = int[-1..1_000_000]
+type ArenaIdx = int[0..1_000_000]
+
+entity TypeNode:
+    kind: str
+    name: str
+    lo: int
+    hi: int
+    args_start: int
+    args_len: int
+    ret: int
+    has_cap: bool
+    cap: int
+    line: int
+    col: int
+
+entity CallArgNode:
+    name: str
+    is_mut: bool
+    is_own: bool
+    val: int
+
+entity FStrPartNode:
+    is_expr: bool
+    text: str
+    expr_id: int
+
+entity MapEntryNode:
+    key: int
+    val: int
+
+entity WithFieldNode:
+    name: str
+    val: int
+
+entity PatNode:
+    kind: str
+    name: str
+    int_lo: int
+    int_hi: int
+    bool_val: bool
+    fields_start: int
+    fields_len: int
+    line: int
+    col: int
+
+entity MatchArmNode:
+    pat: int
+    guard: int
+    val: int
+    body_start: int
+    body_len: int
+    line: int
+    col: int
+
+entity IfBranchNode:
+    cond: int
+    body_start: int
+    body_len: int
+    line: int
+    col: int
+
+entity ExprNode:
+    kind: str
+    op: str
+    int_val: int
+    bool_val: bool
+    left: int
+    right: int
+    items_start: int
+    items_len: int
+    targs_start: int
+    targs_len: int
+    line: int
+    col: int
+
+entity StmtNode:
+    kind: str
+    name: str
+    type_id: int
+    expr1: int
+    expr2: int
+    expr3: int
+    body_start: int
+    body_len: int
+    else_start: int
+    else_len: int
+    line: int
+    col: int
+
+entity ParamNode:
+    is_mut: bool
+    is_own: bool
+    name: str
+    type_id: int
+    line: int
+    col: int
+
+entity FieldNode:
+    name: str
+    type_id: int
+    mult: str
+    target: str
+    line: int
+    col: int
+
+entity DeclNode:
+    kind: str
+    name: str
+    extra: str
+    ret_type: int
+    params_start: int
+    params_len: int
+    fields_start: int
+    fields_len: int
+    rels_start: int
+    rels_len: int
+    req_start: int
+    req_len: int
+    ens_start: int
+    ens_len: int
+    decreases_id: int
+    body_start: int
+    body_len: int
+    tok_start: int
+    tok_end: int
+    line: int
+    col: int
+
+entity ProgramArena:
+    decls: list[DeclNode]
+    params: list[ParamNode]
+    fields: list[FieldNode]
+    types: list[TypeNode]
+    type_ids: list[int]
+    stmts: list[StmtNode]
+    stmt_ids: list[int]
+    if_branches: list[IfBranchNode]
+    match_arms: list[MatchArmNode]
+    pats: list[PatNode]
+    pat_ids: list[int]
+    exprs: list[ExprNode]
+    expr_ids: list[int]
+    call_args: list[CallArgNode]
+    fstr_parts: list[FStrPartNode]
+    map_entries: list[MapEntryNode]
+    with_fields: list[WithFieldNode]
+    str_pool: list[str]
+    error: str
+
+def new_arena() -> ProgramArena:
+    return ProgramArena(
+        decls=[],
+        params=[],
+        fields=[],
+        types=[],
+        type_ids=[],
+        stmts=[],
+        stmt_ids=[],
+        if_branches=[],
+        match_arms=[],
+        pats=[],
+        pat_ids=[],
+        exprs=[],
+        expr_ids=[],
+        call_args=[],
+        fstr_parts=[],
+        map_entries=[],
+        with_fields=[],
+        str_pool=[],
+        error="",
+    )
+
+def set_error(mut a: ProgramArena, msg: str) -> int:
+    if a.error == "":
+        a.error = msg
+    return -1
+
+def add_type(mut a: ProgramArena, node: TypeNode) -> int:
+    idx = len(a.types)
+    a.types = a.types.append(node)
+    return idx
+
+def add_expr(mut a: ProgramArena, node: ExprNode) -> int:
+    idx = len(a.exprs)
+    a.exprs = a.exprs.append(node)
+    return idx
+
+def add_stmt(mut a: ProgramArena, node: StmtNode) -> int:
+    idx = len(a.stmts)
+    a.stmts = a.stmts.append(node)
+    return idx
+
+def add_pat(mut a: ProgramArena, node: PatNode) -> int:
+    idx = len(a.pats)
+    a.pats = a.pats.append(node)
+    return idx
+
+def add_decl(mut a: ProgramArena, node: DeclNode) -> int:
+    idx = len(a.decls)
+    a.decls = a.decls.append(node)
+    return idx
+
+def push_expr_ids(mut a: ProgramArena, ids: list[int]) -> int:
+    start = len(a.expr_ids)
+    for x in ids:
+        a.expr_ids = a.expr_ids.append(x)
+    return start
+
+def push_stmt_ids(mut a: ProgramArena, ids: list[int]) -> int:
+    start = len(a.stmt_ids)
+    for x in ids:
+        a.stmt_ids = a.stmt_ids.append(x)
+    return start
+
+def push_type_ids(mut a: ProgramArena, ids: list[int]) -> int:
+    start = len(a.type_ids)
+    for x in ids:
+        a.type_ids = a.type_ids.append(x)
+    return start
+
+def push_pat_ids(mut a: ProgramArena, ids: list[int]) -> int:
+    start = len(a.pat_ids)
+    for x in ids:
+        a.pat_ids = a.pat_ids.append(x)
+    return start
+
+def push_call_args(mut a: ProgramArena, items: list[CallArgNode]) -> int:
+    start = len(a.call_args)
+    for x in items:
+        a.call_args = a.call_args.append(x)
+    return start
+
+def push_if_branches(mut a: ProgramArena, items: list[IfBranchNode]) -> int:
+    start = len(a.if_branches)
+    for x in items:
+        a.if_branches = a.if_branches.append(x)
+    return start
+
+def push_match_arms(mut a: ProgramArena, items: list[MatchArmNode]) -> int:
+    start = len(a.match_arms)
+    for x in items:
+        a.match_arms = a.match_arms.append(x)
+    return start
+
+def push_params(mut a: ProgramArena, items: list[ParamNode]) -> int:
+    start = len(a.params)
+    for x in items:
+        a.params = a.params.append(x)
+    return start
+
+def push_fields(mut a: ProgramArena, items: list[FieldNode]) -> int:
+    start = len(a.fields)
+    for x in items:
+        a.fields = a.fields.append(x)
+    return start
+
+def push_map_entries(mut a: ProgramArena, items: list[MapEntryNode]) -> int:
+    start = len(a.map_entries)
+    for x in items:
+        a.map_entries = a.map_entries.append(x)
+    return start
+
+def push_with_fields(mut a: ProgramArena, items: list[WithFieldNode]) -> int:
+    start = len(a.with_fields)
+    for x in items:
+        a.with_fields = a.with_fields.append(x)
+    return start
+
+def push_fstr_parts(mut a: ProgramArena, items: list[FStrPartNode]) -> int:
+    start = len(a.fstr_parts)
+    for x in items:
+        a.fstr_parts = a.fstr_parts.append(x)
+    return start
+
+def push_strs(mut a: ProgramArena, items: list[str]) -> int:
+    start = len(a.str_pool)
+    for x in items:
+        a.str_pool = a.str_pool.append(x)
+    return start

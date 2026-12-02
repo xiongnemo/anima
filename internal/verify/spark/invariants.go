@@ -385,6 +385,189 @@ func mayHoldEntityIn(t sema.Type, depth int) bool {
 	return true
 }
 
+// typesMayAlias reports whether two values of types t1 and t2 can refer to,
+// or transitively reach, the same mutable heap object (entity, list, or map).
+// If either type is unknown or contains an uninstantiated generic/Any payload,
+// it conservatively returns true.
+func typesMayAlias(t1, t2 sema.Type) bool {
+	if !mayHoldEntity(t1) || !mayHoldEntity(t2) {
+		return false
+	}
+	r1 := make(map[string]bool)
+	if collectRefTypes(t1, r1, make(map[*sema.EntityType]bool), 0) {
+		return true
+	}
+	r2 := make(map[string]bool)
+	if collectRefTypes(t2, r2, make(map[*sema.EntityType]bool), 0) {
+		return true
+	}
+	for k := range r1 {
+		if r2[k] {
+			return true
+		}
+	}
+	return false
+}
+
+func normRefKey(t sema.Type, depth int) (string, bool) {
+	if t == nil || depth > 8 {
+		return "", false
+	}
+	switch x := t.(type) {
+	case sema.VoidType:
+		return "void", true
+	case *sema.IntType:
+		return "int", true
+	case sema.BoolType:
+		return "bool", true
+	case sema.StrType:
+		return "str", true
+	case *sema.PortType:
+		return "port:" + x.Name, true
+	case *sema.HandleType:
+		if x.Elem != nil {
+			ek, ok := normRefKey(x.Elem, depth+1)
+			if !ok {
+				return "", false
+			}
+			return "handle:" + x.Name + "[" + ek + "]", true
+		}
+		return "handle:" + x.Name, true
+	case *sema.EntityType:
+		return "ent:" + x.Name, true
+	case *sema.ListType:
+		ek, ok := normRefKey(x.Elem, depth+1)
+		if !ok {
+			return "", false
+		}
+		return "list:" + ek, true
+	case *sema.MapType:
+		kk, ok := normRefKey(x.Key, depth+1)
+		if !ok {
+			return "", false
+		}
+		vk, ok := normRefKey(x.Val, depth+1)
+		if !ok {
+			return "", false
+		}
+		return "map:" + kk + ":" + vk, true
+	case *sema.ADTType:
+		if len(x.TypeArgs) < len(x.TypeParams) {
+			return "", false
+		}
+		var b strings.Builder
+		b.WriteString("adt:")
+		b.WriteString(x.Name)
+		if len(x.TypeArgs) > 0 {
+			b.WriteByte('[')
+			for i, a := range x.TypeArgs {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				ak, ok := normRefKey(a, depth+1)
+				if !ok {
+					return "", false
+				}
+				b.WriteString(ak)
+			}
+			b.WriteByte(']')
+		}
+		return b.String(), true
+	case *sema.FuncType:
+		var b strings.Builder
+		b.WriteString("fn(")
+		for i, p := range x.Params {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			pk, ok := normRefKey(p.Type, depth+1)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(pk)
+		}
+		b.WriteString(")->")
+		rk, ok := normRefKey(x.Return, depth+1)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(rk)
+		return b.String(), true
+	default:
+		// UnknownType, TypeVar, or any other non-concrete type: bail conservatively.
+		return "", false
+	}
+}
+
+func collectRefTypes(t sema.Type, out map[string]bool, seen map[*sema.EntityType]bool, depth int) bool {
+	if t == nil || depth > 8 {
+		return true
+	}
+	switch x := t.(type) {
+	case *sema.IntType, sema.BoolType, sema.StrType, *sema.HandleType, *sema.FuncType:
+		return false
+	case *sema.ListType:
+		if x.Elem == nil {
+			return true
+		}
+		ek, ok := normRefKey(x.Elem, depth+1)
+		if !ok {
+			return true
+		}
+		out["list:"+ek] = true
+		return collectRefTypes(x.Elem, out, seen, depth+1)
+	case *sema.MapType:
+		if x.Key == nil || x.Val == nil {
+			return true
+		}
+		kk, ok := normRefKey(x.Key, depth+1)
+		if !ok {
+			return true
+		}
+		vk, ok := normRefKey(x.Val, depth+1)
+		if !ok {
+			return true
+		}
+		out["map:"+kk+":"+vk] = true
+		if collectRefTypes(x.Key, out, seen, depth+1) {
+			return true
+		}
+		return collectRefTypes(x.Val, out, seen, depth+1)
+	case *sema.EntityType:
+		out["ent:"+x.Name] = true
+		if seen[x] {
+			return false
+		}
+		seen[x] = true
+		for _, f := range x.Fields {
+			if collectRefTypes(f.Type, out, seen, depth+1) {
+				return true
+			}
+		}
+		return false
+	case *sema.ADTType:
+		if len(x.TypeArgs) < len(x.TypeParams) {
+			return true
+		}
+		for _, a := range x.TypeArgs {
+			if collectRefTypes(a, out, seen, depth+1) {
+				return true
+			}
+		}
+		for _, vi := range x.Variants {
+			for _, f := range vi.Fields {
+				if _, isVar := f.Type.(sema.TypeVar); !isVar {
+					if collectRefTypes(f.Type, out, seen, depth+1) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	return true
+}
+
 // mayKeepArgument reports whether a function with these parameters and
 // result can leave an argument of type arg reachable after it returns:
 // inside a mut argument that has room for a reference, through a handle (a
