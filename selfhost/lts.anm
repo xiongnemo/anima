@@ -1,0 +1,3391 @@
+# Anima Self-Hosted FSP/LTS Concurrency Verification Kernel
+# Mirrors internal/verify/lts/{eval,lts,safety,progress}.go:
+#   - Token-level parser for machine, monitor, property, progress, system
+#   - Control-variable expression evaluator & statement executor (checked int64)
+#   - Machine/Monitor/Workflow LTS compilation
+#   - Synchronous parallel composition (monitors, bound resources, relabeling,
+#     multi-way rendezvous, hide, priority_low)
+#   - Deadlock freedom, Safety property product (ERROR trap),
+#     Tarjan SCC Terminal-SCC Progress, and FLTL (always, never, always-eventually + vacuity)
+
+import "./lexer.anm" as lex
+import "./ast.anm" as ast
+
+type Fuel = int[0..128]
+type TokIdx = int[0..1_000_000]
+
+# ---------------------------------------------------------------------------
+# Data Types: LTS AST Arena (flat, type-disjoint from ast.ProgramArena)
+# ---------------------------------------------------------------------------
+
+entity LtsExpr:
+    kind: str       # "int", "bool", "ident", "unary", "binary", "call"
+    op: str
+    ival: int
+    bval: bool
+    name: str
+    left: int
+    right: int
+    arg2: int       # for 2-arg calls (min/max)
+    nargs: int
+
+entity LtsStmt:
+    kind: str       # "assign", "if"
+    target: str
+    op: str         # "=", "+=", "-="
+    expr_id: int
+    then_start: int
+    then_len: int
+    else_start: int
+    else_len: int
+
+entity LtsCtrlVar:
+    name: str
+    lo: int
+    hi: int
+    init_expr: int  # -1 if none (defaults to lo)
+
+entity LtsTransDecl:
+    action: str
+    guard_expr: int     # -1 if none
+    target_state: str
+    stmts_start: int
+    stmts_len: int
+
+entity LtsStateDecl:
+    name: str
+    inv_start: int      # index into arena.expr_refs
+    inv_len: int
+    trans_start: int
+    trans_len: int
+
+entity LtsMachineDecl:
+    name: str
+    is_monitor: bool
+    cv_start: int
+    cv_len: int
+    states_start: int
+    states_len: int
+
+entity LtsPropTrans:
+    action: str
+    target_state: str
+
+entity LtsPropState:
+    name: str
+    trans_start: int
+    trans_len: int
+
+entity LtsPropDecl:
+    name: str
+    states_start: int
+    states_len: int
+
+entity LtsStrItem:
+    val: str
+
+entity LtsIntItem:
+    val: int
+
+entity LtsStrPair:
+    k: str
+    v: str
+
+entity LtsProgressDecl:
+    name: str
+    acts_start: int
+    acts_len: int
+
+entity LtsInstanceDecl:
+    name: str
+    type_name: str
+    bind_start: int
+    bind_len: int
+    relabel_start: int
+    relabel_len: int
+
+entity LtsCheckDecl:
+    kind: str       # "deadlock_free", "satisfies", "ltl_always", "ltl_never", "ltl_response"
+    name: str
+    trigger: str
+    response: str
+
+entity LtsSystemDecl:
+    name: str
+    inst_start: int
+    inst_len: int
+    hide_start: int
+    hide_len: int
+    prio_start: int
+    prio_len: int
+    check_start: int
+    check_len: int
+
+entity LtsAst:
+    exprs: list[LtsExpr]
+    expr_refs: list[LtsIntItem]
+    stmts: list[LtsStmt]
+    ctrl_vars: list[LtsCtrlVar]
+    trans: list[LtsTransDecl]
+    states: list[LtsStateDecl]
+    machines: list[LtsMachineDecl]
+    prop_trans: list[LtsPropTrans]
+    prop_states: list[LtsPropState]
+    props: list[LtsPropDecl]
+    progresses: list[LtsProgressDecl]
+    str_items: list[LtsStrItem]
+    pairs: list[LtsStrPair]
+    instances: list[LtsInstanceDecl]
+    checks: list[LtsCheckDecl]
+    systems: list[LtsSystemDecl]
+    err: str
+
+# ---------------------------------------------------------------------------
+# Compiled LTS Data Structures
+# ---------------------------------------------------------------------------
+
+entity CompEdge:
+    action: str
+    base_action: str
+    actor: str
+    target_mon: str
+    target: int
+    hidden: bool
+
+entity CompEdgeList:
+    edges: list[CompEdge]
+
+entity ComponentLTS:
+    name: str
+    is_monitor: bool
+    is_workflow: bool
+    states: list[str]
+    init: int
+    terminal: list[bool]
+    alphabet: list[str]
+    edges: list[CompEdgeList]
+    err: str
+
+entity PropEdge:
+    action: str
+    target: int     # -1 means ERROR
+
+entity PropEdgeList:
+    edges: list[PropEdge]
+
+entity PropertyLTS:
+    name: str
+    states: list[str]
+    alphabet: list[str]
+    edges: list[PropEdgeList]
+
+entity SysEdge:
+    action: str
+    base_action: str
+    actor: str
+    receiver: str
+    target: int
+    hidden: bool
+
+entity SysEdgeList:
+    edges: list[SysEdge]
+
+entity SysState:
+    id: int
+    vec: list[int]
+    terminal: bool
+
+entity SystemLTS:
+    name: str
+    instances: list[str]
+    states: list[SysState]
+    init: int
+    edges: list[SysEdgeList]
+    err: str
+
+entity SystemResult:
+    name: str
+    states: int
+    deadlock_free: bool
+    safety_ok: bool
+    progress_ok: bool
+    ltl_ok: bool
+    ok: bool
+    errors: list[str]
+
+entity LtsReport:
+    systems: list[SystemResult]
+    ok: bool
+
+entity IntVec:
+    items: list[int]
+
+# ---------------------------------------------------------------------------
+# Safe Helpers
+# ---------------------------------------------------------------------------
+
+def safe_off(base: int, off: int) -> int:
+    if base < 0 or off < 0:
+        return -1
+    if base > 1_000_000_000 or off > 1_000_000_000:
+        return -1
+    return base + off
+
+def safe_add(a: int, b: int) -> int:
+    if a > 1_000_000_000 or a < -1_000_000_000:
+        return a
+    if b > 1_000_000_000 or b < -1_000_000_000:
+        return a
+    return a + b
+
+def str_in_list(xs: list[str], s: str) -> bool:
+    for x in xs:
+        if x == s:
+            return True
+    return False
+
+def add_unique_str(xs: list[str], s: str) -> list[str]:
+    if str_in_list(xs, s):
+        return xs
+    return xs.append(s)
+
+def base_act(a: str) -> str:
+    n = len(a)
+    if n <= 0 or n > 4096:
+        return a
+    last_dot: int[-1..4096] = -1
+    i: int[0..4096] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        invariant: last_dot >= -1 and last_dot < n
+        decreases: n - i
+        if a[i] == ".":
+            last_dot = i
+        i = i + 1
+    if last_dot < 0 or last_dot + 1 >= n:
+        return a
+    out = ""
+    j: int[0..4096] = last_dot + 1
+    while j < n:
+        invariant: j >= 0 and j <= n
+        decreases: n - j
+        out = f"{out}{a[j]}"
+        j = j + 1
+    return out
+
+def split_dot_head(a: str) -> str:
+    n = len(a)
+    if n <= 0 or n > 4096:
+        return ""
+    dot: int[-1..4096] = -1
+    i: int[0..4096] = 0
+    while i < n and dot < 0:
+        invariant: i >= 0 and i <= n
+        invariant: dot >= -1 and dot < n
+        decreases: n - i
+        if a[i] == ".":
+            dot = i
+        i = i + 1
+    if dot <= 0:
+        return ""
+    out = ""
+    j: int[0..4096] = 0
+    while j < dot and j < n:
+        invariant: j >= 0 and j <= n
+        decreases: n - j
+        out = f"{out}{a[j]}"
+        j = j + 1
+    return out
+
+def split_dot_tail(a: str) -> str:
+    n = len(a)
+    if n <= 0 or n > 4096:
+        return ""
+    dot: int[-1..4096] = -1
+    i: int[0..4096] = 0
+    while i < n and dot < 0:
+        invariant: i >= 0 and i <= n
+        invariant: dot >= -1 and dot < n
+        decreases: n - i
+        if a[i] == ".":
+            dot = i
+        i = i + 1
+    if dot < 0 or dot + 1 >= n:
+        return ""
+    out = ""
+    j: int[0..4096] = dot + 1
+    while j < n:
+        invariant: j >= 0 and j <= n
+        decreases: n - j
+        out = f"{out}{a[j]}"
+        j = j + 1
+    return out
+
+def hex_digit_val(ch: str) -> int:
+    ensures: result >= -1 and result <= 15
+    if ch == "0":
+        return 0
+    if ch == "1":
+        return 1
+    if ch == "2":
+        return 2
+    if ch == "3":
+        return 3
+    if ch == "4":
+        return 4
+    if ch == "5":
+        return 5
+    if ch == "6":
+        return 6
+    if ch == "7":
+        return 7
+    if ch == "8":
+        return 8
+    if ch == "9":
+        return 9
+    if ch == "a" or ch == "A":
+        return 10
+    if ch == "b" or ch == "B":
+        return 11
+    if ch == "c" or ch == "C":
+        return 12
+    if ch == "d" or ch == "D":
+        return 13
+    if ch == "e" or ch == "E":
+        return 14
+    if ch == "f" or ch == "F":
+        return 15
+    return -1
+
+def parse_int_text(s: str) -> int:
+    n = len(s)
+    if n <= 0 or n > 128:
+        return 0
+    neg = False
+    i: int[0..128] = 0
+    if s[0] == "-":
+        neg = True
+        i = 1
+    base: int[2..16] = 10
+    if i + 1 < n and s[i] == "0":
+        p2 = s[i + 1]
+        if p2 == "x" or p2 == "X":
+            base = 16
+            i = i + 2
+        elif p2 == "b" or p2 == "B":
+            base = 2
+            i = i + 2
+        elif p2 == "o" or p2 == "O":
+            base = 8
+            i = i + 2
+    acc: int[0..9_223_372_036_854_775_807] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        invariant: acc >= 0 and acc <= 9_223_372_036_854_775_807
+        decreases: n - i
+        ch = s[i]
+        if ch != "_":
+            d = hex_digit_val(ch)
+            if d >= 0 and d < base:
+                if base == 10:
+                    if acc < 922_337_203_685_477_580 or (acc == 922_337_203_685_477_580 and d <= 7):
+                        acc = acc * 10 + d
+                elif base == 16:
+                    if acc <= 576_460_752_303_423_487:
+                        acc = acc * 16 + d
+                elif base == 8:
+                    if acc <= 1_152_921_504_606_846_975:
+                        acc = acc * 8 + d
+                else:
+                    if acc <= 4_611_686_018_427_387_903:
+                        acc = acc * 2 + d
+        i = i + 1
+    if neg:
+        return 0 - acc
+    return acc
+
+def vec_key(v: list[int]) -> str:
+    n = len(v)
+    if n > 256:
+        n = 256
+    out = ""
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i > 0:
+            out = f"{out}|{v[i]}"
+        else:
+            out = f"{v[i]}"
+        i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# Token Helpers (for parsing machine/monitor/property/progress/system)
+# ---------------------------------------------------------------------------
+
+def tk_kind(toks: list[lex.Token], p: int, hi: int) -> str:
+    if p < 0 or p >= hi or p >= len(toks):
+        return "EOF"
+    return toks[p].kind
+
+def tk_text(toks: list[lex.Token], p: int, hi: int) -> str:
+    if p < 0 or p >= hi or p >= len(toks):
+        return ""
+    return toks[p].text
+
+def tk_is_word(toks: list[lex.Token], p: int, hi: int, w: str) -> bool:
+    if p < 0 or p >= hi or p >= len(toks):
+        return False
+    return toks[p].text == w
+
+def tk_skip_nl(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0:
+        return 0
+    steps: int[0..100_000] = 0
+    while p >= 0 and p < hi and p < len(toks) and steps < 100_000 and toks[p].kind == "NEWLINE":
+        invariant: steps >= 0 and steps <= 100_000
+        decreases: 100_000 - steps
+        p = safe_add(p, 1)
+        steps = steps + 1
+    return p
+
+def tk_skip_eol(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0:
+        return 0
+    steps: int[0..100_000] = 0
+    while p >= 0 and p < hi and p < len(toks) and steps < 100_000:
+        invariant: steps >= 0 and steps <= 100_000
+        decreases: 100_000 - steps
+        k = toks[p].kind
+        if k == "NEWLINE":
+            return safe_add(p, 1)
+        if k == "DEDENT" or k == "EOF":
+            return p
+        p = safe_add(p, 1)
+        steps = steps + 1
+    return p
+
+def tk_skip_block(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if tk_kind(toks, p, hi) != "INDENT":
+        return p
+    depth = 1
+    p = safe_add(p, 1)
+    steps: int[0..100_000] = 0
+    while p >= 0 and p < hi and p < len(toks) and depth > 0 and steps < 100_000:
+        invariant: steps >= 0 and steps <= 100_000
+        decreases: 100_000 - steps
+        k = toks[p].kind
+        if k == "INDENT":
+            depth = safe_add(depth, 1)
+        elif k == "DEDENT":
+            depth = depth - 1
+        elif k == "EOF":
+            return p
+        p = safe_add(p, 1)
+        steps = steps + 1
+    return p
+
+entity ParseExprRes:
+    id: int
+    pos: int
+
+def new_lts_ast() -> LtsAst:
+    return LtsAst(
+        exprs=[],
+        expr_refs=[],
+        stmts=[],
+        ctrl_vars=[],
+        trans=[],
+        states=[],
+        machines=[],
+        prop_trans=[],
+        prop_states=[],
+        props=[],
+        progresses=[],
+        str_items=[],
+        pairs=[],
+        instances=[],
+        checks=[],
+        systems=[],
+        err="",
+    )
+
+def add_lexpr(mut la: LtsAst, e: LtsExpr) -> int:
+    id = len(la.exprs)
+    la.exprs = la.exprs.append(e)
+    return id
+
+def parse_dotted_name(toks: list[lex.Token], pos: int, hi: int) -> LtsStrPair:
+    # Returns LtsStrPair(k=name, v=next_pos_as_str) — wait, use helper returning ParseNameRes
+    return LtsStrPair(k="", v="")
+
+entity ParseNameRes:
+    name: str
+    pos: int
+
+def parse_act_name(toks: list[lex.Token], pos: int, hi: int) -> ParseNameRes:
+    p = pos
+    name = tk_text(toks, p, hi)
+    if name == "":
+        return ParseNameRes(name="", pos=p)
+    p = safe_add(p, 1)
+    steps: int[0..16] = 0
+    while steps < 16 and tk_kind(toks, p, hi) == ".":
+        invariant: steps >= 0 and steps <= 16
+        decreases: 16 - steps
+        p = safe_add(p, 1)
+        seg = tk_text(toks, p, hi)
+        name = f"{name}.{seg}"
+        p = safe_add(p, 1)
+        steps = steps + 1
+    return ParseNameRes(name=name, pos=p)
+
+# ---------------------------------------------------------------------------
+# Expression Parser for Control Variables / Guards / Invariants
+# ---------------------------------------------------------------------------
+
+def parse_lexpr_primary(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    k = tk_kind(toks, pos, hi)
+    t = tk_text(toks, pos, hi)
+    if k == "INT":
+        id = add_lexpr(mut la, LtsExpr(kind="int", op="", ival=parse_int_text(t), bval=False, name="", left=-1, right=-1, arg2=-1, nargs=0))
+        return ParseExprRes(id=id, pos=safe_add(pos, 1))
+    if k == "True" or t == "True":
+        id = add_lexpr(mut la, LtsExpr(kind="bool", op="", ival=0, bval=True, name="", left=-1, right=-1, arg2=-1, nargs=0))
+        return ParseExprRes(id=id, pos=safe_add(pos, 1))
+    if k == "False" or t == "False":
+        id = add_lexpr(mut la, LtsExpr(kind="bool", op="", ival=0, bval=False, name="", left=-1, right=-1, arg2=-1, nargs=0))
+        return ParseExprRes(id=id, pos=safe_add(pos, 1))
+    if k == "(":
+        r = parse_lexpr_implies(mut la, toks, safe_add(pos, 1), hi, fuel - 1)
+        p2 = r.pos
+        if tk_kind(toks, p2, hi) == ")":
+            p2 = safe_add(p2, 1)
+        return ParseExprRes(id=r.id, pos=p2)
+    if k == "-" or k == "~" or k == "not":
+        r = parse_lexpr_primary(mut la, toks, safe_add(pos, 1), hi, fuel - 1)
+        id = add_lexpr(mut la, LtsExpr(kind="unary", op=k, ival=0, bval=False, name="", left=r.id, right=-1, arg2=-1, nargs=0))
+        return ParseExprRes(id=id, pos=r.pos)
+    if k == "IDENT":
+        p1 = safe_add(pos, 1)
+        if tk_kind(toks, p1, hi) == "(":
+            p2 = safe_add(p1, 1)
+            a1 = -1
+            a2 = -1
+            na = 0
+            if tk_kind(toks, p2, hi) != ")":
+                r1 = parse_lexpr_implies(mut la, toks, p2, hi, fuel - 1)
+                a1 = r1.id
+                na = 1
+                p2 = r1.pos
+                if tk_kind(toks, p2, hi) == ",":
+                    r2 = parse_lexpr_implies(mut la, toks, safe_add(p2, 1), hi, fuel - 1)
+                    a2 = r2.id
+                    na = 2
+                    p2 = r2.pos
+            if tk_kind(toks, p2, hi) == ")":
+                p2 = safe_add(p2, 1)
+            id = add_lexpr(mut la, LtsExpr(kind="call", op="", ival=0, bval=False, name=t, left=a1, right=-1, arg2=a2, nargs=na))
+            return ParseExprRes(id=id, pos=p2)
+        id = add_lexpr(mut la, LtsExpr(kind="ident", op="", ival=0, bval=False, name=t, left=-1, right=-1, arg2=-1, nargs=0))
+        return ParseExprRes(id=id, pos=p1)
+    return ParseExprRes(id=-1, pos=pos)
+
+def parse_lexpr_mul(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_primary(mut la, toks, pos, hi, fuel - 1)
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        k = tk_kind(toks, cur.pos, hi)
+        if k == "*" or k == "/" or k == "%":
+            rhs = parse_lexpr_primary(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+            nid = add_lexpr(mut la, LtsExpr(kind="binary", op=k, ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+            cur = ParseExprRes(id=nid, pos=rhs.pos)
+            steps = steps + 1
+        else:
+            steps = 64
+    return cur
+
+def parse_lexpr_add(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_mul(mut la, toks, pos, hi, fuel - 1)
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        k = tk_kind(toks, cur.pos, hi)
+        if k == "+" or k == "-" or k == "<<" or k == ">>" or k == "&" or k == "|" or k == "^":
+            rhs = parse_lexpr_mul(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+            nid = add_lexpr(mut la, LtsExpr(kind="binary", op=k, ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+            cur = ParseExprRes(id=nid, pos=rhs.pos)
+            steps = steps + 1
+        else:
+            steps = 64
+    return cur
+
+def parse_lexpr_cmp(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_add(mut la, toks, pos, hi, fuel - 1)
+    k = tk_kind(toks, cur.pos, hi)
+    if k == "==" or k == "!=" or k == "<" or k == "<=" or k == ">" or k == ">=":
+        rhs = parse_lexpr_add(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+        nid = add_lexpr(mut la, LtsExpr(kind="binary", op=k, ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+        return ParseExprRes(id=nid, pos=rhs.pos)
+    return cur
+
+def parse_lexpr_and(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_cmp(mut la, toks, pos, hi, fuel - 1)
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, cur.pos, hi) == "and":
+            rhs = parse_lexpr_cmp(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+            nid = add_lexpr(mut la, LtsExpr(kind="binary", op="and", ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+            cur = ParseExprRes(id=nid, pos=rhs.pos)
+            steps = steps + 1
+        else:
+            steps = 64
+    return cur
+
+def parse_lexpr_or(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_and(mut la, toks, pos, hi, fuel - 1)
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, cur.pos, hi) == "or":
+            rhs = parse_lexpr_and(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+            nid = add_lexpr(mut la, LtsExpr(kind="binary", op="or", ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+            cur = ParseExprRes(id=nid, pos=rhs.pos)
+            steps = steps + 1
+        else:
+            steps = 64
+    return cur
+
+def parse_lexpr_implies(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseExprRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseExprRes(id=-1, pos=pos)
+    cur = parse_lexpr_or(mut la, toks, pos, hi, fuel - 1)
+    if tk_kind(toks, cur.pos, hi) == "implies":
+        rhs = parse_lexpr_implies(mut la, toks, safe_add(cur.pos, 1), hi, fuel - 1)
+        nid = add_lexpr(mut la, LtsExpr(kind="binary", op="implies", ival=0, bval=False, name="", left=cur.id, right=rhs.id, arg2=-1, nargs=0))
+        return ParseExprRes(id=nid, pos=rhs.pos)
+    return cur
+
+# ---------------------------------------------------------------------------
+# Statement Block Parser for Machine Transitions
+# ---------------------------------------------------------------------------
+
+entity ParseBlockRes:
+    start: int
+    count: int
+    pos: int
+
+def parse_lstmt_block(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, fuel: Fuel) -> ParseBlockRes:
+    decreases: fuel
+    if fuel == 0 or tk_kind(toks, pos, hi) != "INDENT":
+        return ParseBlockRes(start=0, count=0, pos=pos)
+    p = safe_add(pos, 1)
+    local_stmts: list[LtsStmt] = []
+    steps: int[0..256] = 0
+    while steps < 256 and p < hi:
+        invariant: steps >= 0 and steps <= 256
+        decreases: 256 - steps
+        p = tk_skip_nl(toks, p, hi)
+        k = tk_kind(toks, p, hi)
+        if k == "DEDENT":
+            p = safe_add(p, 1)
+            steps = 256
+        elif k == "EOF":
+            steps = 256
+        elif k == "if":
+            cr = parse_lexpr_implies(mut la, toks, safe_add(p, 1), hi, 32)
+            p2 = tk_skip_eol(toks, cr.pos, hi)
+            tb = parse_lstmt_block(mut la, toks, p2, hi, fuel - 1)
+            p2 = tk_skip_nl(toks, tb.pos, hi)
+            # Collect any elif chain and optional else, then fold right-to-left into nested if/else.
+            elif_conds: list[int] = []
+            elif_starts: list[int] = []
+            elif_lens: list[int] = []
+            ecnt: int[0..64] = 0
+            while ecnt < 64 and tk_kind(toks, p2, hi) == "elif":
+                invariant: ecnt >= 0 and ecnt <= 64
+                decreases: 64 - ecnt
+                ecr = parse_lexpr_implies(mut la, toks, safe_add(p2, 1), hi, 32)
+                p3 = tk_skip_eol(toks, ecr.pos, hi)
+                etb = parse_lstmt_block(mut la, toks, p3, hi, fuel - 1)
+                elif_conds = elif_conds.append(ecr.id)
+                elif_starts = elif_starts.append(etb.start)
+                elif_lens = elif_lens.append(etb.count)
+                p2 = tk_skip_nl(toks, etb.pos, hi)
+                ecnt = ecnt + 1
+            es = 0
+            el = 0
+            if tk_kind(toks, p2, hi) == "else":
+                p3 = tk_skip_eol(toks, safe_add(p2, 1), hi)
+                eb = parse_lstmt_block(mut la, toks, p3, hi, fuel - 1)
+                es = eb.start
+                el = eb.count
+                p2 = eb.pos
+            # Fold elif branches from last to first into la.stmts.
+            fi_raw = len(elif_conds)
+            if fi_raw > 64:
+                fi_raw = 64
+            fi: int[0..64] = fi_raw
+            while fi > 0:
+                invariant: fi >= 0 and fi <= 64
+                decreases: fi
+                fi = fi - 1
+                if fi < len(elif_conds) and fi < len(elif_starts) and fi < len(elif_lens):
+                    nest_st = len(la.stmts)
+                    la.stmts = la.stmts.append(LtsStmt(
+                        kind="if",
+                        target="",
+                        op="",
+                        expr_id=elif_conds[fi],
+                        then_start=elif_starts[fi],
+                        then_len=elif_lens[fi],
+                        else_start=es,
+                        else_len=el,
+                    ))
+                    es = nest_st
+                    el = 1
+            local_stmts = local_stmts.append(LtsStmt(kind="if", target="", op="", expr_id=cr.id, then_start=tb.start, then_len=tb.count, else_start=es, else_len=el))
+            p = p2
+            steps = steps + 1
+        elif k == "IDENT":
+            vname = tk_text(toks, p, hi)
+            p1 = safe_add(p, 1)
+            op = tk_kind(toks, p1, hi)
+            if op == "=" or op == "+=" or op == "-=":
+                er = parse_lexpr_implies(mut la, toks, safe_add(p1, 1), hi, 32)
+                local_stmts = local_stmts.append(LtsStmt(kind="assign", target=vname, op=op, expr_id=er.id, then_start=0, then_len=0, else_start=0, else_len=0))
+                p = tk_skip_eol(toks, er.pos, hi)
+            else:
+                p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+    st = len(la.stmts)
+    for s in local_stmts:
+        la.stmts = la.stmts.append(s)
+    return ParseBlockRes(start=st, count=len(local_stmts), pos=p)
+
+# ---------------------------------------------------------------------------
+# Machine / Monitor / Property / Progress / System Declaration Parsers
+# ---------------------------------------------------------------------------
+
+def parse_ctrl_var_line(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int) -> LtsCtrlVar:
+    vname = tk_text(toks, pos, hi)
+    p = safe_add(pos, 1)
+    if tk_kind(toks, p, hi) == ":":
+        p = safe_add(p, 1)
+    if tk_is_word(toks, p, hi, "control"):
+        p = safe_add(p, 1)
+    # Parse int[lo..hi]
+    lo = 0
+    hi_v = 0
+    if tk_is_word(toks, p, hi, "int"):
+        p = safe_add(p, 1)
+        if tk_kind(toks, p, hi) == "[":
+            p = safe_add(p, 1)
+            neg_lo = False
+            if tk_kind(toks, p, hi) == "-":
+                neg_lo = True
+                p = safe_add(p, 1)
+            lo = parse_int_text(tk_text(toks, p, hi))
+            if neg_lo and lo > -9_000_000_000_000_000_000 and lo < 9_000_000_000_000_000_000:
+                lo = 0 - lo
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == "..":
+                p = safe_add(p, 1)
+            neg_hi = False
+            if tk_kind(toks, p, hi) == "-":
+                neg_hi = True
+                p = safe_add(p, 1)
+            hi_v = parse_int_text(tk_text(toks, p, hi))
+            if neg_hi and hi_v > -9_000_000_000_000_000_000 and hi_v < 9_000_000_000_000_000_000:
+                hi_v = 0 - hi_v
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == "]":
+                p = safe_add(p, 1)
+    init_e = -1
+    if tk_kind(toks, p, hi) == "=":
+        er = parse_lexpr_implies(mut la, toks, safe_add(p, 1), hi, 32)
+        init_e = er.id
+    return LtsCtrlVar(name=vname, lo=lo, hi=hi_v, init_expr=init_e)
+
+def parse_state_block(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, sname: str) -> ParseBlockRes:
+    invs: list[LtsIntItem] = []
+    trs: list[LtsTransDecl] = []
+    p = pos
+    if tk_kind(toks, p, hi) == "INDENT":
+        p = safe_add(p, 1)
+        steps: int[0..512] = 0
+        while steps < 512 and p < hi:
+            invariant: steps >= 0 and steps <= 512
+            decreases: 512 - steps
+            p = tk_skip_nl(toks, p, hi)
+            k = tk_kind(toks, p, hi)
+            if k == "DEDENT":
+                p = safe_add(p, 1)
+                steps = 512
+            elif k == "EOF":
+                steps = 512
+            elif tk_is_word(toks, p, hi, "invariant"):
+                p1 = safe_add(p, 1)
+                if tk_kind(toks, p1, hi) == ":":
+                    p1 = safe_add(p1, 1)
+                ir = parse_lexpr_implies(mut la, toks, p1, hi, 32)
+                invs = invs.append(LtsIntItem(val=ir.id))
+                p = tk_skip_eol(toks, ir.pos, hi)
+                steps = steps + 1
+            elif tk_is_word(toks, p, hi, "on"):
+                nr = parse_act_name(toks, safe_add(p, 1), hi)
+                p1 = nr.pos
+                guard_id = -1
+                if tk_is_word(toks, p1, hi, "when"):
+                    gr = parse_lexpr_implies(mut la, toks, safe_add(p1, 1), hi, 32)
+                    guard_id = gr.id
+                    p1 = gr.pos
+                tgt = ""
+                if tk_kind(toks, p1, hi) == "->":
+                    p1 = safe_add(p1, 1)
+                    tgt = tk_text(toks, p1, hi)
+                    p1 = safe_add(p1, 1)
+                p1 = tk_skip_eol(toks, p1, hi)
+                ss = 0
+                sl = 0
+                if tk_kind(toks, p1, hi) == "INDENT":
+                    br = parse_lstmt_block(mut la, toks, p1, hi, 16)
+                    ss = br.start
+                    sl = br.count
+                    p1 = br.pos
+                trs = trs.append(LtsTransDecl(action=nr.name, guard_expr=guard_id, target_state=tgt, stmts_start=ss, stmts_len=sl))
+                p = p1
+                steps = steps + 1
+            else:
+                p = tk_skip_eol(toks, p, hi)
+                steps = steps + 1
+    inv_st = len(la.expr_refs)
+    for iv in invs:
+        la.expr_refs = la.expr_refs.append(iv)
+    tr_st = len(la.trans)
+    for tr in trs:
+        la.trans = la.trans.append(tr)
+    sid = len(la.states)
+    la.states = la.states.append(LtsStateDecl(name=sname, inv_start=inv_st, inv_len=len(invs), trans_start=tr_st, trans_len=len(trs)))
+    return ParseBlockRes(start=sid, count=1, pos=p)
+
+def parse_machine_decl(mut la: LtsAst, toks: list[lex.Token], t_start: int, t_end: int, mname: str, is_mon: bool) -> int:
+    p = tk_skip_eol(toks, t_start, t_end)
+    if tk_kind(toks, p, t_end) != "INDENT":
+        return 0
+    p = safe_add(p, 1)
+    cvs: list[LtsCtrlVar] = []
+    st_start = len(la.states)
+    st_count = 0
+    steps: int[0..512] = 0
+    while steps < 512 and p < t_end:
+        invariant: steps >= 0 and steps <= 512
+        decreases: 512 - steps
+        p = tk_skip_nl(toks, p, t_end)
+        k = tk_kind(toks, p, t_end)
+        if k == "DEDENT" or k == "EOF":
+            steps = 512
+        elif tk_is_word(toks, p, t_end, "state"):
+            sname = tk_text(toks, safe_add(p, 1), t_end)
+            p1 = tk_skip_eol(toks, safe_add(p, 2), t_end)
+            sr = parse_state_block(mut la, toks, p1, t_end, sname)
+            st_count = safe_add(st_count, sr.count)
+            p = sr.pos
+            steps = steps + 1
+        elif k == "IDENT" and tk_kind(toks, safe_add(p, 1), t_end) == ":" and tk_is_word(toks, safe_add(p, 2), t_end, "control"):
+            cv = parse_ctrl_var_line(mut la, toks, p, t_end)
+            cvs = cvs.append(cv)
+            p = tk_skip_eol(toks, p, t_end)
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, p, t_end)
+            if tk_kind(toks, p, t_end) == "INDENT":
+                p = tk_skip_block(toks, p, t_end)
+            steps = steps + 1
+    cv_st = len(la.ctrl_vars)
+    for cv in cvs:
+        la.ctrl_vars = la.ctrl_vars.append(cv)
+    la.machines = la.machines.append(LtsMachineDecl(name=mname, is_monitor=is_mon, cv_start=cv_st, cv_len=len(cvs), states_start=st_start, states_len=st_count))
+    return 0
+
+def parse_property_decl(mut la: LtsAst, toks: list[lex.Token], t_start: int, t_end: int, pname: str) -> int:
+    p = tk_skip_eol(toks, t_start, t_end)
+    if tk_kind(toks, p, t_end) != "INDENT":
+        return 0
+    p = safe_add(p, 1)
+    pstates: list[LtsPropState] = []
+    steps: int[0..256] = 0
+    while steps < 256 and p < t_end:
+        invariant: steps >= 0 and steps <= 256
+        decreases: 256 - steps
+        p = tk_skip_nl(toks, p, t_end)
+        k = tk_kind(toks, p, t_end)
+        if k == "DEDENT" or k == "EOF":
+            steps = 256
+        elif tk_is_word(toks, p, t_end, "state"):
+            sname = tk_text(toks, safe_add(p, 1), t_end)
+            p1 = tk_skip_eol(toks, safe_add(p, 2), t_end)
+            ptrs: list[LtsPropTrans] = []
+            if tk_kind(toks, p1, t_end) == "INDENT":
+                p1 = safe_add(p1, 1)
+                j: int[0..256] = 0
+                while j < 256 and p1 < t_end:
+                    invariant: j >= 0 and j <= 256
+                    decreases: 256 - j
+                    p1 = tk_skip_nl(toks, p1, t_end)
+                    k2 = tk_kind(toks, p1, t_end)
+                    if k2 == "DEDENT":
+                        p1 = safe_add(p1, 1)
+                        j = 256
+                    elif k2 == "EOF":
+                        j = 256
+                    elif tk_is_word(toks, p1, t_end, "on"):
+                        nr = parse_act_name(toks, safe_add(p1, 1), t_end)
+                        p2 = nr.pos
+                        tgt = ""
+                        if tk_kind(toks, p2, t_end) == "->":
+                            tgt = tk_text(toks, safe_add(p2, 1), t_end)
+                        ptrs = ptrs.append(LtsPropTrans(action=nr.name, target_state=tgt))
+                        p1 = tk_skip_eol(toks, p2, t_end)
+                        j = j + 1
+                    else:
+                        p1 = tk_skip_eol(toks, p1, t_end)
+                        j = j + 1
+            ts = len(la.prop_trans)
+            for pt in ptrs:
+                la.prop_trans = la.prop_trans.append(pt)
+            pstates = pstates.append(LtsPropState(name=sname, trans_start=ts, trans_len=len(ptrs)))
+            p = p1
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, p, t_end)
+            steps = steps + 1
+    ps_st = len(la.prop_states)
+    for ps in pstates:
+        la.prop_states = la.prop_states.append(ps)
+    la.props = la.props.append(LtsPropDecl(name=pname, states_start=ps_st, states_len=len(pstates)))
+    return 0
+
+def parse_brace_act_list(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int) -> ParseBlockRes:
+    p = pos
+    items: list[LtsStrItem] = []
+    if tk_kind(toks, p, hi) == "{":
+        p = safe_add(p, 1)
+        steps: int[0..256] = 0
+        while steps < 256 and p < hi:
+            invariant: steps >= 0 and steps <= 256
+            decreases: 256 - steps
+            k = tk_kind(toks, p, hi)
+            if k == "}":
+                p = safe_add(p, 1)
+                steps = 256
+            elif k == "EOF" or k == "NEWLINE":
+                steps = 256
+            elif k == ",":
+                p = safe_add(p, 1)
+                steps = steps + 1
+            else:
+                nr = parse_act_name(toks, p, hi)
+                if nr.name != "":
+                    items = items.append(LtsStrItem(val=nr.name))
+                    p = nr.pos
+                else:
+                    p = safe_add(p, 1)
+                steps = steps + 1
+    st = len(la.str_items)
+    for it in items:
+        la.str_items = la.str_items.append(it)
+    return ParseBlockRes(start=st, count=len(items), pos=p)
+
+def parse_progress_decl(mut la: LtsAst, toks: list[lex.Token], t_start: int, t_end: int, pname: str) -> int:
+    p = safe_add(t_start, 2)
+    if tk_kind(toks, p, t_end) == "=" or tk_kind(toks, p, t_end) == ":":
+        p = safe_add(p, 1)
+    br = parse_brace_act_list(mut la, toks, p, t_end)
+    la.progresses = la.progresses.append(LtsProgressDecl(name=pname, acts_start=br.start, acts_len=br.count))
+    return 0
+
+def parse_sys_instance(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int) -> ParseBlockRes:
+    iname = tk_text(toks, pos, hi)
+    p = safe_add(pos, 1)
+    if tk_kind(toks, p, hi) == ":":
+        p = safe_add(p, 1)
+    tname = tk_text(toks, p, hi)
+    p = safe_add(p, 1)
+    binds: list[LtsStrPair] = []
+    if tk_kind(toks, p, hi) == "(":
+        p = safe_add(p, 1)
+        steps: int[0..64] = 0
+        while steps < 64 and p < hi:
+            invariant: steps >= 0 and steps <= 64
+            decreases: 64 - steps
+            k = tk_kind(toks, p, hi)
+            if k == ")":
+                p = safe_add(p, 1)
+                steps = 64
+            elif k == "EOF" or k == "NEWLINE":
+                steps = 64
+            elif k == ",":
+                p = safe_add(p, 1)
+                steps = steps + 1
+            else:
+                bk = tk_text(toks, p, hi)
+                p1 = safe_add(p, 1)
+                if tk_kind(toks, p1, hi) == "=":
+                    bv = tk_text(toks, safe_add(p1, 1), hi)
+                    binds = binds.append(LtsStrPair(k=bk, v=bv))
+                    p = safe_add(p1, 2)
+                else:
+                    p = p1
+                steps = steps + 1
+    relabels: list[LtsStrPair] = []
+    if tk_kind(toks, p, hi) == "/":
+        p = safe_add(p, 1)
+        if tk_kind(toks, p, hi) == "{":
+            p = safe_add(p, 1)
+            steps2: int[0..64] = 0
+            while steps2 < 64 and p < hi:
+                invariant: steps2 >= 0 and steps2 <= 64
+                decreases: 64 - steps2
+                k = tk_kind(toks, p, hi)
+                if k == "}":
+                    p = safe_add(p, 1)
+                    steps2 = 64
+                elif k == "EOF" or k == "NEWLINE":
+                    steps2 = 64
+                elif k == ",":
+                    p = safe_add(p, 1)
+                    steps2 = steps2 + 1
+                else:
+                    nr1 = parse_act_name(toks, p, hi)
+                    p1 = nr1.pos
+                    if tk_kind(toks, p1, hi) == "->":
+                        nr2 = parse_act_name(toks, safe_add(p1, 1), hi)
+                        relabels = relabels.append(LtsStrPair(k=nr1.name, v=nr2.name))
+                        p = nr2.pos
+                    else:
+                        p = safe_add(p1, 1)
+                    steps2 = steps2 + 1
+    bs = len(la.pairs)
+    for b in binds:
+        la.pairs = la.pairs.append(b)
+    rs = len(la.pairs)
+    for r in relabels:
+        la.pairs = la.pairs.append(r)
+    iid = len(la.instances)
+    la.instances = la.instances.append(LtsInstanceDecl(name=iname, type_name=tname, bind_start=bs, bind_len=len(binds), relabel_start=rs, relabel_len=len(relabels)))
+    return ParseBlockRes(start=iid, count=1, pos=tk_skip_eol(toks, p, hi))
+
+def parse_sys_check_line(toks: list[lex.Token], pos: int, hi: int) -> LtsCheckDecl:
+    w = tk_text(toks, pos, hi)
+    if w == "deadlock_free" or w == "no_deadlock":
+        return LtsCheckDecl(kind="deadlock_free", name="", trigger="", response="")
+    if w == "satisfies":
+        return LtsCheckDecl(kind="satisfies", name=tk_text(toks, safe_add(pos, 1), hi), trigger="", response="")
+    if w == "safety":
+        p1 = safe_add(pos, 1)
+        if tk_kind(toks, p1, hi) == ":":
+            p1 = safe_add(p1, 1)
+        return LtsCheckDecl(kind="satisfies", name=tk_text(toks, p1, hi), trigger="", response="")
+    if w == "progress":
+        p1 = safe_add(pos, 1)
+        if tk_kind(toks, p1, hi) == ":":
+            p1 = safe_add(p1, 1)
+        return LtsCheckDecl(kind="satisfies", name=tk_text(toks, p1, hi), trigger="", response="")
+    if w == "ltl":
+        p1 = safe_add(pos, 1)
+        if tk_kind(toks, p1, hi) == ":":
+            p1 = safe_add(p1, 1)
+        kw = tk_text(toks, p1, hi)
+        if kw == "never":
+            nr = parse_act_name(toks, safe_add(p1, 1), hi)
+            return LtsCheckDecl(kind="ltl_never", name=nr.name, trigger=nr.name, response="")
+        if kw == "always":
+            p2 = safe_add(p1, 1)
+            if tk_kind(toks, p2, hi) == "(":
+                nr1 = parse_act_name(toks, safe_add(p2, 1), hi)
+                p3 = nr1.pos
+                if tk_kind(toks, p3, hi) == "->":
+                    p3 = safe_add(p3, 1)
+                if tk_is_word(toks, p3, hi, "eventually"):
+                    p3 = safe_add(p3, 1)
+                nr2 = parse_act_name(toks, p3, hi)
+                return LtsCheckDecl(kind="ltl_response", name=f"always ({nr1.name} -> eventually {nr2.name})", trigger=nr1.name, response=nr2.name)
+            nr = parse_act_name(toks, p2, hi)
+            return LtsCheckDecl(kind="ltl_always", name=nr.name, trigger=nr.name, response="")
+    return LtsCheckDecl(kind="", name="", trigger="", response="")
+
+def parse_system_decl(mut la: LtsAst, toks: list[lex.Token], t_start: int, t_end: int, sname: str) -> int:
+    p = tk_skip_eol(toks, t_start, t_end)
+    if tk_kind(toks, p, t_end) != "INDENT":
+        return 0
+    p = safe_add(p, 1)
+    inst_st = len(la.instances)
+    inst_cnt = 0
+    hide_st = 0
+    hide_cnt = 0
+    prio_st = 0
+    prio_cnt = 0
+    chks: list[LtsCheckDecl] = []
+    steps: int[0..256] = 0
+    while steps < 256 and p < t_end:
+        invariant: steps >= 0 and steps <= 256
+        decreases: 256 - steps
+        p = tk_skip_nl(toks, p, t_end)
+        k = tk_kind(toks, p, t_end)
+        if k == "DEDENT" or k == "EOF":
+            steps = 256
+        elif tk_is_word(toks, p, t_end, "compose"):
+            p1 = tk_skip_eol(toks, p, t_end)
+            if tk_kind(toks, p1, t_end) == "INDENT":
+                p1 = safe_add(p1, 1)
+                inst_st = len(la.instances)
+                j: int[0..256] = 0
+                while j < 256 and p1 < t_end:
+                    invariant: j >= 0 and j <= 256
+                    decreases: 256 - j
+                    p1 = tk_skip_nl(toks, p1, t_end)
+                    k2 = tk_kind(toks, p1, t_end)
+                    if k2 == "DEDENT":
+                        p1 = safe_add(p1, 1)
+                        j = 256
+                    elif k2 == "EOF":
+                        j = 256
+                    else:
+                        ir = parse_sys_instance(mut la, toks, p1, t_end)
+                        inst_cnt = safe_add(inst_cnt, ir.count)
+                        p1 = ir.pos
+                        j = j + 1
+            p = p1
+            steps = steps + 1
+        elif tk_is_word(toks, p, t_end, "hide"):
+            p1 = safe_add(p, 1)
+            if tk_kind(toks, p1, t_end) == ":" or tk_kind(toks, p1, t_end) == "=":
+                p1 = safe_add(p1, 1)
+            br = parse_brace_act_list(mut la, toks, p1, t_end)
+            hide_st = br.start
+            hide_cnt = br.count
+            p = tk_skip_eol(toks, br.pos, t_end)
+            steps = steps + 1
+        elif tk_is_word(toks, p, t_end, "priority_low"):
+            p1 = safe_add(p, 1)
+            if tk_kind(toks, p1, t_end) == ":" or tk_kind(toks, p1, t_end) == "=":
+                p1 = safe_add(p1, 1)
+            br = parse_brace_act_list(mut la, toks, p1, t_end)
+            prio_st = br.start
+            prio_cnt = br.count
+            p = tk_skip_eol(toks, br.pos, t_end)
+            steps = steps + 1
+        elif tk_is_word(toks, p, t_end, "check"):
+            p1 = tk_skip_eol(toks, p, t_end)
+            if tk_kind(toks, p1, t_end) == "INDENT":
+                p1 = safe_add(p1, 1)
+                j2: int[0..256] = 0
+                while j2 < 256 and p1 < t_end:
+                    invariant: j2 >= 0 and j2 <= 256
+                    decreases: 256 - j2
+                    p1 = tk_skip_nl(toks, p1, t_end)
+                    k2 = tk_kind(toks, p1, t_end)
+                    if k2 == "DEDENT":
+                        p1 = safe_add(p1, 1)
+                        j2 = 256
+                    elif k2 == "EOF":
+                        j2 = 256
+                    else:
+                        ck = parse_sys_check_line(toks, p1, t_end)
+                        if ck.kind != "":
+                            chks = chks.append(ck)
+                        p1 = tk_skip_eol(toks, p1, t_end)
+                        j2 = j2 + 1
+            p = p1
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, p, t_end)
+            if tk_kind(toks, p, t_end) == "INDENT":
+                p = tk_skip_block(toks, p, t_end)
+            steps = steps + 1
+    ck_st = len(la.checks)
+    for ck in chks:
+        la.checks = la.checks.append(ck)
+    la.systems = la.systems.append(LtsSystemDecl(
+        name=sname,
+        inst_start=inst_st,
+        inst_len=inst_cnt,
+        hide_start=hide_st,
+        hide_len=hide_cnt,
+        prio_start=prio_st,
+        prio_len=prio_cnt,
+        check_start=ck_st,
+        check_len=len(chks),
+    ))
+    return 0
+
+def parse_lts_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> LtsAst:
+    la = new_lts_ast()
+    for d in prog.decls:
+        if d.kind == "machine":
+            _ = parse_machine_decl(mut la, toks, d.tok_start, d.tok_end, d.name, False)
+        elif d.kind == "monitor":
+            _ = parse_machine_decl(mut la, toks, d.tok_start, d.tok_end, d.name, True)
+        elif d.kind == "property":
+            _ = parse_property_decl(mut la, toks, d.tok_start, d.tok_end, d.name)
+        elif d.kind == "progress":
+            _ = parse_progress_decl(mut la, toks, d.tok_start, d.tok_end, d.name)
+        elif d.kind == "system":
+            _ = parse_system_decl(mut la, toks, d.tok_start, d.tok_end, d.name)
+    return la
+
+# ---------------------------------------------------------------------------
+# Control-Variable Evaluator & Statement Executor (matching eval.go)
+# ---------------------------------------------------------------------------
+
+entity EvalIntRes:
+    val: int
+    ok: bool
+    err: str
+
+entity EvalBoolRes:
+    val: bool
+    ok: bool
+    err: str
+
+def env_get(names: list[str], vals: list[int], key: str) -> EvalIntRes:
+    n = len(names)
+    if n > len(vals):
+        n = len(vals)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if names[i] == key:
+            return EvalIntRes(val=vals[i], ok=True, err="")
+        i = i + 1
+    return EvalIntRes(val=0, ok=False, err=f"unknown control variable {key}")
+
+def env_set(names: list[str], vals: list[int], key: str, v: int) -> list[int]:
+    out: list[int] = []
+    n = len(vals)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i < len(names) and names[i] == key:
+            out = out.append(v)
+        else:
+            out = out.append(vals[i])
+        i = i + 1
+    return out
+
+def checked_add64(a: int, b: int) -> EvalIntRes:
+    if a > 4_000_000_000_000_000_000 or a < -4_000_000_000_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="+ overflows")
+    if b > 4_000_000_000_000_000_000 or b < -4_000_000_000_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="+ overflows")
+    return EvalIntRes(val=a + b, ok=True, err="")
+
+def checked_sub64(a: int, b: int) -> EvalIntRes:
+    if a > 4_000_000_000_000_000_000 or a < -4_000_000_000_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="- overflows")
+    if b > 4_000_000_000_000_000_000 or b < -4_000_000_000_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="- overflows")
+    return EvalIntRes(val=a - b, ok=True, err="")
+
+def mul_bounded(a: int[-2_000_000_000..2_000_000_000], b: int[-2_000_000_000..2_000_000_000]) -> int:
+    return a * b
+
+def checked_mul64(a: int, b: int) -> EvalIntRes:
+    if a > 2_000_000_000 or a < -2_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="* overflows")
+    if b > 2_000_000_000 or b < -2_000_000_000:
+        return EvalIntRes(val=0, ok=False, err="* overflows")
+    return EvalIntRes(val=mul_bounded(a, b), ok=True, err="")
+
+def eval_int(la: LtsAst, eid: int, names: list[str], vals: list[int], fuel: Fuel) -> EvalIntRes:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(la.exprs):
+        return EvalIntRes(val=0, ok=False, err="invalid int expression")
+    e = la.exprs[eid]
+    if e.kind == "int":
+        return EvalIntRes(val=e.ival, ok=True, err="")
+    if e.kind == "ident":
+        return env_get(names, vals, e.name)
+    if e.kind == "unary":
+        r = eval_int(la, e.left, names, vals, fuel - 1)
+        if not r.ok:
+            return r
+        if e.op == "-":
+            if r.val < -4_000_000_000_000_000_000 or r.val > 4_000_000_000_000_000_000:
+                return EvalIntRes(val=0, ok=False, err="negation overflows")
+            return EvalIntRes(val=0 - r.val, ok=True, err="")
+        return EvalIntRes(val=0, ok=False, err=f"unsupported unary op {e.op}")
+    if e.kind == "call":
+        if e.name == "abs" and e.nargs == 1:
+            r1 = eval_int(la, e.left, names, vals, fuel - 1)
+            if not r1.ok:
+                return r1
+            if r1.val < 0:
+                if r1.val < -4_000_000_000_000_000_000:
+                    return EvalIntRes(val=0, ok=False, err="abs overflows")
+                return EvalIntRes(val=0 - r1.val, ok=True, err="")
+            return r1
+        if (e.name == "min" or e.name == "max") and e.nargs == 2:
+            r1 = eval_int(la, e.left, names, vals, fuel - 1)
+            if not r1.ok:
+                return r1
+            r2 = eval_int(la, e.arg2, names, vals, fuel - 1)
+            if not r2.ok:
+                return r2
+            if e.name == "min":
+                if r1.val < r2.val:
+                    return r1
+                return r2
+            if r1.val > r2.val:
+                return r1
+            return r2
+        return EvalIntRes(val=0, ok=False, err=f"unsupported call {e.name}")
+    if e.kind == "binary":
+        l = eval_int(la, e.left, names, vals, fuel - 1)
+        if not l.ok:
+            return l
+        r = eval_int(la, e.right, names, vals, fuel - 1)
+        if not r.ok:
+            return r
+        if e.op == "+":
+            return checked_add64(l.val, r.val)
+        if e.op == "-":
+            return checked_sub64(l.val, r.val)
+        if e.op == "*":
+            return checked_mul64(l.val, r.val)
+        if e.op == "/" or e.op == "%":
+            if r.val == 0:
+                return EvalIntRes(val=0, ok=False, err="division by zero")
+            if l.val < -4_000_000_000_000_000_000 and r.val == -1:
+                return EvalIntRes(val=0, ok=False, err="division overflows")
+            if e.op == "/":
+                return EvalIntRes(val=l.val / r.val, ok=True, err="")
+            return EvalIntRes(val=l.val % r.val, ok=True, err="")
+        return EvalIntRes(val=0, ok=False, err=f"unsupported op {e.op}")
+    return EvalIntRes(val=0, ok=False, err="not an int expression")
+
+def eval_bool(la: LtsAst, eid: int, names: list[str], vals: list[int], fuel: Fuel) -> EvalBoolRes:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(la.exprs):
+        return EvalBoolRes(val=False, ok=False, err="invalid bool expression")
+    e = la.exprs[eid]
+    if e.kind == "bool":
+        return EvalBoolRes(val=e.bval, ok=True, err="")
+    if e.kind == "unary" and e.op == "not":
+        r = eval_bool(la, e.left, names, vals, fuel - 1)
+        if not r.ok:
+            return r
+        return EvalBoolRes(val=not r.val, ok=True, err="")
+    if e.kind == "binary":
+        if e.op == "and":
+            l = eval_bool(la, e.left, names, vals, fuel - 1)
+            if not l.ok or not l.val:
+                return l
+            return eval_bool(la, e.right, names, vals, fuel - 1)
+        if e.op == "or":
+            l = eval_bool(la, e.left, names, vals, fuel - 1)
+            if not l.ok or l.val:
+                return l
+            return eval_bool(la, e.right, names, vals, fuel - 1)
+        if e.op == "implies":
+            l = eval_bool(la, e.left, names, vals, fuel - 1)
+            if not l.ok:
+                return l
+            if not l.val:
+                return EvalBoolRes(val=True, ok=True, err="")
+            return eval_bool(la, e.right, names, vals, fuel - 1)
+        if e.op == "==" or e.op == "!=" or e.op == "<" or e.op == "<=" or e.op == ">" or e.op == ">=":
+            li = eval_int(la, e.left, names, vals, fuel - 1)
+            if not li.ok:
+                return EvalBoolRes(val=False, ok=False, err=li.err)
+            ri = eval_int(la, e.right, names, vals, fuel - 1)
+            if not ri.ok:
+                return EvalBoolRes(val=False, ok=False, err=ri.err)
+            if e.op == "==":
+                return EvalBoolRes(val=li.val == ri.val, ok=True, err="")
+            if e.op == "!=":
+                return EvalBoolRes(val=li.val != ri.val, ok=True, err="")
+            if e.op == "<":
+                return EvalBoolRes(val=li.val < ri.val, ok=True, err="")
+            if e.op == "<=":
+                return EvalBoolRes(val=li.val <= ri.val, ok=True, err="")
+            if e.op == ">":
+                return EvalBoolRes(val=li.val > ri.val, ok=True, err="")
+            return EvalBoolRes(val=li.val >= ri.val, ok=True, err="")
+    return EvalBoolRes(val=False, ok=False, err="not a bool expression")
+
+entity ExecRes:
+    vals: list[int]
+    ok: bool
+    err: str
+
+def exec_lstmts(la: LtsAst, start: int, count: int, names: list[str], vals: list[int], fuel: Fuel) -> ExecRes:
+    decreases: fuel
+    cur = vals
+    if count <= 0:
+        return ExecRes(vals=cur, ok=True, err="")
+    if fuel == 0:
+        return ExecRes(vals=cur, ok=False, err="statement execution depth limit exceeded")
+    n = count
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        idx = safe_off(start, i)
+        if idx >= 0 and idx < len(la.stmts):
+            st = la.stmts[idx]
+            if st.kind == "assign":
+                rv = eval_int(la, st.expr_id, names, cur, 32)
+                if not rv.ok:
+                    return ExecRes(vals=cur, ok=False, err=rv.err)
+                nv = rv.val
+                if st.op == "+=":
+                    oldv = env_get(names, cur, st.target)
+                    if not oldv.ok:
+                        return ExecRes(vals=cur, ok=False, err=oldv.err)
+                    ar = checked_add64(oldv.val, rv.val)
+                    if not ar.ok:
+                        return ExecRes(vals=cur, ok=False, err=ar.err)
+                    nv = ar.val
+                elif st.op == "-=":
+                    oldv = env_get(names, cur, st.target)
+                    if not oldv.ok:
+                        return ExecRes(vals=cur, ok=False, err=oldv.err)
+                    sr = checked_sub64(oldv.val, rv.val)
+                    if not sr.ok:
+                        return ExecRes(vals=cur, ok=False, err=sr.err)
+                    nv = sr.val
+                cur = env_set(names, cur, st.target, nv)
+            elif st.kind == "if":
+                cr = eval_bool(la, st.expr_id, names, cur, 32)
+                if not cr.ok:
+                    return ExecRes(vals=cur, ok=False, err=cr.err)
+                if cr.val:
+                    br = exec_lstmts(la, st.then_start, st.then_len, names, cur, fuel - 1)
+                    if not br.ok:
+                        return br
+                    cur = br.vals
+                elif st.else_len > 0:
+                    br = exec_lstmts(la, st.else_start, st.else_len, names, cur, fuel - 1)
+                    if not br.ok:
+                        return br
+                    cur = br.vals
+        i = i + 1
+    return ExecRes(vals=cur, ok=True, err="")
+
+# ---------------------------------------------------------------------------
+# Machine / Monitor Compilation (matching CompileMachine in lts.go)
+# ---------------------------------------------------------------------------
+
+def machine_state_key(sname: str, cv_names: list[str], cv_vals: list[int]) -> str:
+    n = len(cv_names)
+    if n == 0:
+        return sname
+    if n > len(cv_vals):
+        n = len(cv_vals)
+    if n > 64:
+        n = 64
+    out = f"{sname}["
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i > 0:
+            out = f"{out},{cv_names[i]}={cv_vals[i]}"
+        else:
+            out = f"{out}{cv_names[i]}={cv_vals[i]}"
+        i = i + 1
+    return f"{out}]"
+
+def check_cv_ranges(la: LtsAst, m: LtsMachineDecl, vals: list[int]) -> str:
+    nc = m.cv_len
+    if nc < 0:
+        nc = 0
+    if nc > 64:
+        nc = 64
+    i: int[0..64] = 0
+    while i < nc:
+        invariant: i >= 0 and i <= nc
+        decreases: nc - i
+        idx = safe_off(m.cv_start, i)
+        if idx >= 0 and idx < len(la.ctrl_vars) and i < len(vals):
+            cv = la.ctrl_vars[idx]
+            if vals[i] < cv.lo or vals[i] > cv.hi:
+                return f"control variable {cv.name} out of range {cv.lo}..{cv.hi}"
+        i = i + 1
+    return ""
+
+def check_state_invs(la: LtsAst, sd: LtsStateDecl, cv_names: list[str], vals: list[int]) -> str:
+    ni = sd.inv_len
+    if ni < 0:
+        ni = 0
+    if ni > 64:
+        ni = 64
+    i: int[0..64] = 0
+    while i < ni:
+        invariant: i >= 0 and i <= ni
+        decreases: ni - i
+        ridx = safe_off(sd.inv_start, i)
+        if ridx >= 0 and ridx < len(la.expr_refs):
+            eid = la.expr_refs[ridx].val
+            br = eval_bool(la, eid, cv_names, vals, 32)
+            if not br.ok:
+                return br.err
+            if not br.val:
+                return f"invariant of state {sd.name} violated"
+        i = i + 1
+    return ""
+
+def find_machine_state(la: LtsAst, m: LtsMachineDecl, sname: str) -> int:
+    ns = m.states_len
+    if ns < 0:
+        ns = 0
+    if ns > 256:
+        ns = 256
+    i: int[0..256] = 0
+    while i < ns:
+        invariant: i >= 0 and i <= ns
+        decreases: ns - i
+        idx = safe_off(m.states_start, i)
+        if idx >= 0 and idx < len(la.states):
+            if la.states[idx].name == sname:
+                return idx
+        i = i + 1
+    return -1
+
+def compile_machine(la: LtsAst, m: LtsMachineDecl) -> ComponentLTS:
+    if m.states_len <= 0 or m.states_start < 0 or m.states_start >= len(la.states):
+        return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=[], init=0, terminal=[], alphabet=[], edges=[], err=f"machine {m.name} has no states")
+
+    cv_names: list[str] = []
+    init_vals: list[int] = []
+    nc = m.cv_len
+    if nc < 0:
+        nc = 0
+    if nc > 64:
+        nc = 64
+    ci: int[0..64] = 0
+    while ci < nc:
+        invariant: ci >= 0 and ci <= nc
+        decreases: nc - ci
+        cidx = safe_off(m.cv_start, ci)
+        if cidx >= 0 and cidx < len(la.ctrl_vars):
+            cv = la.ctrl_vars[cidx]
+            iv = cv.lo
+            if cv.init_expr >= 0:
+                er = eval_int(la, cv.init_expr, cv_names, init_vals, 32)
+                if not er.ok:
+                    return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=[], init=0, terminal=[], alphabet=[], edges=[], err=er.err)
+                iv = er.val
+            cv_names = cv_names.append(cv.name)
+            init_vals = init_vals.append(iv)
+        ci = ci + 1
+
+    rerr = check_cv_ranges(la, m, init_vals)
+    if rerr != "":
+        return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=[], init=0, terminal=[], alphabet=[], edges=[], err=rerr)
+
+    # Collect full alphabet across all states
+    alpha: list[str] = []
+    ns = m.states_len
+    if ns > 256:
+        ns = 256
+    si: int[0..256] = 0
+    while si < ns:
+        invariant: si >= 0 and si <= ns
+        decreases: ns - si
+        sidx = safe_off(m.states_start, si)
+        if sidx >= 0 and sidx < len(la.states):
+            sd = la.states[sidx]
+            nt = sd.trans_len
+            if nt < 0:
+                nt = 0
+            if nt > 256:
+                nt = 256
+            ti: int[0..256] = 0
+            while ti < nt:
+                invariant: ti >= 0 and ti <= nt
+                decreases: nt - ti
+                tidx = safe_off(sd.trans_start, ti)
+                if tidx >= 0 and tidx < len(la.trans):
+                    alpha = add_unique_str(alpha, la.trans[tidx].action)
+                ti = ti + 1
+        si = si + 1
+
+    init_sd = la.states[m.states_start]
+    ierr = check_state_invs(la, init_sd, cv_names, init_vals)
+    if ierr != "":
+        return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=[], init=0, terminal=[], alphabet=alpha, edges=[], err=ierr)
+
+    init_key = machine_state_key(init_sd.name, cv_names, init_vals)
+    states: list[str] = [init_key]
+    term: list[bool] = [init_sd.name == "END" or init_sd.name == "done"]
+    edges: list[CompEdgeList] = [CompEdgeList(edges=[])]
+    key_map: map[str, int] = {}
+    key_map[init_key] = 0
+
+    q_sidx: list[int] = [m.states_start]
+    q_vals: list[IntVec] = [IntVec(items=init_vals)]
+    q_id: list[int] = [0]
+    head: int[0..20_000] = 0
+    while head < len(q_id) and head < 20_000:
+        invariant: head >= 0 and head <= 20_000
+        decreases: 20_000 - head
+        cur_sidx = -1
+        if head < len(q_sidx):
+            cur_sidx = q_sidx[head]
+        cur_vals: list[int] = []
+        if head < len(q_vals):
+            cur_vals = q_vals[head].items
+        cur_id = q_id[head]
+        head = head + 1
+        if cur_sidx >= 0 and cur_sidx < len(la.states):
+            sd = la.states[cur_sidx]
+            nt = sd.trans_len
+            if nt < 0:
+                nt = 0
+            if nt > 256:
+                nt = 256
+            ti: int[0..256] = 0
+            cur_edges: list[CompEdge] = []
+            while ti < nt:
+                invariant: ti >= 0 and ti <= nt
+                decreases: nt - ti
+                tidx = safe_off(sd.trans_start, ti)
+                if tidx >= 0 and tidx < len(la.trans):
+                    tr = la.trans[tidx]
+                    guard_ok = True
+                    if tr.guard_expr >= 0:
+                        gr = eval_bool(la, tr.guard_expr, cv_names, cur_vals, 32)
+                        if not gr.ok:
+                            return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=gr.err)
+                        guard_ok = gr.val
+                    if guard_ok:
+                        ex = exec_lstmts(la, tr.stmts_start, tr.stmts_len, cv_names, cur_vals, 128)
+                        if not ex.ok:
+                            return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=ex.err)
+                        re2 = check_cv_ranges(la, m, ex.vals)
+                        if re2 != "":
+                            return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=re2)
+                        dst_sidx = find_machine_state(la, m, tr.target_state)
+                        if dst_sidx >= 0 and dst_sidx < len(la.states):
+                            ie2 = check_state_invs(la, la.states[dst_sidx], cv_names, ex.vals)
+                            if ie2 != "":
+                                return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=ie2)
+                        elif tr.target_state != "END" and tr.target_state != "ERROR":
+                            return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=f"machine {m.name}: transition {tr.action} targets undeclared state {tr.target_state}")
+                        dk = machine_state_key(tr.target_state, cv_names, ex.vals)
+                        dst_id = -1
+                        if dk in key_map:
+                            dst_id = key_map[dk]
+                        else:
+                            dst_id = len(states)
+                            states = states.append(dk)
+                            term = term.append(tr.target_state == "END" or tr.target_state == "done")
+                            edges = edges.append(CompEdgeList(edges=[]))
+                            key_map[dk] = dst_id
+                            if dst_sidx >= 0 and dst_sidx < len(la.states):
+                                q_sidx = q_sidx.append(dst_sidx)
+                                q_vals = q_vals.append(IntVec(items=ex.vals))
+                                q_id = q_id.append(dst_id)
+                        cur_edges = cur_edges.append(CompEdge(
+                            action=tr.action,
+                            base_action=base_act(tr.action),
+                            actor=m.name,
+                            target_mon=split_dot_head(tr.action),
+                            target=dst_id,
+                            hidden=tr.action == "tau",
+                        ))
+                ti = ti + 1
+            if cur_id >= 0 and cur_id < len(edges):
+                edges[cur_id] = CompEdgeList(edges=cur_edges)
+
+    return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err="")
+
+# ---------------------------------------------------------------------------
+# Workflow-to-LTS Compilation (matching CompileWorkflowLTS in lts.go)
+# ---------------------------------------------------------------------------
+
+entity WfForkOp:
+    full: str
+    base: str
+    mon: str
+
+entity WfForkOpList:
+    ops: list[WfForkOp]
+
+def wf_expr_has_try(prog: ast.ProgramArena, eid: int, fuel: Fuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        return False
+    e = prog.exprs[eid]
+    if e.kind == "try":
+        return True
+    if e.kind == "lambda":
+        return False
+    if e.left >= 0 and wf_expr_has_try(prog, e.left, fuel - 1):
+        return True
+    if e.right >= 0 and wf_expr_has_try(prog, e.right, fuel - 1):
+        return True
+    if e.items_len > 0:
+        n = e.items_len
+        if n > 128:
+            n = 128
+        i: int[0..128] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            idx = safe_off(e.items_start, i)
+            if e.kind == "call":
+                if idx >= 0 and idx < len(prog.call_args):
+                    if wf_expr_has_try(prog, prog.call_args[idx].val, fuel - 1):
+                        return True
+            elif e.kind == "fstr":
+                if idx >= 0 and idx < len(prog.fstr_parts):
+                    fp = prog.fstr_parts[idx]
+                    if fp.is_expr and wf_expr_has_try(prog, fp.expr_id, fuel - 1):
+                        return True
+            elif e.kind == "map":
+                if idx >= 0 and idx < len(prog.map_entries):
+                    me = prog.map_entries[idx]
+                    if wf_expr_has_try(prog, me.key, fuel - 1) or wf_expr_has_try(prog, me.val, fuel - 1):
+                        return True
+            elif e.kind == "with":
+                if idx >= 0 and idx < len(prog.with_fields):
+                    if wf_expr_has_try(prog, prog.with_fields[idx].val, fuel - 1):
+                        return True
+            elif e.kind == "match":
+                if idx >= 0 and idx < len(prog.match_arms):
+                    ma = prog.match_arms[idx]
+                    if ma.guard >= 0 and wf_expr_has_try(prog, ma.guard, fuel - 1):
+                        return True
+                    if ma.val >= 0 and wf_expr_has_try(prog, ma.val, fuel - 1):
+                        return True
+            elif e.kind == "list" or e.kind == "tuple":
+                if idx >= 0 and idx < len(prog.expr_ids):
+                    if wf_expr_has_try(prog, prog.expr_ids[idx], fuel - 1):
+                        return True
+            i = i + 1
+    return False
+
+def wf_stmts_always_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or count <= 0:
+        return False
+    n = count
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        sidx = safe_off(start, i)
+        if sidx >= 0 and sidx < len(prog.stmt_ids):
+            sid = prog.stmt_ids[sidx]
+            if sid >= 0 and sid < len(prog.stmts):
+                st = prog.stmts[sid]
+                if st.kind == "return":
+                    return True
+                if st.kind == "if" and st.else_len > 0:
+                    all_r = wf_stmts_always_ret(prog, st.else_start, st.else_len, fuel - 1)
+                    if all_r:
+                        nb = st.body_len
+                        if nb < 0:
+                            nb = 0
+                        if nb > 64:
+                            nb = 64
+                        bi: int[0..64] = 0
+                        while bi < nb and all_r:
+                            invariant: bi >= 0 and bi <= nb
+                            decreases: nb - bi
+                            bidx = safe_off(st.body_start, bi)
+                            if bidx >= 0 and bidx < len(prog.if_branches):
+                                br = prog.if_branches[bidx]
+                                if not wf_stmts_always_ret(prog, br.body_start, br.body_len, fuel - 1):
+                                    all_r = False
+                            bi = bi + 1
+                    if all_r:
+                        return True
+                if st.kind == "match" and st.body_len > 0:
+                    all_m = True
+                    na = st.body_len
+                    if na > 64:
+                        na = 64
+                    ai: int[0..64] = 0
+                    while ai < na and all_m:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(st.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.match_arms):
+                            arm = prog.match_arms[aidx]
+                            if not wf_stmts_always_ret(prog, arm.body_start, arm.body_len, fuel - 1):
+                                all_m = False
+                        ai = ai + 1
+                    if all_m:
+                        return True
+                if st.kind == "while" and st.expr1 >= 0 and st.expr1 < len(prog.exprs):
+                    ce = prog.exprs[st.expr1]
+                    if ce.kind == "bool" and ce.bool_val:
+                        return True
+        i = i + 1
+    return False
+
+def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or count <= 0:
+        return False
+    n = count
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        sidx = safe_off(start, i)
+        if sidx >= 0 and sidx < len(prog.stmt_ids):
+            sid = prog.stmt_ids[sidx]
+            if sid >= 0 and sid < len(prog.stmts):
+                st = prog.stmts[sid]
+                if st.kind == "return":
+                    return True
+                if st.expr1 >= 0 and wf_expr_has_try(prog, st.expr1, fuel - 1):
+                    return True
+                if st.expr2 >= 0 and wf_expr_has_try(prog, st.expr2, fuel - 1):
+                    return True
+                if st.expr3 >= 0 and wf_expr_has_try(prog, st.expr3, fuel - 1):
+                    return True
+                if st.kind == "if":
+                    if wf_stmts_may_ret(prog, st.else_start, st.else_len, fuel - 1):
+                        return True
+                    nb = st.body_len
+                    if nb < 0:
+                        nb = 0
+                    if nb > 64:
+                        nb = 64
+                    bi: int[0..64] = 0
+                    while bi < nb:
+                        invariant: bi >= 0 and bi <= nb
+                        decreases: nb - bi
+                        bidx = safe_off(st.body_start, bi)
+                        if bidx >= 0 and bidx < len(prog.if_branches):
+                            br = prog.if_branches[bidx]
+                            if br.cond >= 0 and wf_expr_has_try(prog, br.cond, fuel - 1):
+                                return True
+                            if wf_stmts_may_ret(prog, br.body_start, br.body_len, fuel - 1):
+                                return True
+                        bi = bi + 1
+                elif st.kind == "match":
+                    na = st.body_len
+                    if na < 0:
+                        na = 0
+                    if na > 64:
+                        na = 64
+                    ai: int[0..64] = 0
+                    while ai < na:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(st.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.match_arms):
+                            arm = prog.match_arms[aidx]
+                            if arm.guard >= 0 and wf_expr_has_try(prog, arm.guard, fuel - 1):
+                                return True
+                            if arm.val >= 0 and wf_expr_has_try(prog, arm.val, fuel - 1):
+                                return True
+                            if wf_stmts_may_ret(prog, arm.body_start, arm.body_len, fuel - 1):
+                                return True
+                        ai = ai + 1
+                elif st.kind == "while" or st.kind == "for":
+                    if wf_stmts_may_ret(prog, st.body_start, st.body_len, fuel - 1):
+                        return True
+        i = i + 1
+    return False
+
+def find_wf_node(prog: ast.ProgramArena, decl: ast.DeclNode, kind: str, name: str) -> int:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 1024:
+        nn = 1024
+    i: int[0..1024] = 0
+    while i < nn:
+        invariant: i >= 0 and i <= nn
+        decreases: nn - i
+        idx = safe_off(decl.fields_start, i)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == kind and nd.name == name:
+                return idx
+        i = i + 1
+    return -1
+
+def find_wf_choice_after(prog: ast.ProgramArena, decl: ast.DeclNode, after_name: str) -> int:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 1024:
+        nn = 1024
+    i: int[0..1024] = 0
+    while i < nn:
+        invariant: i >= 0 and i <= nn
+        decreases: nn - i
+        idx = safe_off(decl.fields_start, i)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "choice" and nd.after == after_name:
+                return idx
+        i = i + 1
+    return -1
+
+def find_wf_after_name(prog: ast.ProgramArena, decl: ast.DeclNode, after_name: str, allow_fork: bool) -> str:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 1024:
+        nn = 1024
+    if allow_fork:
+        i0: int[0..1024] = 0
+        while i0 < nn:
+            invariant: i0 >= 0 and i0 <= nn
+            decreases: nn - i0
+            idx = safe_off(decl.fields_start, i0)
+            if idx >= 0 and idx < len(prog.wf_nodes):
+                nd = prog.wf_nodes[idx]
+                if nd.kind == "fork" and nd.after == after_name:
+                    return nd.name
+            i0 = i0 + 1
+    i1: int[0..1024] = 0
+    while i1 < nn:
+        invariant: i1 >= 0 and i1 <= nn
+        decreases: nn - i1
+        idx = safe_off(decl.fields_start, i1)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "step" and nd.after == after_name:
+                return nd.name
+        i1 = i1 + 1
+    i2: int[0..1024] = 0
+    while i2 < nn:
+        invariant: i2 >= 0 and i2 <= nn
+        decreases: nn - i2
+        idx = safe_off(decl.fields_start, i2)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "merge" and after_name != nd.name:
+                na = nd.body_len
+                if na < 0:
+                    na = 0
+                if na > 64:
+                    na = 64
+                ai: int[0..64] = 0
+                while ai < na:
+                    invariant: ai >= 0 and ai <= na
+                    decreases: na - ai
+                    sidx = safe_off(nd.body_start, ai)
+                    if sidx >= 0 and sidx < len(prog.str_pool):
+                        if prog.str_pool[sidx] == after_name:
+                            return nd.name
+                    ai = ai + 1
+        i2 = i2 + 1
+    return ""
+
+def find_wf_first_join(prog: ast.ProgramArena, decl: ast.DeclNode) -> str:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 1024:
+        nn = 1024
+    i: int[0..1024] = 0
+    while i < nn:
+        invariant: i >= 0 and i <= nn
+        decreases: nn - i
+        idx = safe_off(decl.fields_start, i)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "join":
+                return nd.name
+        i = i + 1
+    return ""
+
+def wf_pc_done(pc: list[int], bops: list[WfForkOpList]) -> bool:
+    n = len(pc)
+    if n > len(bops):
+        n = len(bops)
+    if n > 64:
+        n = 64
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if pc[i] < len(bops[i].ops):
+            return False
+        i = i + 1
+    return True
+
+def compile_workflow_lts(prog: ast.ProgramArena, decl: ast.DeclNode) -> ComponentLTS:
+    states: list[str] = ["start", "done"]
+    term: list[bool] = [False, True]
+    edges: list[CompEdgeList] = [CompEdgeList(edges=[]), CompEdgeList(edges=[])]
+    st_map: map[str, int] = {}
+    st_map["start"] = 0
+    st_map["done"] = 1
+    alpha: list[str] = []
+
+    start_idx = -1
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 1024:
+        nn = 1024
+    si: int[0..1024] = 0
+    while si < nn:
+        invariant: si >= 0 and si <= nn
+        decreases: nn - si
+        idx = safe_off(decl.fields_start, si)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            if prog.wf_nodes[idx].kind == "start":
+                start_idx = idx
+        si = si + 1
+    if start_idx < 0 or start_idx >= len(prog.wf_nodes):
+        return ComponentLTS(name=decl.name, is_monitor=False, is_workflow=True, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err="")
+
+    todo: list[str] = []
+    seen_todo: map[str, bool] = {}
+
+    snd = prog.wf_nodes[start_idx]
+    if wf_stmts_may_ret(prog, snd.body_start, snd.body_len, 16):
+        edges[0] = CompEdgeList(edges=edges[0].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=1, hidden=True)))
+        alpha = add_unique_str(alpha, "tau")
+    if not wf_stmts_always_ret(prog, snd.body_start, snd.body_len, 16):
+        tgt = snd.target
+        if tgt == "" or tgt == "done" or tgt == "END":
+            edges[0] = CompEdgeList(edges=edges[0].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=1, hidden=True)))
+        else:
+            if not (tgt in st_map):
+                st_map[tgt] = len(states)
+                states = states.append(tgt)
+                term = term.append(False)
+                edges = edges.append(CompEdgeList(edges=[]))
+            if not (tgt in seen_todo):
+                seen_todo[tgt] = True
+                todo = todo.append(tgt)
+            edges[0] = CompEdgeList(edges=edges[0].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=st_map[tgt], hidden=True)))
+        alpha = add_unique_str(alpha, "tau")
+
+    first_join = find_wf_first_join(prog, decl)
+    head: int[0..4096] = 0
+    while head < len(todo) and head < 4096:
+        invariant: head >= 0 and head <= 4096
+        decreases: 4096 - head
+        name = todo[head]
+        head = head + 1
+        frm = 1
+        if name in st_map:
+            frm = st_map[name]
+        step_i = find_wf_node(prog, decl, "step", name)
+        choice_i = find_wf_node(prog, decl, "choice", name)
+        fork_i = find_wf_node(prog, decl, "fork", name)
+        join_i = find_wf_node(prog, decl, "join", name)
+        merge_i = find_wf_node(prog, decl, "merge", name)
+        if step_i < 0 and choice_i < 0 and fork_i < 0 and join_i < 0 and merge_i < 0:
+            choice_i = find_wf_choice_after(prog, decl, name)
+        if step_i >= 0 and step_i < len(prog.wf_nodes):
+            nd = prog.wf_nodes[step_i]
+            act = nd.name
+            alpha = add_unique_str(alpha, act)
+            if wf_stmts_may_ret(prog, nd.body_start, nd.body_len, 16) and frm >= 0 and frm < len(edges):
+                edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=1, hidden=False)))
+            if not wf_stmts_always_ret(prog, nd.body_start, nd.body_len, 16):
+                ch_i = -1
+                nxt = nd.target
+                if nxt == "":
+                    ch_i = find_wf_choice_after(prog, decl, nd.name)
+                    if ch_i < 0:
+                        nxt = find_wf_after_name(prog, decl, nd.name, True)
+                if ch_i >= 0 and ch_i < len(prog.wf_nodes):
+                    ch = prog.wf_nodes[ch_i]
+                    na = ch.body_len
+                    if na < 0:
+                        na = 0
+                    if na > 128:
+                        na = 128
+                    ai: int[0..128] = 0
+                    while ai < na:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(ch.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.wf_choice_arms):
+                            atgt = prog.wf_choice_arms[aidx].target
+                            tid = 1
+                            if atgt != "" and atgt != "done" and atgt != "END":
+                                if not (atgt in st_map):
+                                    st_map[atgt] = len(states)
+                                    states = states.append(atgt)
+                                    term = term.append(False)
+                                    edges = edges.append(CompEdgeList(edges=[]))
+                                if not (atgt in seen_todo):
+                                    seen_todo[atgt] = True
+                                    todo = todo.append(atgt)
+                                tid = st_map[atgt]
+                            if frm >= 0 and frm < len(edges):
+                                edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+                        ai = ai + 1
+                else:
+                    tid = 1
+                    if nxt != "" and nxt != "done" and nxt != "END":
+                        if not (nxt in st_map):
+                            st_map[nxt] = len(states)
+                            states = states.append(nxt)
+                            term = term.append(False)
+                            edges = edges.append(CompEdgeList(edges=[]))
+                        if not (nxt in seen_todo):
+                            seen_todo[nxt] = True
+                            todo = todo.append(nxt)
+                        tid = st_map[nxt]
+                    if frm >= 0 and frm < len(edges):
+                        edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+        elif choice_i >= 0 and choice_i < len(prog.wf_nodes):
+            ch = prog.wf_nodes[choice_i]
+            na = ch.body_len
+            if na < 0:
+                na = 0
+            if na > 128:
+                na = 128
+            ai: int[0..128] = 0
+            while ai < na:
+                invariant: ai >= 0 and ai <= na
+                decreases: na - ai
+                aidx = safe_off(ch.body_start, ai)
+                if aidx >= 0 and aidx < len(prog.wf_choice_arms):
+                    atgt = prog.wf_choice_arms[aidx].target
+                    tid = 1
+                    if atgt != "" and atgt != "done" and atgt != "END":
+                        if not (atgt in st_map):
+                            st_map[atgt] = len(states)
+                            states = states.append(atgt)
+                            term = term.append(False)
+                            edges = edges.append(CompEdgeList(edges=[]))
+                        if not (atgt in seen_todo):
+                            seen_todo[atgt] = True
+                            todo = todo.append(atgt)
+                        tid = st_map[atgt]
+                    alpha = add_unique_str(alpha, "tau")
+                    if frm >= 0 and frm < len(edges):
+                        edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=tid, hidden=True)))
+                ai = ai + 1
+        elif fork_i >= 0 and fork_i < len(prog.wf_nodes):
+            fk = prog.wf_nodes[fork_i]
+            end_id = 1
+            if first_join != "":
+                if not (first_join in st_map):
+                    st_map[first_join] = len(states)
+                    states = states.append(first_join)
+                    term = term.append(False)
+                    edges = edges.append(CompEdgeList(edges=[]))
+                if not (first_join in seen_todo):
+                    seen_todo[first_join] = True
+                    todo = todo.append(first_join)
+                end_id = st_map[first_join]
+            bops: list[WfForkOpList] = []
+            nb = fk.body_len
+            if nb < 0:
+                nb = 0
+            if nb > 16:
+                nb = 16
+            bi: int[0..16] = 0
+            while bi < nb:
+                invariant: bi >= 0 and bi <= nb
+                decreases: nb - bi
+                bidx = safe_off(fk.body_start, bi)
+                if bidx >= 0 and bidx < len(prog.wf_branches):
+                    br = prog.wf_branches[bidx]
+                    ops: list[WfForkOp] = []
+                    no = br.ops_len
+                    if no < 0:
+                        no = 0
+                    if no > 64:
+                        no = 64
+                    oi: int[0..64] = 0
+                    while oi < no:
+                        invariant: oi >= 0 and oi <= no
+                        decreases: no - oi
+                        oidx = safe_off(br.ops_start, oi)
+                        if oidx >= 0 and oidx < len(prog.wf_branch_ops):
+                            bo = prog.wf_branch_ops[oidx]
+                            if bo.kind == "sync":
+                                hd = split_dot_head(bo.target)
+                                tl = split_dot_tail(bo.target)
+                                if hd != "" and tl != "":
+                                    ops = ops.append(WfForkOp(full=tl, base=tl, mon=hd))
+                                else:
+                                    ops = ops.append(WfForkOp(full=bo.target, base=bo.target, mon=""))
+                            elif bo.kind == "acquire":
+                                ops = ops.append(WfForkOp(full=f"acquire_{bo.target}", base=f"acquire_{bo.target}", mon=""))
+                            elif bo.kind == "release":
+                                ops = ops.append(WfForkOp(full=f"release_{bo.target}", base=f"release_{bo.target}", mon=""))
+                            elif bo.kind == "step" or bo.kind == "step_ref":
+                                ops = ops.append(WfForkOp(full=bo.target, base=bo.target, mon=""))
+                        oi = oi + 1
+                    bops = bops.append(WfForkOpList(ops=ops))
+                bi = bi + 1
+            init_pc: list[int] = []
+            for _b in bops:
+                init_pc = init_pc.append(0)
+            if len(bops) == 0 or wf_pc_done(init_pc, bops):
+                alpha = add_unique_str(alpha, "tau")
+                if frm >= 0 and frm < len(edges):
+                    edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=end_id, hidden=True)))
+            else:
+                fk_vis: map[str, int] = {}
+                fk_vis[vec_key(init_pc)] = frm
+                fk_q: list[IntVec] = [IntVec(items=init_pc)]
+                fhead: int[0..4096] = 0
+                while fhead < len(fk_q) and fhead < 4096:
+                    invariant: fhead >= 0 and fhead <= 4096
+                    decreases: 4096 - fhead
+                    pc = fk_q[fhead].items
+                    fhead = fhead + 1
+                    pk = vec_key(pc)
+                    f_id = frm
+                    if pk in fk_vis:
+                        f_id = fk_vis[pk]
+                    nbo = len(bops)
+                    if nbo > 16:
+                        nbo = 16
+                    bj: int[0..16] = 0
+                    while bj < nbo:
+                        invariant: bj >= 0 and bj <= nbo
+                        decreases: nbo - bj
+                        if bj < len(pc) and bj < len(bops):
+                            b_ops = bops[bj].ops
+                            pc_bj = pc[bj]
+                            if pc_bj >= 0 and pc_bj < len(b_ops):
+                                op = b_ops[pc_bj]
+                                npc: list[int] = []
+                                for xv in pc:
+                                    npc = npc.append(xv)
+                                if bj < len(npc):
+                                    npc[bj] = safe_add(npc[bj], 1)
+                                to_id = end_id
+                                if not wf_pc_done(npc, bops):
+                                    npk = vec_key(npc)
+                                    if npk in fk_vis:
+                                        to_id = fk_vis[npk]
+                                    else:
+                                        to_id = len(states)
+                                        states = states.append(f"{fk.name}:{npk}")
+                                        term = term.append(False)
+                                        edges = edges.append(CompEdgeList(edges=[]))
+                                        fk_vis[npk] = to_id
+                                        fk_q = fk_q.append(IntVec(items=npc))
+                                alpha = add_unique_str(alpha, op.full)
+                                if f_id >= 0 and f_id < len(edges):
+                                    edges[f_id] = CompEdgeList(edges=edges[f_id].edges.append(CompEdge(action=op.full, base_action=op.base, actor=decl.name, target_mon=op.mon, target=to_id, hidden=op.full == "tau")))
+                        bj = bj + 1
+        elif join_i >= 0 and join_i < len(prog.wf_nodes):
+            jn = prog.wf_nodes[join_i]
+            act = f"join_{jn.name}"
+            alpha = add_unique_str(alpha, act)
+            jch_i = -1
+            nxt = jn.target
+            if nxt == "":
+                jch_i = find_wf_choice_after(prog, decl, jn.name)
+                if jch_i < 0:
+                    nxt = find_wf_after_name(prog, decl, jn.name, False)
+            if jch_i >= 0 and jch_i < len(prog.wf_nodes):
+                jch = prog.wf_nodes[jch_i]
+                jna = jch.body_len
+                if jna < 0:
+                    jna = 0
+                if jna > 64:
+                    jna = 64
+                jai: int[0..64] = 0
+                while jai < jna:
+                    invariant: jai >= 0 and jai <= jna
+                    decreases: jna - jai
+                    aidx = safe_off(jch.body_start, jai)
+                    if aidx >= 0 and aidx < len(prog.wf_choice_arms):
+                        tgt = prog.wf_choice_arms[aidx].target
+                        tid = 1
+                        if tgt != "" and tgt != "done" and tgt != "END":
+                            if not (tgt in st_map):
+                                st_map[tgt] = len(states)
+                                states = states.append(tgt)
+                                term = term.append(False)
+                                edges = edges.append(CompEdgeList(edges=[]))
+                            if not (tgt in seen_todo):
+                                seen_todo[tgt] = True
+                                todo = todo.append(tgt)
+                            tid = st_map[tgt]
+                        if frm >= 0 and frm < len(edges):
+                            edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+                    jai = jai + 1
+            else:
+                tid = 1
+                if nxt != "" and nxt != "done" and nxt != "END":
+                    if not (nxt in st_map):
+                        st_map[nxt] = len(states)
+                        states = states.append(nxt)
+                        term = term.append(False)
+                        edges = edges.append(CompEdgeList(edges=[]))
+                    if not (nxt in seen_todo):
+                        seen_todo[nxt] = True
+                        todo = todo.append(nxt)
+                    tid = st_map[nxt]
+                if frm >= 0 and frm < len(edges):
+                    edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action=act, base_action=act, actor=decl.name, target_mon="", target=tid, hidden=False)))
+        elif merge_i >= 0 and merge_i < len(prog.wf_nodes):
+            mg = prog.wf_nodes[merge_i]
+            mch_i = -1
+            nxt = mg.target
+            if nxt == "":
+                mch_i = find_wf_choice_after(prog, decl, mg.name)
+                if mch_i < 0:
+                    nxt = find_wf_after_name(prog, decl, mg.name, False)
+            if mch_i >= 0 and mch_i < len(prog.wf_nodes):
+                mch = prog.wf_nodes[mch_i]
+                mna = mch.body_len
+                if mna < 0:
+                    mna = 0
+                if mna > 128:
+                    mna = 128
+                mai: int[0..128] = 0
+                while mai < mna:
+                    invariant: mai >= 0 and mai <= mna
+                    decreases: mna - mai
+                    maidx = safe_off(mch.body_start, mai)
+                    if maidx >= 0 and maidx < len(prog.wf_choice_arms):
+                        matgt = prog.wf_choice_arms[maidx].target
+                        mtid = 1
+                        if matgt != "" and matgt != "done" and matgt != "END":
+                            if not (matgt in st_map):
+                                st_map[matgt] = len(states)
+                                states = states.append(matgt)
+                                term = term.append(False)
+                                edges = edges.append(CompEdgeList(edges=[]))
+                            if not (matgt in seen_todo):
+                                seen_todo[matgt] = True
+                                todo = todo.append(matgt)
+                            mtid = st_map[matgt]
+                        alpha = add_unique_str(alpha, "tau")
+                        if frm >= 0 and frm < len(edges):
+                            edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=mtid, hidden=True)))
+                    mai = mai + 1
+            else:
+                tid = 1
+                if nxt != "" and nxt != "done" and nxt != "END":
+                    if not (nxt in st_map):
+                        st_map[nxt] = len(states)
+                        states = states.append(nxt)
+                        term = term.append(False)
+                        edges = edges.append(CompEdgeList(edges=[]))
+                    if not (nxt in seen_todo):
+                        seen_todo[nxt] = True
+                        todo = todo.append(nxt)
+                    tid = st_map[nxt]
+                alpha = add_unique_str(alpha, "tau")
+                if frm >= 0 and frm < len(edges):
+                    edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=tid, hidden=True)))
+        else:
+            alpha = add_unique_str(alpha, "tau")
+            if frm >= 0 and frm < len(edges):
+                edges[frm] = CompEdgeList(edges=edges[frm].edges.append(CompEdge(action="tau", base_action="tau", actor=decl.name, target_mon="", target=1, hidden=True)))
+
+    return ComponentLTS(name=decl.name, is_monitor=False, is_workflow=True, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err="")
+
+# ---------------------------------------------------------------------------
+# Property Compilation & Safety / Deadlock / Progress / LTL Verification
+# ---------------------------------------------------------------------------
+
+def compile_property(la: LtsAst, pr: LtsPropDecl) -> PropertyLTS:
+    states: list[str] = []
+    smap: map[str, int] = {}
+    ns = pr.states_len
+    if ns < 0:
+        ns = 0
+    if ns > 256:
+        ns = 256
+    i: int[0..256] = 0
+    while i < ns:
+        invariant: i >= 0 and i <= ns
+        decreases: ns - i
+        idx = safe_off(pr.states_start, i)
+        if idx >= 0 and idx < len(la.prop_states):
+            sn = la.prop_states[idx].name
+            smap[sn] = len(states)
+            states = states.append(sn)
+        i = i + 1
+    alpha: list[str] = []
+    edges: list[PropEdgeList] = []
+    i2: int[0..256] = 0
+    while i2 < ns:
+        invariant: i2 >= 0 and i2 <= ns
+        decreases: ns - i2
+        idx = safe_off(pr.states_start, i2)
+        pe: list[PropEdge] = []
+        if idx >= 0 and idx < len(la.prop_states):
+            ps = la.prop_states[idx]
+            nt = ps.trans_len
+            if nt < 0:
+                nt = 0
+            if nt > 256:
+                nt = 256
+            ti: int[0..256] = 0
+            while ti < nt:
+                invariant: ti >= 0 and ti <= nt
+                decreases: nt - ti
+                tidx = safe_off(ps.trans_start, ti)
+                if tidx >= 0 and tidx < len(la.prop_trans):
+                    pt = la.prop_trans[tidx]
+                    alpha = add_unique_str(alpha, pt.action)
+                    dst = -1
+                    pt_tgt = pt.target_state
+                    if pt_tgt in smap:
+                        dst = smap[pt_tgt]
+                    pe = pe.append(PropEdge(action=pt.action, target=dst))
+                ti = ti + 1
+        edges = edges.append(PropEdgeList(edges=pe))
+        i2 = i2 + 1
+    return PropertyLTS(name=pr.name, states=states, alphabet=alpha, edges=edges)
+
+# ---------------------------------------------------------------------------
+# Synchronous Parallel Composition (matching Compose in lts.go)
+# ---------------------------------------------------------------------------
+
+entity InstMeta:
+    name: str
+    type_name: str
+    comp: ComponentLTS
+    is_monitor: bool
+    is_bound: bool
+    binds: list[LtsStrPair]
+    relabels: list[LtsStrPair]
+
+entity CandTrans:
+    action: str
+    base: str
+    actor: str
+    receiver: str
+    next_vec: list[int]
+    hidden: bool
+    is_low: bool
+
+def relabel_act(relabels: list[LtsStrPair], act: str) -> str:
+    for r in relabels:
+        if r.k == act:
+            return r.v
+    return act
+
+def bind_lookup(binds: list[LtsStrPair], key: str) -> str:
+    for b in binds:
+        if b.k == key:
+            return b.v
+    return ""
+
+def done_as(relabels: list[LtsStrPair], e: CompEdge) -> str:
+    act = e.action
+    if e.target_mon != "" and split_dot_head(act) == "":
+        act = f"{e.target_mon}.{act}"
+    return relabel_act(relabels, act)
+
+def comp_has_action(comp: ComponentLTS, relabels: list[LtsStrPair], target: str) -> bool:
+    for a in comp.alphabet:
+        if relabel_act(relabels, a) == target:
+            return True
+    return False
+
+def find_inst_by_name(insts: list[InstMeta], name: str) -> int:
+    n = len(insts)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if insts[i].name == name:
+            return i
+        i = i + 1
+    return -1
+
+def find_monitor_by_type(insts: list[InstMeta], tname: str) -> int:
+    n = len(insts)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if insts[i].is_monitor and insts[i].type_name == tname:
+            return i
+        i = i + 1
+    return -1
+
+def is_clean_terminal(insts: list[InstMeta], vec: list[int]) -> bool:
+    n = len(insts)
+    if n > len(vec):
+        n = len(vec)
+    if n > 256:
+        n = 256
+    has_actor = False
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        im = insts[i]
+        vi = vec[i]
+        if im.is_monitor or im.is_bound:
+            if vi != im.comp.init:
+                return False
+        else:
+            has_actor = True
+            if vi < 0 or vi >= len(im.comp.terminal) or not im.comp.terminal[vi]:
+                return False
+        i = i + 1
+    return has_actor
+
+def collect_cands_for_edge(
+    insts: list[InstMeta],
+    vec: list[int],
+    i: int,
+    im: InstMeta,
+    e: CompEdge,
+    hide_set: list[str],
+    prio_low: list[str],
+) -> list[CandTrans]:
+    out: list[CandTrans] = []
+    act = done_as(im.relabels, e)
+    base = base_act(act)
+    hd = split_dot_head(act)
+    tl = split_dot_tail(act)
+    target_mon = hd
+    if target_mon == "" and e.target_mon != "":
+        target_mon = e.target_mon
+
+    # Case 1: tau
+    if act == "tau":
+        nv: list[int] = []
+        for xv in vec:
+            nv = nv.append(xv)
+        if i >= 0 and i < len(nv):
+            nv[i] = e.target
+        out = out.append(CandTrans(action="tau", base="tau", actor=im.name, receiver="", next_vec=nv, hidden=True, is_low=False))
+        return out
+
+    # Check bound resource receiver
+    receiver = ""
+    if hd != "" and tl != "":
+        bn = bind_lookup(im.binds, hd)
+        if bn != "":
+            receiver = bn
+            base = tl
+        elif find_inst_by_name(insts, hd) >= 0:
+            receiver = hd
+            base = tl
+
+    # Case 2: Bound resource synchronization
+    if receiver != "":
+        ridx = find_inst_by_name(insts, receiver)
+        if ridx >= 0 and ridx < len(insts) and ridx < len(vec):
+            rcomp = insts[ridx].comp
+            rst = vec[ridx]
+            if rst >= 0 and rst < len(rcomp.edges):
+                for re in rcomp.edges[rst].edges:
+                    if relabel_act(insts[ridx].relabels, re.action) == base:
+                        nv: list[int] = []
+                        for xv in vec:
+                            nv = nv.append(xv)
+                        if i >= 0 and i < len(nv):
+                            nv[i] = e.target
+                        if ridx < len(nv):
+                            nv[ridx] = re.target
+                        qual = f"{im.name}.{base}"
+                        ish = str_in_list(hide_set, qual) or str_in_list(hide_set, base)
+                        isl = str_in_list(prio_low, qual) or str_in_list(prio_low, base)
+                        out = out.append(CandTrans(action=qual, base=base, actor=im.name, receiver=receiver, next_vec=nv, hidden=ish, is_low=isl))
+        return out
+
+    # Case 3: Monitor synchronization by monitor type name
+    if target_mon != "":
+        midx = find_monitor_by_type(insts, target_mon)
+        if midx >= 0 and midx < len(insts) and midx < len(vec):
+            mcomp = insts[midx].comp
+            mst = vec[midx]
+            if mst >= 0 and mst < len(mcomp.edges):
+                for me in mcomp.edges[mst].edges:
+                    if relabel_act(insts[midx].relabels, me.action) == base:
+                        nv: list[int] = []
+                        for xv in vec:
+                            nv = nv.append(xv)
+                        if i >= 0 and i < len(nv):
+                            nv[i] = e.target
+                        if midx < len(nv):
+                            nv[midx] = me.target
+                        qual = f"{im.name}.{base}"
+                        ish = str_in_list(hide_set, qual) or str_in_list(hide_set, base)
+                        isl = str_in_list(prio_low, qual) or str_in_list(prio_low, base)
+                        out = out.append(CandTrans(action=qual, base=base, actor=im.name, receiver=insts[midx].name, next_vec=nv, hidden=ish, is_low=isl))
+        return out
+
+    # Case 4: Standard FSP multi-way rendezvous across peers sharing act
+    peers: list[int] = []
+    if not im.comp.is_workflow:
+        ninst = len(insts)
+        if ninst > 256:
+            ninst = 256
+        j: int[0..256] = 0
+        while j < ninst:
+            invariant: j >= 0 and j <= ninst
+            decreases: ninst - j
+            if j != i and not insts[j].comp.is_workflow:
+                if comp_has_action(insts[j].comp, insts[j].relabels, act):
+                    peers = peers.append(j)
+            j = j + 1
+
+    init_nv: list[int] = []
+    for xv in vec:
+        init_nv = init_nv.append(xv)
+    if i >= 0 and i < len(init_nv):
+        init_nv[i] = e.target
+    next_vecs: list[IntVec] = [IntVec(items=init_nv)]
+    recv_name = ""
+    possible = True
+    for pj in peers:
+        if possible and pj >= 0 and pj < len(insts) and pj < len(vec):
+            if insts[pj].is_monitor and recv_name == "":
+                recv_name = insts[pj].name
+            ptargets: list[int] = []
+            pst = vec[pj]
+            pedges_all = insts[pj].comp.edges
+            if pst >= 0 and pst < len(pedges_all):
+                for pe in pedges_all[pst].edges:
+                    if relabel_act(insts[pj].relabels, pe.action) == act:
+                        ptargets = ptargets.append(pe.target)
+            if len(ptargets) == 0:
+                possible = False
+            else:
+                exp: list[IntVec] = []
+                for nv_box in next_vecs:
+                    for pt in ptargets:
+                        cp: list[int] = []
+                        for xv in nv_box.items:
+                            cp = cp.append(xv)
+                        if pj < len(cp):
+                            cp[pj] = pt
+                        exp = exp.append(IntVec(items=cp))
+                next_vecs = exp
+    if not possible:
+        return out
+    qual = act
+    if im.comp.is_workflow and split_dot_head(act) == "":
+        qual = f"{im.name}.{act}"
+    ish = str_in_list(hide_set, act) or str_in_list(hide_set, base) or str_in_list(hide_set, f"{im.name}.{base}")
+    isl = str_in_list(prio_low, act) or str_in_list(prio_low, base) or str_in_list(prio_low, f"{im.name}.{base}")
+    for nv_box in next_vecs:
+        out = out.append(CandTrans(action=qual, base=base, actor=im.name, receiver=recv_name, next_vec=nv_box.items, hidden=ish, is_low=isl))
+    return out
+
+def build_sys_instances(prog: ast.ProgramArena, la: LtsAst, sys: LtsSystemDecl) -> list[InstMeta]:
+    raw: list[InstMeta] = []
+    ni = sys.inst_len
+    if ni < 0:
+        ni = 0
+    if ni > 128:
+        ni = 128
+    i: int[0..128] = 0
+    while i < ni:
+        invariant: i >= 0 and i <= ni
+        decreases: ni - i
+        idx = safe_off(sys.inst_start, i)
+        if idx >= 0 and idx < len(la.instances):
+            idcl = la.instances[idx]
+            comp = ComponentLTS(name=idcl.type_name, is_monitor=False, is_workflow=False, states=[], init=0, terminal=[], alphabet=[], edges=[], err=f"unknown instance type {idcl.type_name}")
+            found = False
+            for m in la.machines:
+                if m.name == idcl.type_name and not found:
+                    comp = compile_machine(la, m)
+                    found = True
+            if not found:
+                for d in prog.decls:
+                    if d.kind == "workflow" and d.name == idcl.type_name and not found:
+                        comp = compile_workflow_lts(prog, d)
+                        found = True
+            binds: list[LtsStrPair] = []
+            nb = idcl.bind_len
+            if nb < 0:
+                nb = 0
+            if nb > 64:
+                nb = 64
+            bi: int[0..64] = 0
+            while bi < nb:
+                invariant: bi >= 0 and bi <= nb
+                decreases: nb - bi
+                bidx = safe_off(idcl.bind_start, bi)
+                if bidx >= 0 and bidx < len(la.pairs):
+                    binds = binds.append(la.pairs[bidx])
+                bi = bi + 1
+            relabels: list[LtsStrPair] = []
+            nr = idcl.relabel_len
+            if nr < 0:
+                nr = 0
+            if nr > 64:
+                nr = 64
+            ri: int[0..64] = 0
+            while ri < nr:
+                invariant: ri >= 0 and ri <= nr
+                decreases: nr - ri
+                ridx = safe_off(idcl.relabel_start, ri)
+                if ridx >= 0 and ridx < len(la.pairs):
+                    relabels = relabels.append(la.pairs[ridx])
+                ri = ri + 1
+            raw = raw.append(InstMeta(name=idcl.name, type_name=idcl.type_name, comp=comp, is_monitor=comp.is_monitor, is_bound=False, binds=binds, relabels=relabels))
+        i = i + 1
+
+    # Mark bound resources
+    bound_names: list[str] = []
+    for im in raw:
+        for b in im.binds:
+            bound_names = add_unique_str(bound_names, b.v)
+        for a in im.comp.alphabet:
+            ra = relabel_act(im.relabels, a)
+            hd = split_dot_head(ra)
+            if hd != "" and bind_lookup(im.binds, hd) == "" and hd != im.name:
+                if find_inst_by_name(raw, hd) >= 0:
+                    bound_names = add_unique_str(bound_names, hd)
+    out: list[InstMeta] = []
+    for im in raw:
+        out = out.append(InstMeta(
+            name=im.name,
+            type_name=im.type_name,
+            comp=im.comp,
+            is_monitor=im.is_monitor,
+            is_bound=str_in_list(bound_names, im.name),
+            binds=im.binds,
+            relabels=im.relabels,
+        ))
+    return out
+
+def collect_str_slice(la: LtsAst, start: int, count: int) -> list[str]:
+    out: list[str] = []
+    n = count
+    if n < 0:
+        n = 0
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        idx = safe_off(start, i)
+        if idx >= 0 and idx < len(la.str_items):
+            out = out.append(la.str_items[idx].val)
+        i = i + 1
+    return out
+
+def compose_system(prog: ast.ProgramArena, la: LtsAst, sys: LtsSystemDecl) -> SystemLTS:
+    insts = build_sys_instances(prog, la, sys)
+    if len(insts) == 0:
+        return SystemLTS(name=sys.name, instances=[], states=[], init=0, edges=[], err=f"system {sys.name} has no instances")
+    inames: list[str] = []
+    init_vec: list[int] = []
+    for im in insts:
+        if im.comp.err != "":
+            return SystemLTS(name=sys.name, instances=[], states=[], init=0, edges=[], err=im.comp.err)
+        inames = inames.append(im.name)
+        init_vec = init_vec.append(im.comp.init)
+
+    # Validate that every dotted/monitor target referenced by an actor is bound or present in the system.
+    for im in insts:
+        if not im.is_monitor and not im.is_bound:
+            for cel in im.comp.edges:
+                for ce in cel.edges:
+                    act_c = done_as(im.relabels, ce)
+                    tmon = split_dot_head(act_c)
+                    if tmon == "" and ce.target_mon != "":
+                        tmon = ce.target_mon
+                    if tmon != "":
+                        has_bind = bind_lookup(im.binds, tmon) != ""
+                        has_inst = find_inst_by_name(insts, tmon) >= 0
+                        has_mon = find_monitor_by_type(insts, tmon) >= 0
+                        if not has_bind and not has_inst and not has_mon:
+                            return SystemLTS(name=sys.name, instances=inames, states=[], init=0, edges=[], err=f"system {sys.name}: {im.name} calls unbound target {tmon}")
+
+    hide_set = collect_str_slice(la, sys.hide_start, sys.hide_len)
+    prio_low = collect_str_slice(la, sys.prio_start, sys.prio_len)
+
+    states: list[SysState] = [SysState(id=0, vec=init_vec, terminal=is_clean_terminal(insts, init_vec))]
+    edges: list[SysEdgeList] = [SysEdgeList(edges=[])]
+    vis: map[str, int] = {}
+    vis[vec_key(init_vec)] = 0
+    q: list[int] = [0]
+
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        sid = q[head]
+        head = head + 1
+        if sid >= 0 and sid < len(states):
+            vec = states[sid].vec
+            cands: list[CandTrans] = []
+            ni = len(insts)
+            if ni > 256:
+                ni = 256
+            ii: int[0..256] = 0
+            while ii < ni:
+                invariant: ii >= 0 and ii <= ni
+                decreases: ni - ii
+                im = insts[ii]
+                if not im.is_monitor and not im.is_bound and ii < len(vec):
+                    cst = vec[ii]
+                    if cst >= 0 and cst < len(im.comp.edges):
+                        for ce in im.comp.edges[cst].edges:
+                            sub = collect_cands_for_edge(insts, vec, ii, im, ce, hide_set, prio_low)
+                            for c in sub:
+                                cands = cands.append(c)
+                ii = ii + 1
+
+            has_non_low = False
+            for c in cands:
+                if not c.is_low:
+                    has_non_low = True
+
+            sedges: list[SysEdge] = []
+            for c in cands:
+                if not (has_non_low and c.is_low):
+                    nk = vec_key(c.next_vec)
+                    dst_id = -1
+                    if nk in vis:
+                        dst_id = vis[nk]
+                    else:
+                        if len(states) >= 50_000:
+                            return SystemLTS(name=sys.name, instances=inames, states=states, init=0, edges=edges, err="LTS state space exceeded 50000 states")
+                        dst_id = len(states)
+                        states = states.append(SysState(id=dst_id, vec=c.next_vec, terminal=is_clean_terminal(insts, c.next_vec)))
+                        edges = edges.append(SysEdgeList(edges=[]))
+                        vis[nk] = dst_id
+                        q = q.append(dst_id)
+                    albl = c.action
+                    if c.hidden:
+                        albl = "tau"
+                    sedges = sedges.append(SysEdge(action=albl, base_action=c.base, actor=c.actor, receiver=c.receiver, target=dst_id, hidden=c.hidden))
+            if sid < len(edges):
+                edges[sid] = SysEdgeList(edges=sedges)
+
+    return SystemLTS(name=sys.name, instances=inames, states=states, init=0, edges=edges, err="")
+
+# ---------------------------------------------------------------------------
+# Deadlock, Safety, Progress (Tarjan SCC), and FLTL Checks
+# ---------------------------------------------------------------------------
+
+def check_deadlock(sys: SystemLTS) -> str:
+    n = len(sys.states)
+    if n <= 0 or n > 50_000:
+        return ""
+    vis: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        vis = vis.append(False)
+        i = i + 1
+    if len(vis) == 0:
+        return ""
+    vis[0] = True
+    q: list[int] = [0]
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        cur = q[head]
+        head = head + 1
+        if cur >= 0 and cur < len(sys.edges) and cur < len(sys.states):
+            el = sys.edges[cur].edges
+            if len(el) == 0 and not sys.states[cur].terminal:
+                return f"DEADLOCK at state {cur}"
+            for e in el:
+                if e.target >= 0 and e.target < len(vis):
+                    if not vis[e.target]:
+                        vis[e.target] = True
+                        q = q.append(e.target)
+    return ""
+
+def prop_lookup(pr: PropertyLTS, pst: int, act: str) -> int:
+    if pst < 0 or pst >= len(pr.edges):
+        return -1
+    for pe in pr.edges[pst].edges:
+        if pe.action == act:
+            return pe.target
+    return -1
+
+def check_safety(sys: SystemLTS, pr: PropertyLTS) -> str:
+    if len(pr.states) == 0 or len(sys.states) == 0:
+        return ""
+    vis: map[str, bool] = {}
+    vis["0|0"] = True
+    q_s: list[int] = [0]
+    q_p: list[int] = [0]
+    head: int[0..100_000] = 0
+    while head < len(q_s) and head < 100_000:
+        invariant: head >= 0 and head <= 100_000
+        decreases: 100_000 - head
+        cs = q_s[head]
+        cp = 0
+        if head < len(q_p):
+            cp = q_p[head]
+        head = head + 1
+        if cs >= 0 and cs < len(sys.edges):
+            for e in sys.edges[cs].edges:
+                next_p = cp
+                matched = ""
+                if str_in_list(pr.alphabet, e.action):
+                    matched = e.action
+                elif str_in_list(pr.alphabet, e.base_action):
+                    matched = e.base_action
+                if matched != "":
+                    dst = prop_lookup(pr, cp, matched)
+                    if dst < 0:
+                        return f"PROPERTY {pr.name} VIOLATED: action {matched} illegal"
+                    next_p = dst
+                nk = f"{e.target}|{next_p}"
+                if not (nk in vis):
+                    vis[nk] = True
+                    q_s = q_s.append(e.target)
+                    q_p = q_p.append(next_p)
+    return ""
+
+def tarjan_scc_sys(sys: SystemLTS) -> list[IntVec]:
+    n = len(sys.states)
+    sccs: list[IntVec] = []
+    if n <= 0 or n > 50_000:
+        return sccs
+    index: list[int] = []
+    low: list[int] = []
+    on_stack: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        index = index.append(-1)
+        low = low.append(0)
+        on_stack = on_stack.append(False)
+        i = i + 1
+    if len(index) == 0 or len(low) == 0 or len(on_stack) == 0:
+        return sccs
+
+    cur_idx = 1
+    tstack: list[int] = [0]
+    ts_len: int[0..50_000] = 1
+    dfs_v: list[int] = [0]
+    dfs_e: list[int] = [0]
+    dfs_len: int[0..50_000] = 1
+    index[0] = 0
+    low[0] = 0
+    on_stack[0] = True
+
+    steps: int[0..400_000] = 0
+    while dfs_len > 0 and steps < 400_000:
+        invariant: steps >= 0 and steps <= 400_000
+        invariant: dfs_len >= 0 and dfs_len <= 50_000
+        invariant: ts_len >= 0 and ts_len <= 50_000
+        decreases: 400_000 - steps
+        steps = steps + 1
+        top = dfs_len - 1
+        if top >= len(dfs_v) or top >= len(dfs_e):
+            dfs_len = 0
+        else:
+            v = dfs_v[top]
+            ei = dfs_e[top]
+            ev: list[SysEdge] = []
+            if v >= 0 and v < len(sys.edges):
+                ev = sys.edges[v].edges
+            if ei >= 0 and ei < len(ev):
+                dfs_e[top] = safe_add(ei, 1)
+                w = ev[ei].target
+                if w >= 0 and w < len(index) and w < len(low) and w < len(on_stack):
+                    if index[w] == -1:
+                        index[w] = cur_idx
+                        low[w] = cur_idx
+                        cur_idx = safe_add(cur_idx, 1)
+                        if ts_len < len(tstack):
+                            tstack[ts_len] = w
+                        else:
+                            tstack = tstack.append(w)
+                        if ts_len < 50_000:
+                            ts_len = ts_len + 1
+                        on_stack[w] = True
+                        if dfs_len < len(dfs_v) and dfs_len < len(dfs_e):
+                            dfs_v[dfs_len] = w
+                            dfs_e[dfs_len] = 0
+                        else:
+                            dfs_v = dfs_v.append(w)
+                            dfs_e = dfs_e.append(0)
+                        if dfs_len < 50_000:
+                            dfs_len = dfs_len + 1
+                    elif on_stack[w] and v >= 0 and v < len(low):
+                        if index[w] < low[v]:
+                            low[v] = index[w]
+            else:
+                dfs_len = top
+                if dfs_len > 0 and dfs_len - 1 < len(dfs_v):
+                    pv = dfs_v[dfs_len - 1]
+                    if pv >= 0 and pv < len(low) and v >= 0 and v < len(low):
+                        if low[v] < low[pv]:
+                            low[pv] = low[v]
+                if v >= 0 and v < len(low) and v < len(index) and low[v] == index[v]:
+                    comp: list[int] = []
+                    pop_s: int[0..50_000] = 0
+                    done_p = False
+                    while ts_len > 0 and not done_p and pop_s < 50_000:
+                        invariant: pop_s >= 0 and pop_s <= 50_000
+                        invariant: ts_len >= 0 and ts_len <= 50_000
+                        decreases: 50_000 - pop_s
+                        pop_s = pop_s + 1
+                        ts_len = ts_len - 1
+                        if ts_len < len(tstack):
+                            w = tstack[ts_len]
+                            if w >= 0 and w < len(on_stack):
+                                on_stack[w] = False
+                            comp = comp.append(w)
+                            if w == v:
+                                done_p = True
+                    sccs = sccs.append(IntVec(items=comp))
+    return sccs
+
+def check_progress(sys: SystemLTS, pname: str, pacts: list[str]) -> str:
+    n = len(sys.states)
+    if n <= 0 or n > 50_000:
+        return ""
+    sccs = tarjan_scc_sys(sys)
+    comp_id: list[int] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        comp_id = comp_id.append(-1)
+        i = i + 1
+    nscc = len(sccs)
+    if nscc > 50_000:
+        return "too many SCCs"
+    cid: int[0..50_000] = 0
+    while cid < nscc:
+        invariant: cid >= 0 and cid <= nscc
+        decreases: nscc - cid
+        for v in sccs[cid].items:
+            if v >= 0 and v < len(comp_id):
+                comp_id[v] = cid
+        cid = cid + 1
+    cid2: int[0..50_000] = 0
+    while cid2 < nscc:
+        invariant: cid2 >= 0 and cid2 <= nscc
+        decreases: nscc - cid2
+        has_out = False
+        internal = 0
+        has_prog = False
+        all_term = True
+        for u in sccs[cid2].items:
+            if u >= 0 and u < len(sys.states):
+                if not sys.states[u].terminal:
+                    all_term = False
+            if u >= 0 and u < len(sys.edges):
+                for e in sys.edges[u].edges:
+                    if e.target >= 0 and e.target < len(comp_id):
+                        if comp_id[e.target] != cid2:
+                            has_out = True
+                        else:
+                            internal = safe_add(internal, 1)
+                            if not e.hidden and (str_in_list(pacts, e.action) or str_in_list(pacts, e.base_action)):
+                                has_prog = True
+        if not has_out and not (all_term and internal == 0):
+            if not has_prog:
+                return f"PROGRESS {pname} VIOLATED: terminal SCC starves progress set"
+        cid2 = cid2 + 1
+    return ""
+
+def check_ltl_always(sys: SystemLTS, act: str) -> str:
+    n = len(sys.states)
+    if n <= 0 or n > 50_000:
+        return f"LTL VACUOUS: no reachable transitions for always {act}"
+    vis: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        vis = vis.append(False)
+        i = i + 1
+    if len(vis) == 0:
+        return f"LTL VACUOUS: no reachable transitions for always {act}"
+    vis[0] = True
+    q: list[int] = [0]
+    any_edge = False
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        cur = q[head]
+        head = head + 1
+        if cur >= 0 and cur < len(sys.edges):
+            for e in sys.edges[cur].edges:
+                any_edge = True
+                matches = (e.action == act) or (e.action != "tau" and e.base_action == act)
+                if not matches:
+                    return f"LTL VIOLATED: action {e.action} violated always {act}"
+                if e.target >= 0 and e.target < len(vis):
+                    if not vis[e.target]:
+                        vis[e.target] = True
+                        q = q.append(e.target)
+    if not any_edge:
+        return f"LTL VACUOUS: no reachable transitions for always {act}"
+    return ""
+
+def check_ltl_never(sys: SystemLTS, act: str) -> str:
+    n = len(sys.states)
+    if n <= 0 or n > 50_000:
+        return ""
+    vis: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        vis = vis.append(False)
+        i = i + 1
+    if len(vis) == 0:
+        return ""
+    vis[0] = True
+    q: list[int] = [0]
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        cur = q[head]
+        head = head + 1
+        if cur >= 0 and cur < len(sys.edges):
+            for e in sys.edges[cur].edges:
+                if e.action == act or e.base_action == act:
+                    return f"LTL VIOLATED: forbidden action {act} occurred"
+                if e.target >= 0 and e.target < len(vis):
+                    if not vis[e.target]:
+                        vis[e.target] = True
+                        q = q.append(e.target)
+    return ""
+
+def check_ltl_response(sys: SystemLTS, trig: str, resp: str) -> str:
+    n = len(sys.states)
+    if n <= 0 or n > 25_000:
+        return ""
+    # Product states encoded as pid = sysSt * 2 + mon (0 or 1)
+    tot = n * 2
+    vis: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < tot:
+        invariant: i >= 0 and i <= tot
+        decreases: tot - i
+        vis = vis.append(False)
+        i = i + 1
+    if len(vis) == 0:
+        return ""
+    vis[0] = True
+    q: list[int] = [0]
+    trig_seen = False
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        pid = q[head]
+        head = head + 1
+        sst = pid / 2
+        mon = pid % 2
+        if sst >= 0 and sst < len(sys.edges):
+            for e in sys.edges[sst].edges:
+                is_t = e.action == trig or e.base_action == trig
+                is_r = e.action == resp or e.base_action == resp
+                if is_t:
+                    trig_seen = True
+                nm = mon
+                if mon == 0:
+                    if is_t and not is_r:
+                        nm = 1
+                else:
+                    if is_r:
+                        nm = 0
+                    else:
+                        nm = 1
+                if e.target >= 0 and e.target < n:
+                    npid = e.target * 2 + nm
+                    if npid >= 0 and npid < len(vis):
+                        if not vis[npid]:
+                            vis[npid] = True
+                            q = q.append(npid)
+    if not trig_seen:
+        return f"LTL VACUOUS: trigger {trig} never reachable"
+
+    # (a) Deadlock/termination in mon == 1
+    s: int[0..25_000] = 0
+    while s < n:
+        invariant: s >= 0 and s <= n
+        decreases: n - s
+        p1 = s * 2 + 1
+        if p1 < len(vis) and vis[p1] and s < len(sys.edges):
+            if len(sys.edges[s].edges) == 0:
+                return f"LTL VIOLATED: {trig} occurred but system ended without {resp}"
+        s = s + 1
+
+    # (b) Check cycle strictly inside reachable mon == 1 states:
+    # Build mon==1 subgraph and run BFS from each reachable mon==1 node
+    s2: int[0..25_000] = 0
+    while s2 < n:
+        invariant: s2 >= 0 and s2 <= n
+        decreases: n - s2
+        p1 = s2 * 2 + 1
+        if p1 < len(vis) and vis[p1]:
+            cvis: map[int, bool] = {}
+            cq: list[int] = [s2]
+            chead: int[0..25_000] = 0
+            while chead < len(cq) and chead < 25_000:
+                invariant: chead >= 0 and chead <= 25_000
+                decreases: 25_000 - chead
+                cu = cq[chead]
+                chead = chead + 1
+                if cu >= 0 and cu < len(sys.edges):
+                    for e in sys.edges[cu].edges:
+                        is_r = e.action == resp or e.base_action == resp
+                        if not is_r and e.target >= 0 and e.target < n:
+                            if e.target == s2:
+                                return f"LTL VIOLATED: infinite cycle avoiding {resp} after {trig}"
+                            tp1 = e.target * 2 + 1
+                            if tp1 < len(vis) and vis[tp1] and not (e.target in cvis):
+                                cvis[e.target] = True
+                                cq = cq.append(e.target)
+        s2 = s2 + 1
+    return ""
+
+# ---------------------------------------------------------------------------
+# Top-Level System & Program Verification
+# ---------------------------------------------------------------------------
+
+def verify_system(prog: ast.ProgramArena, la: LtsAst, sys_decl: LtsSystemDecl) -> SystemResult:
+    sys = compose_system(prog, la, sys_decl)
+    if sys.err != "":
+        return SystemResult(name=sys_decl.name, states=0, deadlock_free=False, safety_ok=False, progress_ok=False, ltl_ok=False, ok=False, errors=[sys.err])
+    dl_ok = True
+    saf_ok = True
+    prog_ok = True
+    ltl_ok = True
+    errs: list[str] = []
+
+    nc = sys_decl.check_len
+    if nc < 0:
+        nc = 0
+    if nc > 256:
+        nc = 256
+    i: int[0..256] = 0
+    while i < nc:
+        invariant: i >= 0 and i <= nc
+        decreases: nc - i
+        idx = safe_off(sys_decl.check_start, i)
+        if idx >= 0 and idx < len(la.checks):
+            ck = la.checks[idx]
+            if ck.kind == "deadlock_free":
+                de = check_deadlock(sys)
+                if de != "":
+                    dl_ok = False
+                    errs = errs.append(de)
+            elif ck.kind == "satisfies":
+                handled = False
+                for pr in la.props:
+                    if pr.name == ck.name and not handled:
+                        plts = compile_property(la, pr)
+                        se = check_safety(sys, plts)
+                        if se != "":
+                            saf_ok = False
+                            errs = errs.append(se)
+                        handled = True
+                if not handled:
+                    for pg in la.progresses:
+                        if pg.name == ck.name and not handled:
+                            pacts = collect_str_slice(la, pg.acts_start, pg.acts_len)
+                            pe = check_progress(sys, pg.name, pacts)
+                            if pe != "":
+                                prog_ok = False
+                                errs = errs.append(pe)
+                            handled = True
+                if not handled:
+                    saf_ok = False
+                    errs = errs.append(f"unknown property or progress {ck.name}")
+            elif ck.kind == "ltl_always":
+                le = check_ltl_always(sys, ck.trigger)
+                if le != "":
+                    ltl_ok = False
+                    errs = errs.append(le)
+            elif ck.kind == "ltl_never":
+                le = check_ltl_never(sys, ck.trigger)
+                if le != "":
+                    ltl_ok = False
+                    errs = errs.append(le)
+            elif ck.kind == "ltl_response":
+                le = check_ltl_response(sys, ck.trigger, ck.response)
+                if le != "":
+                    ltl_ok = False
+                    errs = errs.append(le)
+        i = i + 1
+
+    return SystemResult(
+        name=sys_decl.name,
+        states=len(sys.states),
+        deadlock_free=dl_ok,
+        safety_ok=saf_ok,
+        progress_ok=prog_ok,
+        ltl_ok=ltl_ok,
+        ok=len(errs) == 0,
+        errors=errs,
+    )
+
+def verify_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> LtsReport:
+    la = parse_lts_program(prog, toks)
+    results: list[SystemResult] = []
+    all_ok = True
+    for sys_decl in la.systems:
+        sr = verify_system(prog, la, sys_decl)
+        if not sr.ok:
+            all_ok = False
+        results = results.append(sr)
+    return LtsReport(systems=results, ok=all_ok)

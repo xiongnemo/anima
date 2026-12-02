@@ -1,0 +1,134 @@
+# Self-hosted Petri + LTS CLI Driver (Bootstrap PR 5)
+# Used for differential parity testing against Go's internal/verify/petri and internal/verify/lts.
+
+import std.cli as cli
+import std.fs as fs
+import "./ast.anm" as ast
+import "./lexer.anm" as lex
+import "./parser_ast.anm" as par
+import "./loader.anm" as ldr
+import "./petri.anm" as petri
+import "./lts.anm" as lts
+
+type ModFuel = int[0..32]
+
+def bool_str(b: bool) -> str:
+    if b:
+        return "true"
+    return "false"
+
+entity ModCollector:
+    visited: map[str, bool]
+    ordered: list[str]
+
+def collect_local_files(
+    path: str,
+    mut mc: ModCollector,
+    fuel: ModFuel,
+) -> Result[int, str]:
+    decreases: fuel
+    if fuel == 0:
+        return Err(f"import nesting limit exceeded at {path}")
+    cp = ldr.clean_path(path)
+    if cp in mc.visited:
+        return Ok(0)
+    mc.visited[cp] = True
+    src = fs.read_text(cp)?
+    toks = lex.lex_source(src)?
+    prog = par.parse_tokens(toks)?
+    for d in prog.decls:
+        if d.kind == "import":
+            if not ldr.is_std_import(d.name):
+                imp_file = ldr.resolve_local_import_path(cp, d.name)
+                collect_local_files(imp_file, mut mc, fuel - 1)?
+    mc.ordered = mc.ordered.append(cp)
+    return Ok(0)
+
+def run_file(mode: str, path: str) -> int:
+    if mode != "--petri" and mode != "--lts":
+        print("USAGE: petri_lts_cli (--petri|--lts) <file.anm>")
+        return 1
+    mc = ModCollector(visited={}, ordered=[])
+    cres = collect_local_files(path, mut mc, 32)
+    match cres:
+        Err(e) ->
+            print(f"LOAD_ERR {e}")
+            return 1
+        Ok(_) ->
+            if mode == "--petri":
+                all_wfs: list[petri.WorkflowResult] = []
+                all_ok = True
+                for fp in mc.ordered:
+                    sres = fs.read_text(fp)
+                    match sres:
+                        Err(e) ->
+                            print(f"READ_ERR {e}")
+                            return 1
+                        Ok(src) ->
+                            tres = lex.lex_source(src)
+                            match tres:
+                                Err(e) ->
+                                    print(f"LEX_ERR {e}")
+                                    return 1
+                                Ok(toks) ->
+                                    pres = par.parse_tokens(toks)
+                                    match pres:
+                                        Err(e) ->
+                                            print(f"PARSE_ERR {e}")
+                                            return 1
+                                        Ok(prog) ->
+                                            prep = petri.verify_program(prog, toks)
+                                            if not prep.ok:
+                                                all_ok = False
+                                            for wr in prep.workflows:
+                                                all_wfs = all_wfs.append(wr)
+                print(f"PETRI_SUMMARY workflows={len(all_wfs)} ok={bool_str(all_ok)}")
+                for wr in all_wfs:
+                    print(f"WF {wr.name} places={wr.places} trans={wr.transitions} markings={wr.reachable_markings} bounded={bool_str(wr.bounded)} one_safe={bool_str(wr.one_safe)} proper={bool_str(wr.proper_completion)} option={bool_str(wr.option_to_complete)} no_dead={bool_str(wr.no_dead_transitions)} sound={bool_str(wr.sound)} l4={bool_str(wr.short_circuit_l4)} errs={len(wr.errors)}")
+                    for em in wr.errors:
+                        print(f"WF_ERR {wr.name}: {em}")
+                if not all_ok:
+                    return 2
+                return 0
+            else:
+                all_sys: list[lts.SystemResult] = []
+                all_ok = True
+                for fp in mc.ordered:
+                    sres = fs.read_text(fp)
+                    match sres:
+                        Err(e) ->
+                            print(f"READ_ERR {e}")
+                            return 1
+                        Ok(src) ->
+                            tres = lex.lex_source(src)
+                            match tres:
+                                Err(e) ->
+                                    print(f"LEX_ERR {e}")
+                                    return 1
+                                Ok(toks) ->
+                                    pres = par.parse_tokens(toks)
+                                    match pres:
+                                        Err(e) ->
+                                            print(f"PARSE_ERR {e}")
+                                            return 1
+                                        Ok(prog) ->
+                                            lrep = lts.verify_program(prog, toks)
+                                            if not lrep.ok:
+                                                all_ok = False
+                                            for sr in lrep.systems:
+                                                all_sys = all_sys.append(sr)
+                print(f"LTS_SUMMARY systems={len(all_sys)} ok={bool_str(all_ok)}")
+                for sr in all_sys:
+                    print(f"SYS {sr.name} states={sr.states} deadlock_free={bool_str(sr.deadlock_free)} safety={bool_str(sr.safety_ok)} progress={bool_str(sr.progress_ok)} ltl={bool_str(sr.ltl_ok)} ok={bool_str(sr.ok)} errs={len(sr.errors)}")
+                    for em in sr.errors:
+                        print(f"SYS_ERR {sr.name}: {em}")
+                if not all_ok:
+                    return 2
+                return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) < 3:
+        print("USAGE: petri_lts_cli (--petri|--lts) <file.anm>")
+        return 1
+    return run_file(args[1], args[2])
