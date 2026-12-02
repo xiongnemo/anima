@@ -1,0 +1,1448 @@
+# Self-hosted, self-verified Petri / WF-Net Verification Kernel (Bootstrap PR 5).
+#
+# Implements van der Aalst WF-Net compilation, structural WF check,
+# Karp-Miller coverability tree with omega acceleration, bounded reachability
+# graph, Proper Completion, Option to Complete, No Dead Transitions (L1),
+# and the Short-Circuit Theorem (N-bar bounded & L4-live via iterative Tarjan SCC).
+
+import "./lexer.anm" as lex
+import "./ast.anm" as ast
+
+type Fuel = int[0..128]
+type PetriLimit = int[0..100_000]
+
+entity Place:
+    id: int
+    name: str
+    kind: str
+    init_tokens: int
+
+entity Arc:
+    place: int
+    weight: int
+
+entity Transition:
+    id: int
+    name: str
+    kind: str
+    pre: list[Arc]
+    post: list[Arc]
+
+entity PetriNet:
+    name: str
+    verify_flags: list[str]
+    places: list[Place]
+    transitions: list[Transition]
+    place_by_name: map[str, int]
+    start_place: int
+    done_place: int
+    pool_places: list[int]
+    init_marking: list[int]
+    target_mark: list[int]
+    err: str
+
+entity CoverNode:
+    id: int
+    marking: list[int]
+    parent: int
+    via_trans: int
+
+entity CoverResult:
+    nodes: list[CoverNode]
+    bounded: bool
+    one_safe: bool
+    unbounded_places: list[str]
+
+entity RGEdge:
+    trans_id: int
+    target: int
+
+entity RGEdgeList:
+    edges: list[RGEdge]
+
+entity ReachGraph:
+    markings: list[list[int]]
+    adj: list[RGEdgeList]
+    mark_idx: map[str, int]
+    ok: bool
+
+entity WorkflowResult:
+    name: str
+    places: int
+    transitions: int
+    reachable_markings: int
+    bounded: bool
+    one_safe: bool
+    structurally_wf: bool
+    option_to_complete: bool
+    proper_completion: bool
+    no_dead_transitions: bool
+    short_circuit_l4: bool
+    sound: bool
+    errors: list[str]
+
+entity PetriReport:
+    workflows: list[WorkflowResult]
+    ok: bool
+
+entity IntList:
+    items: list[int]
+
+entity FlowInt:
+    k: str
+    v: int
+
+entity FlowStr:
+    k: str
+    v: str
+
+entity JoinInput:
+    name: str
+    pid: int
+
+entity WfFlow:
+    start_idx: int
+    steps: list[FlowInt]
+    choices: list[FlowInt]
+    forks: list[FlowInt]
+    joins: list[FlowInt]
+    merges: list[FlowInt]
+    choice_after: list[FlowInt]
+    fork_after: list[FlowStr]
+    step_after: list[FlowStr]
+    merge_after: list[FlowStr]
+    first_join: str
+
+entity AfterRes:
+    next_name: str
+    choice_idx: int
+
+# ---------------------------------------------------------------------------
+# Safe helpers
+# ---------------------------------------------------------------------------
+
+def safe_off(base: int, off: int) -> int:
+    if base < 0 or off < 0:
+        return -1
+    if base > 1_000_000_000 or off > 1_000_000_000:
+        return -1
+    return base + off
+
+def safe_add_int(a: int, b: int) -> int:
+    if a > 1_000_000_000 or a < -1_000_000_000:
+        return a
+    if b > 1_000_000_000 or b < -1_000_000_000:
+        return a
+    return a + b
+
+def safe_sub_int(a: int, b: int) -> int:
+    if a > 1_000_000_000 or a < -1_000_000_000:
+        return a
+    if b > 1_000_000_000 or b < -1_000_000_000:
+        return a
+    return a - b
+
+def omega_val() -> int:
+    return 2147483647
+
+def clone_int_list(xs: list[int]) -> list[int]:
+    out: list[int] = []
+    for x in xs:
+        out = out.append(x)
+    return out
+
+def equal_markings(a: list[int], b: list[int]) -> bool:
+    na = len(a)
+    if na != len(b):
+        return False
+    if na > 10_000:
+        return False
+    i: int[0..10_000] = 0
+    while i < na:
+        invariant: i >= 0 and i <= na
+        decreases: na - i
+        if a[i] != b[i]:
+            return False
+        i = i + 1
+    return True
+
+def covers_strictly(a: list[int], b: list[int]) -> bool:
+    na = len(a)
+    if na != len(b):
+        return False
+    if na > 10_000:
+        return False
+    strict = False
+    i: int[0..10_000] = 0
+    while i < na:
+        invariant: i >= 0 and i <= na
+        decreases: na - i
+        if a[i] < b[i]:
+            return False
+        if a[i] > b[i]:
+            strict = True
+        i = i + 1
+    return strict
+
+def mark_key(m: list[int]) -> str:
+    n = len(m)
+    if n > 10_000:
+        n = 10_000
+    out = ""
+    i: int[0..10_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i > 0:
+            out = f"{out},{m[i]}"
+        else:
+            out = f"{m[i]}"
+        i = i + 1
+    return out
+
+def add_arc(arcs: list[Arc], pid: int, w: int) -> list[Arc]:
+    out: list[Arc] = []
+    found = False
+    for a in arcs:
+        if a.place == pid and not found:
+            out = out.append(Arc(place=pid, weight=safe_add_int(a.weight, w)))
+            found = True
+        else:
+            out = out.append(a)
+    if not found:
+        out = out.append(Arc(place=pid, weight=w))
+    return out
+
+def is_enabled(m: list[int], tr: Transition) -> bool:
+    om = omega_val()
+    nm = len(m)
+    for arc in tr.pre:
+        if arc.place < 0 or arc.place >= nm:
+            return False
+        v = m[arc.place]
+        if v != om and v < arc.weight:
+            return False
+    return True
+
+def fire_marking(m: list[int], tr: Transition) -> list[int]:
+    om = omega_val()
+    next_m: list[int] = []
+    for x in m:
+        next_m = next_m.append(x)
+    nm = len(next_m)
+    for arc in tr.pre:
+        if arc.place >= 0 and arc.place < nm:
+            if next_m[arc.place] != om:
+                next_m[arc.place] = safe_sub_int(next_m[arc.place], arc.weight)
+    for arc in tr.post:
+        if arc.place >= 0 and arc.place < nm:
+            if next_m[arc.place] != om:
+                next_m[arc.place] = safe_add_int(next_m[arc.place], arc.weight)
+    return next_m
+
+# ---------------------------------------------------------------------------
+# AlwaysReturns (matching internal/sema) & verify flags scanner
+# ---------------------------------------------------------------------------
+
+def stmts_always_return(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or count <= 0:
+        return False
+    n = count
+    if n > 512:
+        n = 512
+    i: int[0..512] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        sidx = safe_off(start, i)
+        if sidx >= 0 and sidx < len(prog.stmt_ids):
+            sid = prog.stmt_ids[sidx]
+            if sid >= 0 and sid < len(prog.stmts):
+                st = prog.stmts[sid]
+                if st.kind == "return":
+                    return True
+                if st.kind == "if" and st.else_len > 0:
+                    all_ret = stmts_always_return(prog, st.else_start, st.else_len, fuel - 1)
+                    if all_ret:
+                        nb = st.body_len
+                        if nb < 0:
+                            nb = 0
+                        if nb > 128:
+                            nb = 128
+                        bi: int[0..128] = 0
+                        while bi < nb and all_ret:
+                            invariant: bi >= 0 and bi <= nb
+                            decreases: nb - bi
+                            bidx = safe_off(st.body_start, bi)
+                            if bidx >= 0 and bidx < len(prog.if_branches):
+                                br = prog.if_branches[bidx]
+                                if not stmts_always_return(prog, br.body_start, br.body_len, fuel - 1):
+                                    all_ret = False
+                            bi = bi + 1
+                    if all_ret:
+                        return True
+                if st.kind == "match" and st.body_len > 0:
+                    all_m = True
+                    na = st.body_len
+                    if na > 128:
+                        na = 128
+                    ai: int[0..128] = 0
+                    while ai < na and all_m:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(st.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.match_arms):
+                            arm = prog.match_arms[aidx]
+                            if not stmts_always_return(prog, arm.body_start, arm.body_len, fuel - 1):
+                                all_m = False
+                        ai = ai + 1
+                    if all_m:
+                        return True
+        i = i + 1
+    return False
+
+def scan_verify_flags(toks: list[lex.Token], t_start: int, t_end: int) -> list[str]:
+    flags: list[str] = []
+    nt = len(toks)
+    if t_start < 0 or t_end <= t_start or t_start >= nt:
+        return flags
+    hi = t_end
+    if hi > nt:
+        hi = nt
+    span = hi - t_start
+    if span > 100_000:
+        span = 100_000
+    i: int[0..100_000] = 0
+    while i < span:
+        invariant: i >= 0 and i <= span
+        decreases: span - i
+        idx = safe_off(t_start, i)
+        if idx >= 0 and idx < nt:
+            tk = toks[idx]
+            if tk.kind == "IDENT" and tk.text == "verify":
+                nx = safe_off(idx, 1)
+                if nx >= 0 and nx < hi and toks[nx].kind == ":":
+                    j: int[0..256] = 0
+                    p = safe_off(nx, 1)
+                    while j < 256 and p >= 0 and p < hi:
+                        invariant: j >= 0 and j <= 256
+                        decreases: 256 - j
+                        k = toks[p].kind
+                        if k == "NEWLINE" or k == "DEDENT" or k == "EOF":
+                            j = 256
+                        else:
+                            if k == "IDENT":
+                                flags = flags.append(toks[p].text)
+                            elif k == "INT":
+                                # Handle `1_safe` if lexed as INT + IDENT
+                                p1 = safe_off(p, 1)
+                                if p1 >= 0 and p1 < hi and toks[p1].kind == "IDENT" and toks[p1].text == "_safe":
+                                    flags = flags.append("1_safe")
+                                    p = p1
+                            p = safe_off(p, 1)
+                            j = j + 1
+        i = i + 1
+    return flags
+
+# ---------------------------------------------------------------------------
+# Workflow Flow (matching internal/ast/flow.go)
+# ---------------------------------------------------------------------------
+
+def fi_has(xs: list[FlowInt], key: str) -> bool:
+    for e in xs:
+        if e.k == key:
+            return True
+    return False
+
+def fi_get(xs: list[FlowInt], key: str) -> int:
+    for e in xs:
+        if e.k == key:
+            return e.v
+    return -1
+
+def fi_set(xs: list[FlowInt], key: str, val: int) -> list[FlowInt]:
+    out: list[FlowInt] = []
+    found = False
+    for e in xs:
+        if e.k == key and not found:
+            out = out.append(FlowInt(k=key, v=val))
+            found = True
+        else:
+            out = out.append(e)
+    if not found:
+        out = out.append(FlowInt(k=key, v=val))
+    return out
+
+def fs_has(xs: list[FlowStr], key: str) -> bool:
+    for e in xs:
+        if e.k == key:
+            return True
+    return False
+
+def fs_get(xs: list[FlowStr], key: str) -> str:
+    for e in xs:
+        if e.k == key:
+            return e.v
+    return ""
+
+def build_flow(prog: ast.ProgramArena, decl: ast.DeclNode) -> WfFlow:
+    start_idx = -1
+    steps: list[FlowInt] = []
+    choices: list[FlowInt] = []
+    forks: list[FlowInt] = []
+    joins: list[FlowInt] = []
+    merges: list[FlowInt] = []
+    choice_after: list[FlowInt] = []
+    fork_after: list[FlowStr] = []
+    step_after: list[FlowStr] = []
+    merge_after: list[FlowStr] = []
+    first_join = ""
+
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 4096:
+        nn = 4096
+    i: int[0..4096] = 0
+    while i < nn:
+        invariant: i >= 0 and i <= nn
+        decreases: nn - i
+        idx = safe_off(decl.fields_start, i)
+        if idx >= 0 and idx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[idx]
+            if nd.kind == "start":
+                start_idx = idx
+            elif nd.kind == "step":
+                steps = fi_set(steps, nd.name, idx)
+                if nd.after != "" and not fs_has(step_after, nd.after):
+                    step_after = step_after.append(FlowStr(k=nd.after, v=nd.name))
+            elif nd.kind == "choice":
+                if nd.after != "":
+                    choice_after = fi_set(choice_after, nd.after, idx)
+                else:
+                    choices = fi_set(choices, nd.name, idx)
+            elif nd.kind == "fork":
+                forks = fi_set(forks, nd.name, idx)
+                if nd.after != "" and not fs_has(fork_after, nd.after):
+                    fork_after = fork_after.append(FlowStr(k=nd.after, v=nd.name))
+            elif nd.kind == "join":
+                joins = fi_set(joins, nd.name, idx)
+                if first_join == "":
+                    first_join = nd.name
+            elif nd.kind == "merge":
+                merges = fi_set(merges, nd.name, idx)
+                na = nd.body_len
+                if na < 0:
+                    na = 0
+                if na > 128:
+                    na = 128
+                ai: int[0..128] = 0
+                while ai < na:
+                    invariant: ai >= 0 and ai <= na
+                    decreases: na - ai
+                    aidx = safe_off(nd.body_start, ai)
+                    if aidx >= 0 and aidx < len(prog.str_pool):
+                        af = prog.str_pool[aidx]
+                        if af != "" and af != nd.name and not fs_has(merge_after, af):
+                            merge_after = merge_after.append(FlowStr(k=af, v=nd.name))
+                    ai = ai + 1
+        i = i + 1
+
+    return WfFlow(
+        start_idx=start_idx,
+        steps=steps,
+        choices=choices,
+        forks=forks,
+        joins=joins,
+        merges=merges,
+        choice_after=choice_after,
+        fork_after=fork_after,
+        step_after=step_after,
+        merge_after=merge_after,
+        first_join=first_join,
+    )
+
+def flow_choice(fl: WfFlow, name: str) -> int:
+    if fi_has(fl.steps, name):
+        return -1
+    if fi_has(fl.choices, name):
+        return fi_get(fl.choices, name)
+    if fi_has(fl.forks, name) or fi_has(fl.joins, name) or fi_has(fl.merges, name):
+        return -1
+    if fi_has(fl.choice_after, name):
+        return fi_get(fl.choice_after, name)
+    return -1
+
+def flow_has_join(fl: WfFlow, name: str) -> bool:
+    if fi_has(fl.steps, name) or fi_has(fl.choices, name) or fi_has(fl.forks, name):
+        return False
+    return fi_has(fl.joins, name)
+
+def flow_after(fl: WfFlow, name: str, target: str, allow_fork: bool) -> AfterRes:
+    if target != "":
+        return AfterRes(next_name=target, choice_idx=-1)
+    if fi_has(fl.choice_after, name):
+        return AfterRes(next_name="", choice_idx=fi_get(fl.choice_after, name))
+    if allow_fork and fs_has(fl.fork_after, name):
+        return AfterRes(next_name=fs_get(fl.fork_after, name), choice_idx=-1)
+    if fs_has(fl.step_after, name):
+        return AfterRes(next_name=fs_get(fl.step_after, name), choice_idx=-1)
+    if fs_has(fl.merge_after, name):
+        return AfterRes(next_name=fs_get(fl.merge_after, name), choice_idx=-1)
+    return AfterRes(next_name="", choice_idx=-1)
+
+# ---------------------------------------------------------------------------
+# WF-Net Compiler (matching internal/verify/petri/net.go)
+# ---------------------------------------------------------------------------
+
+entity WfCompiler:
+    places: list[Place]
+    transitions: list[Transition]
+    place_by_name: map[str, int]
+    start_place: int
+    done_place: int
+    err: str
+    pool_ids: map[str, int]
+    join_inputs: list[JoinInput]
+    chosen_at: map[str, int]
+    leaves: map[str, int]
+
+def c_ensure_place(mut c: WfCompiler, name: str, kind: str, init_tok: int) -> int:
+    if name in c.place_by_name:
+        return c.place_by_name[name]
+    pid = len(c.places)
+    c.places = c.places.append(Place(id=pid, name=name, kind=kind, init_tokens=init_tok))
+    c.place_by_name[name] = pid
+    return pid
+
+def c_place_at(mut c: WfCompiler, name: str) -> int:
+    if name == "done" or name == "END":
+        return c.done_place
+    return c_ensure_place(mut c, f"p:{name}", "control", 0)
+
+def c_place_into(mut c: WfCompiler, fl: WfFlow, name: str, who: str) -> int:
+    if not flow_has_join(fl, name):
+        return c_place_at(mut c, name)
+    pid = c_ensure_place(mut c, f"join_in:{name}:{who}", "control", 0)
+    c.join_inputs = c.join_inputs.append(JoinInput(name=name, pid=pid))
+    return pid
+
+def c_place_leave(mut c: WfCompiler, fl: WfFlow, name: str, who: str, next_name: str, choice_idx: int) -> int:
+    if choice_idx >= 0:
+        pid = c_ensure_place(mut c, f"after:{name}", "control", 0)
+        c.chosen_at[f"{choice_idx}"] = pid
+        return pid
+    if next_name != "":
+        return c_place_into(mut c, fl, next_name, who)
+    if flow_has_join(fl, name):
+        return c.done_place
+    return c_ensure_place(mut c, f"no_successor:{name}", "control", 0)
+
+def wf_pass1_leaves(mut c: WfCompiler, prog: ast.ProgramArena, fl: WfFlow, decl: ast.DeclNode) -> int:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 4096:
+        nn = 4096
+    i1: int[0..4096] = 0
+    while i1 < nn:
+        invariant: i1 >= 0 and i1 <= nn
+        decreases: nn - i1
+        nidx = safe_off(decl.fields_start, i1)
+        if nidx >= 0 and nidx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[nidx]
+            nk = f"{nidx}"
+            if nd.kind == "step":
+                if stmts_always_return(prog, nd.body_start, nd.body_len, 32):
+                    c.leaves[nk] = c.done_place
+                else:
+                    ar = flow_after(fl, nd.name, nd.target, True)
+                    lv = c_place_leave(mut c, fl, nd.name, f"step:{nd.name}", ar.next_name, ar.choice_idx)
+                    c.leaves[nk] = lv
+            elif nd.kind == "merge":
+                ar = flow_after(fl, nd.name, nd.target, False)
+                lv = c_place_leave(mut c, fl, nd.name, f"merge:{nd.name}", ar.next_name, ar.choice_idx)
+                c.leaves[nk] = lv
+            elif nd.kind == "join":
+                ar = flow_after(fl, nd.name, nd.target, False)
+                lv = c_place_leave(mut c, fl, nd.name, f"join:{nd.name}", ar.next_name, ar.choice_idx)
+                c.leaves[nk] = lv
+        i1 = i1 + 1
+    return 0
+
+def wf_compile_choice(mut c: WfCompiler, prog: ast.ProgramArena, fl: WfFlow, nd: ast.WfNode, nidx: int) -> int:
+    nk = f"{nidx}"
+    key = nd.after
+    if key == "":
+        key = nd.name
+    frm = -1
+    if nk in c.chosen_at:
+        frm = c.chosen_at[nk]
+    elif flow_choice(fl, key) == nidx:
+        frm = c_place_at(mut c, key)
+    else:
+        frm = c_ensure_place(mut c, f"unreached:after:{key}", "control", 0)
+    na = nd.body_len
+    if na < 0:
+        na = 0
+    if na > 256:
+        na = 256
+    ai: int[0..256] = 0
+    while ai < na:
+        invariant: ai >= 0 and ai <= na
+        decreases: na - ai
+        aidx = safe_off(nd.body_start, ai)
+        if aidx >= 0 and aidx < len(prog.wf_choice_arms):
+            arm = prog.wf_choice_arms[aidx]
+            to = c_place_into(mut c, fl, arm.target, f"choice:{key}:{ai}")
+            tid = len(c.transitions)
+            c.transitions = c.transitions.append(Transition(id=tid, name=f"t_choice_{key}_{ai + 1}_{arm.target}", kind="choice", pre=[Arc(place=frm, weight=1)], post=[Arc(place=to, weight=1)]))
+        ai = ai + 1
+    return 0
+
+def wf_compile_fork_branch(mut c: WfCompiler, prog: ast.ProgramArena, fk_name: str, br: ast.WfBranchNode, join_name: str) -> int:
+    start_p = c_ensure_place(mut c, f"p:{fk_name}:{br.name}:0", "control", 0)
+    cur = start_p
+    nops = br.ops_len
+    if nops <= 0:
+        end_p = c_ensure_place(mut c, f"p:{fk_name}:{br.name}:end", "control", 0)
+        tid = len(c.transitions)
+        c.transitions = c.transitions.append(Transition(id=tid, name=f"t_{fk_name}_{br.name}_noop", kind="op", pre=[Arc(place=cur, weight=1)], post=[Arc(place=end_p, weight=1)]))
+        cur = end_p
+    else:
+        if nops > 256:
+            nops = 256
+        oi: int[0..256] = 0
+        while oi < nops:
+            invariant: oi >= 0 and oi <= nops
+            decreases: nops - oi
+            oidx = safe_off(br.ops_start, oi)
+            if oidx >= 0 and oidx < len(prog.wf_branch_ops):
+                op = prog.wf_branch_ops[oidx]
+                op_tgt = op.target
+                next_p = c_ensure_place(mut c, f"p:{fk_name}:{br.name}:{oi + 1}", "control", 0)
+                pre_op: list[Arc] = [Arc(place=cur, weight=1)]
+                post_op: list[Arc] = [Arc(place=next_p, weight=1)]
+                op_lbl = f"t_{fk_name}_{br.name}_{oi + 1}"
+                if op.kind == "acquire":
+                    if not (op_tgt in c.pool_ids):
+                        c.err = f"unknown pool {op_tgt}"
+                        return -1
+                    pre_op = add_arc(pre_op, c.pool_ids[op_tgt], 1)
+                    op_lbl = f"t_acq_{br.name}_{op_tgt}"
+                elif op.kind == "release":
+                    if not (op_tgt in c.pool_ids):
+                        c.err = f"unknown pool {op_tgt}"
+                        return -1
+                    post_op = add_arc(post_op, c.pool_ids[op_tgt], 1)
+                    op_lbl = f"t_rel_{br.name}_{op_tgt}"
+                elif op.kind == "sync":
+                    op_lbl = f"t_sync_{br.name}_{op_tgt}"
+                elif op.kind == "step_ref":
+                    op_lbl = f"t_step_{br.name}_{op_tgt}"
+                tid = len(c.transitions)
+                c.transitions = c.transitions.append(Transition(id=tid, name=op_lbl, kind="op", pre=pre_op, post=post_op))
+                cur = next_p
+            oi = oi + 1
+    if join_name != "":
+        c.join_inputs = c.join_inputs.append(JoinInput(name=join_name, pid=cur))
+    else:
+        tid = len(c.transitions)
+        c.transitions = c.transitions.append(Transition(id=tid, name=f"t_{fk_name}_{br.name}_to_done", kind="step", pre=[Arc(place=cur, weight=1)], post=[Arc(place=c.done_place, weight=1)]))
+    return start_p
+
+def wf_compile_fork(mut c: WfCompiler, prog: ast.ProgramArena, fl: WfFlow, nd: ast.WfNode) -> int:
+    post_fork: list[Arc] = []
+    join_name = fl.first_join
+    nb = nd.body_len
+    if nb < 0:
+        nb = 0
+    if nb > 128:
+        nb = 128
+    bi: int[0..128] = 0
+    while bi < nb:
+        invariant: bi >= 0 and bi <= nb
+        decreases: nb - bi
+        bidx = safe_off(nd.body_start, bi)
+        if bidx >= 0 and bidx < len(prog.wf_branches):
+            br = prog.wf_branches[bidx]
+            sp = wf_compile_fork_branch(mut c, prog, nd.name, br, join_name)
+            if sp < 0:
+                return -1
+            post_fork = add_arc(post_fork, sp, 1)
+        bi = bi + 1
+    frm_fk = c_place_at(mut c, nd.name)
+    tid = len(c.transitions)
+    c.transitions = c.transitions.append(Transition(id=tid, name=f"t_fork_{nd.name}", kind="fork", pre=[Arc(place=frm_fk, weight=1)], post=post_fork))
+    return 0
+
+def wf_pass2_nodes(mut c: WfCompiler, prog: ast.ProgramArena, fl: WfFlow, decl: ast.DeclNode) -> int:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 4096:
+        nn = 4096
+    i2: int[0..4096] = 0
+    while i2 < nn:
+        invariant: i2 >= 0 and i2 <= nn
+        decreases: nn - i2
+        nidx = safe_off(decl.fields_start, i2)
+        if nidx >= 0 and nidx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[nidx]
+            nk = f"{nidx}"
+            if nd.kind == "start":
+                to = c.done_place
+                if not stmts_always_return(prog, nd.body_start, nd.body_len, 32):
+                    to = c_place_into(mut c, fl, nd.target, "start")
+                tid = len(c.transitions)
+                c.transitions = c.transitions.append(Transition(id=tid, name="t_start", kind="step", pre=[Arc(place=c.start_place, weight=1)], post=[Arc(place=to, weight=1)]))
+            elif nd.kind == "step":
+                frm = c_place_at(mut c, nd.name)
+                to = c.done_place
+                if nk in c.leaves:
+                    to = c.leaves[nk]
+                tid = len(c.transitions)
+                c.transitions = c.transitions.append(Transition(id=tid, name=f"t_{nd.name}", kind="step", pre=[Arc(place=frm, weight=1)], post=[Arc(place=to, weight=1)]))
+            elif nd.kind == "merge":
+                frm = c_place_at(mut c, nd.name)
+                to = c.done_place
+                if nk in c.leaves:
+                    to = c.leaves[nk]
+                tid = len(c.transitions)
+                c.transitions = c.transitions.append(Transition(id=tid, name=f"t_after_merge_{nd.name}", kind="step", pre=[Arc(place=frm, weight=1)], post=[Arc(place=to, weight=1)]))
+            elif nd.kind == "choice":
+                _ = wf_compile_choice(mut c, prog, fl, nd, nidx)
+            elif nd.kind == "fork":
+                rc = wf_compile_fork(mut c, prog, fl, nd)
+                if rc < 0:
+                    return -1
+        i2 = i2 + 1
+    return 0
+
+def wf_pass3_joins(mut c: WfCompiler, prog: ast.ProgramArena, decl: ast.DeclNode) -> int:
+    nn = decl.fields_len
+    if nn < 0:
+        nn = 0
+    if nn > 4096:
+        nn = 4096
+    i3: int[0..4096] = 0
+    while i3 < nn:
+        invariant: i3 >= 0 and i3 <= nn
+        decreases: nn - i3
+        nidx = safe_off(decl.fields_start, i3)
+        if nidx >= 0 and nidx < len(prog.wf_nodes):
+            nd = prog.wf_nodes[nidx]
+            nk = f"{nidx}"
+            if nd.kind == "join":
+                jname = nd.name
+                pre_j: list[Arc] = []
+                for ji in c.join_inputs:
+                    if ji.name == jname:
+                        pre_j = add_arc(pre_j, ji.pid, 1)
+                if len(pre_j) == 0:
+                    inp = c_ensure_place(mut c, f"in:{jname}", "control", 0)
+                    pre_j = add_arc(pre_j, inp, 1)
+                to = c.done_place
+                if nk in c.leaves:
+                    to = c.leaves[nk]
+                tid = len(c.transitions)
+                c.transitions = c.transitions.append(Transition(id=tid, name=f"t_join_{jname}", kind="join", pre=pre_j, post=[Arc(place=to, weight=1)]))
+        i3 = i3 + 1
+    return 0
+
+def compile_workflow(prog: ast.ProgramArena, toks: list[lex.Token], decl: ast.DeclNode) -> PetriNet:
+    flags = scan_verify_flags(toks, decl.tok_start, decl.tok_end)
+    fl = build_flow(prog, decl)
+    c = WfCompiler(
+        places=[],
+        transitions=[],
+        place_by_name={},
+        start_place=0,
+        done_place=1,
+        err="",
+        pool_ids={},
+        join_inputs=[],
+        chosen_at={},
+        leaves={},
+    )
+    sp = c_ensure_place(mut c, "start", "start", 1)
+    c.start_place = sp
+    dp = c_ensure_place(mut c, "done", "done", 0)
+    c.done_place = dp
+
+    np = decl.rels_len
+    if np < 0:
+        np = 0
+    if np > 256:
+        np = 256
+    pi: int[0..256] = 0
+    while pi < np:
+        invariant: pi >= 0 and pi <= np
+        decreases: np - pi
+        pidx = safe_off(decl.rels_start, pi)
+        if pidx >= 0 and pidx < len(prog.wf_pools):
+            pl = prog.wf_pools[pidx]
+            pid = c_ensure_place(mut c, f"pool:{pl.name}", "pool", pl.cap)
+            c.pool_ids[pl.name] = pid
+        pi = pi + 1
+
+    _ = wf_pass1_leaves(mut c, prog, fl, decl)
+    rc = wf_pass2_nodes(mut c, prog, fl, decl)
+    if rc == 0:
+        _ = wf_pass3_joins(mut c, prog, decl)
+
+    pool_places: list[int] = []
+    init_m: list[int] = []
+    target_m: list[int] = []
+    for pl in c.places:
+        init_m = init_m.append(pl.init_tokens)
+        if pl.kind == "done":
+            target_m = target_m.append(1)
+        elif pl.kind == "pool":
+            pool_places = pool_places.append(pl.id)
+            target_m = target_m.append(pl.init_tokens)
+        else:
+            target_m = target_m.append(0)
+
+    return PetriNet(
+        name=decl.name,
+        verify_flags=flags,
+        places=c.places,
+        transitions=c.transitions,
+        place_by_name=c.place_by_name,
+        start_place=c.start_place,
+        done_place=c.done_place,
+        pool_places=pool_places,
+        init_marking=init_m,
+        target_mark=target_m,
+        err=c.err,
+    )
+
+# ---------------------------------------------------------------------------
+# Structural WF-Net Check
+# ---------------------------------------------------------------------------
+
+def bfs_int_graph(start: int, adj: list[IntList], n_nodes: int) -> list[bool]:
+    vis: list[bool] = []
+    if n_nodes <= 0 or n_nodes > 20_000:
+        return vis
+    i: int[0..20_000] = 0
+    while i < n_nodes:
+        invariant: i >= 0 and i <= n_nodes
+        decreases: n_nodes - i
+        vis = vis.append(False)
+        i = i + 1
+    if start < 0 or start >= len(vis):
+        return vis
+    vis[start] = True
+    q: list[int] = [start]
+    head: int[0..20_000] = 0
+    while head < len(q) and head < 20_000:
+        invariant: head >= 0 and head <= 20_000
+        decreases: 20_000 - head
+        u = q[head]
+        head = head + 1
+        if u >= 0 and u < len(adj):
+            nbrs = adj[u].items
+            for v in nbrs:
+                if v >= 0 and v < len(vis):
+                    if not vis[v]:
+                        vis[v] = True
+                        q = q.append(v)
+    return vis
+
+def check_structural_wf(net: PetriNet) -> bool:
+    num_p = len(net.places)
+    num_t = len(net.transitions)
+    if num_p > 8000 or num_t > 8000:
+        return False
+    total = num_p + num_t
+    if total <= 0 or total > 16_000:
+        return False
+    is_pool: list[bool] = []
+    pi: int[0..8000] = 0
+    while pi < num_p:
+        invariant: pi >= 0 and pi <= num_p
+        decreases: num_p - pi
+        is_pool = is_pool.append(net.places[pi].kind == "pool")
+        pi = pi + 1
+
+    adj: list[IntList] = []
+    rev: list[IntList] = []
+    gi: int[0..16_000] = 0
+    while gi < total:
+        invariant: gi >= 0 and gi <= total
+        decreases: total - gi
+        adj = adj.append(IntList(items=[]))
+        rev = rev.append(IntList(items=[]))
+        gi = gi + 1
+
+    ti: int[0..8000] = 0
+    while ti < num_t:
+        invariant: ti >= 0 and ti <= num_t
+        decreases: num_t - ti
+        tnode = num_p + ti
+        tr = net.transitions[ti]
+        for arc in tr.pre:
+            ap = arc.place
+            if arc.weight > 0 and ap >= 0 and ap < len(is_pool) and ap < len(adj) and tnode < len(rev):
+                if not is_pool[ap]:
+                    adj[ap] = IntList(items=adj[ap].items.append(tnode))
+                    rev[tnode] = IntList(items=rev[tnode].items.append(ap))
+        for arc in tr.post:
+            ap = arc.place
+            if arc.weight > 0 and ap >= 0 and ap < len(is_pool) and ap < len(rev) and tnode < len(adj):
+                if not is_pool[ap]:
+                    adj[tnode] = IntList(items=adj[tnode].items.append(ap))
+                    rev[ap] = IntList(items=rev[ap].items.append(tnode))
+        ti = ti + 1
+
+    reach_start = bfs_int_graph(net.start_place, adj, total)
+    reach_done = bfs_int_graph(net.done_place, rev, total)
+    if len(reach_start) != total or len(reach_done) != total:
+        return False
+
+    pj: int[0..8000] = 0
+    while pj < num_p:
+        invariant: pj >= 0 and pj <= num_p
+        decreases: num_p - pj
+        if pj < len(is_pool) and not is_pool[pj]:
+            if not reach_start[pj] or not reach_done[pj]:
+                return False
+        pj = pj + 1
+
+    tj: int[0..8000] = 0
+    while tj < num_t:
+        invariant: tj >= 0 and tj <= num_t
+        decreases: num_t - tj
+        tnode = num_p + tj
+        if not reach_start[tnode] or not reach_done[tnode]:
+            return False
+        tj = tj + 1
+
+    return True
+
+# ---------------------------------------------------------------------------
+# Karp-Miller Coverability Tree (matching internal/verify/petri/coverability.go)
+# ---------------------------------------------------------------------------
+
+def has_duplicate_ancestor(nodes: list[CoverNode], start_parent: int, cur_mark: list[int]) -> bool:
+    anc = start_parent
+    steps: int[0..20_000] = 0
+    while anc >= 0 and anc < len(nodes) and steps < 20_000:
+        invariant: steps >= 0 and steps <= 20_000
+        decreases: 20_000 - steps
+        if equal_markings(cur_mark, nodes[anc].marking):
+            return True
+        anc = nodes[anc].parent
+        steps = steps + 1
+    return False
+
+def accelerate_omega(nodes: list[CoverNode], start_anc: int, next_m: list[int]) -> list[int]:
+    om = omega_val()
+    res: list[int] = []
+    for x in next_m:
+        res = res.append(x)
+    nr = len(res)
+    if nr > 10_000:
+        return res
+    anc = start_anc
+    steps: int[0..20_000] = 0
+    while anc >= 0 and anc < len(nodes) and steps < 20_000:
+        invariant: steps >= 0 and steps <= 20_000
+        decreases: 20_000 - steps
+        am = nodes[anc].marking
+        if covers_strictly(res, am) and len(am) == nr:
+            pi: int[0..10_000] = 0
+            while pi < nr:
+                invariant: pi >= 0 and pi <= nr
+                decreases: nr - pi
+                if res[pi] > am[pi]:
+                    res[pi] = om
+                pi = pi + 1
+        anc = nodes[anc].parent
+        steps = steps + 1
+    return res
+
+def compute_coverability(net: PetriNet) -> CoverResult:
+    root = CoverNode(id=0, marking=clone_int_list(net.init_marking), parent=-1, via_trans=-1)
+    nodes: list[CoverNode] = [root]
+    q: list[int] = [0]
+    head: int[0..20_000] = 0
+
+    while head < len(q) and len(nodes) < 20_000 and head < 20_000:
+        invariant: head >= 0 and head <= 20_000
+        decreases: 20_000 - head
+        nid = q[head]
+        head = head + 1
+        if nid >= 0 and nid < len(nodes):
+            cur = nodes[nid]
+            if not has_duplicate_ancestor(nodes, cur.parent, cur.marking):
+                for tr in net.transitions:
+                    if len(nodes) < 20_000 and is_enabled(cur.marking, tr):
+                        next_m = fire_marking(cur.marking, tr)
+                        accel_m = accelerate_omega(nodes, nid, next_m)
+                        cid = len(nodes)
+                        nodes = nodes.append(CoverNode(id=cid, marking=accel_m, parent=nid, via_trans=tr.id))
+                        q = q.append(cid)
+
+    om = omega_val()
+    bounded = True
+    one_safe = True
+    unbounded_places: list[str] = []
+    seen_unb: map[str, bool] = {}
+    num_p = len(net.places)
+
+    for nd in nodes:
+        nm = len(nd.marking)
+        lim = nm
+        if lim > num_p:
+            lim = num_p
+        if lim > 10_000:
+            lim = 10_000
+        p: int[0..10_000] = 0
+        while p < lim:
+            invariant: p >= 0 and p <= lim
+            decreases: lim - p
+            tok = nd.marking[p]
+            pl = net.places[p]
+            if tok == om:
+                bounded = False
+                one_safe = False
+                if not (pl.name in seen_unb):
+                    seen_unb[pl.name] = True
+                    unbounded_places = unbounded_places.append(pl.name)
+            elif pl.kind != "pool" and tok > 1:
+                one_safe = False
+            p = p + 1
+
+    return CoverResult(nodes=nodes, bounded=bounded, one_safe=one_safe, unbounded_places=unbounded_places)
+
+# ---------------------------------------------------------------------------
+# Reachability Graph + Reverse Reachability + Iterative Tarjan SCC
+# ---------------------------------------------------------------------------
+
+def build_reachability_graph(net: PetriNet, max_states: int) -> ReachGraph:
+    lim = max_states
+    if lim < 1:
+        lim = 1
+    if lim > 50_000:
+        lim = 50_000
+    m0 = clone_int_list(net.init_marking)
+    markings: list[list[int]] = [m0]
+    adj: list[RGEdgeList] = [RGEdgeList(edges=[])]
+    mark_idx: map[str, int] = {}
+    mark_idx[mark_key(m0)] = 0
+    q: list[int] = [0]
+    head: int[0..50_000] = 0
+
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        cur_id = q[head]
+        head = head + 1
+        if cur_id >= 0 and cur_id < len(markings) and cur_id < len(adj):
+            m = markings[cur_id]
+            for tr in net.transitions:
+                if is_enabled(m, tr):
+                    nm = fire_marking(m, tr)
+                    k = mark_key(nm)
+                    dst_id = -1
+                    if k in mark_idx:
+                        dst_id = mark_idx[k]
+                    else:
+                        if len(markings) >= lim:
+                            return ReachGraph(markings=markings, adj=adj, mark_idx=mark_idx, ok=False)
+                        dst_id = len(markings)
+                        markings = markings.append(nm)
+                        adj = adj.append(RGEdgeList(edges=[]))
+                        mark_idx[k] = dst_id
+                        q = q.append(dst_id)
+                    if cur_id >= 0 and cur_id < len(adj):
+                        adj[cur_id] = RGEdgeList(edges=adj[cur_id].edges.append(RGEdge(trans_id=tr.id, target=dst_id)))
+
+    return ReachGraph(markings=markings, adj=adj, mark_idx=mark_idx, ok=True)
+
+def reverse_reachable(rg: ReachGraph, target: int) -> list[bool]:
+    n = len(rg.markings)
+    if n <= 0 or n > 50_000:
+        return []
+    rev: list[IntList] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        rev = rev.append(IntList(items=[]))
+        i = i + 1
+    u: int[0..50_000] = 0
+    while u < n:
+        invariant: u >= 0 and u <= n
+        decreases: n - u
+        if u < len(rg.adj):
+            for e in rg.adj[u].edges:
+                if e.target >= 0 and e.target < len(rev):
+                    rev[e.target] = IntList(items=rev[e.target].items.append(u))
+        u = u + 1
+
+    reach: list[bool] = []
+    r: int[0..50_000] = 0
+    while r < n:
+        invariant: r >= 0 and r <= n
+        decreases: n - r
+        reach = reach.append(False)
+        r = r + 1
+    if target < 0 or target >= len(reach):
+        return reach
+    reach[target] = True
+    q: list[int] = [target]
+    head: int[0..50_000] = 0
+    while head < len(q) and head < 50_000:
+        invariant: head >= 0 and head <= 50_000
+        decreases: 50_000 - head
+        v = q[head]
+        head = head + 1
+        if v >= 0 and v < len(rev):
+            for pu in rev[v].items:
+                if pu >= 0 and pu < len(reach):
+                    if not reach[pu]:
+                        reach[pu] = True
+                        q = q.append(pu)
+    return reach
+
+# Iterative Tarjan SCC on ReachGraph (starting from node 0)
+def tarjan_scc_rg(rg: ReachGraph) -> list[IntList]:
+    n = len(rg.markings)
+    sccs: list[IntList] = []
+    if n <= 0 or n > 50_000:
+        return sccs
+    index: list[int] = []
+    low: list[int] = []
+    on_stack: list[bool] = []
+    i: int[0..50_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        index = index.append(-1)
+        low = low.append(0)
+        on_stack = on_stack.append(False)
+        i = i + 1
+    if len(index) == 0 or len(low) == 0 or len(on_stack) == 0:
+        return sccs
+
+    cur_idx = 0
+    tstack: list[int] = [0]
+    ts_len: int[0..50_000] = 1
+    # Explicit DFS call stack: parallel lists (node_v, edge_cursor) with stack pointer dfs_len
+    dfs_v: list[int] = [0]
+    dfs_e: list[int] = [0]
+    dfs_len: int[0..50_000] = 1
+    index[0] = 0
+    low[0] = 0
+    cur_idx = 1
+    on_stack[0] = True
+
+    steps: int[0..400_000] = 0
+    while dfs_len > 0 and steps < 400_000:
+        invariant: steps >= 0 and steps <= 400_000
+        invariant: dfs_len >= 0 and dfs_len <= 50_000
+        invariant: ts_len >= 0 and ts_len <= 50_000
+        decreases: 400_000 - steps
+        steps = steps + 1
+        top = dfs_len - 1
+        if top >= len(dfs_v) or top >= len(dfs_e):
+            dfs_len = 0
+        else:
+            v = dfs_v[top]
+            ei = dfs_e[top]
+            edges_v: list[RGEdge] = []
+            if v >= 0 and v < len(rg.adj):
+                edges_v = rg.adj[v].edges
+            if ei >= 0 and ei < len(edges_v):
+                dfs_e[top] = safe_add_int(ei, 1)
+                w = edges_v[ei].target
+                if w >= 0 and w < len(index) and w < len(low) and w < len(on_stack):
+                    if index[w] == -1:
+                        index[w] = cur_idx
+                        low[w] = cur_idx
+                        cur_idx = safe_add_int(cur_idx, 1)
+                        if ts_len < len(tstack):
+                            tstack[ts_len] = w
+                        else:
+                            tstack = tstack.append(w)
+                        if ts_len < 50_000:
+                            ts_len = ts_len + 1
+                        on_stack[w] = True
+                        if dfs_len < len(dfs_v) and dfs_len < len(dfs_e):
+                            dfs_v[dfs_len] = w
+                            dfs_e[dfs_len] = 0
+                        else:
+                            dfs_v = dfs_v.append(w)
+                            dfs_e = dfs_e.append(0)
+                        if dfs_len < 50_000:
+                            dfs_len = dfs_len + 1
+                    elif on_stack[w] and v >= 0 and v < len(low):
+                        if index[w] < low[v]:
+                            low[v] = index[w]
+            else:
+                # Pop v from DFS stack
+                dfs_len = top
+                if dfs_len > 0 and dfs_len - 1 < len(dfs_v):
+                    pv = dfs_v[dfs_len - 1]
+                    if pv >= 0 and pv < len(low) and v >= 0 and v < len(low):
+                        if low[v] < low[pv]:
+                            low[pv] = low[v]
+                if v >= 0 and v < len(low) and v < len(index) and low[v] == index[v]:
+                    comp: list[int] = []
+                    pop_steps: int[0..50_000] = 0
+                    done_pop = False
+                    while ts_len > 0 and not done_pop and pop_steps < 50_000:
+                        invariant: pop_steps >= 0 and pop_steps <= 50_000
+                        invariant: ts_len >= 0 and ts_len <= 50_000
+                        decreases: 50_000 - pop_steps
+                        pop_steps = pop_steps + 1
+                        ts_len = ts_len - 1
+                        if ts_len < len(tstack):
+                            w = tstack[ts_len]
+                            if w >= 0 and w < len(on_stack):
+                                on_stack[w] = False
+                            comp = comp.append(w)
+                            if w == v:
+                                done_pop = True
+                    sccs = sccs.append(IntList(items=comp))
+
+    return sccs
+
+def verify_short_circuit_l4(orig: PetriNet) -> bool:
+    sc_places: list[Place] = []
+    for pl in orig.places:
+        sc_places = sc_places.append(pl)
+    sc_trans: list[Transition] = []
+    for tr in orig.transitions:
+        sc_trans = sc_trans.append(tr)
+    sc_trans = sc_trans.append(Transition(
+        id=len(sc_trans),
+        name="t_short_circuit",
+        kind="short_circuit",
+        pre=[Arc(place=orig.done_place, weight=1)],
+        post=[Arc(place=orig.start_place, weight=1)],
+    ))
+    sc = PetriNet(
+        name=f"{orig.name}_shortcircuit",
+        verify_flags=[],
+        places=orig.places,
+        transitions=sc_trans,
+        place_by_name={},
+        start_place=orig.start_place,
+        done_place=orig.done_place,
+        pool_places=orig.pool_places,
+        init_marking=orig.init_marking,
+        target_mark=orig.target_mark,
+        err="",
+    )
+
+    cov = compute_coverability(sc)
+    if not cov.bounded:
+        return False
+
+    rg = build_reachability_graph(sc, 50_000)
+    if not rg.ok:
+        return False
+
+    n = len(rg.markings)
+    if n <= 0 or n > 50_000:
+        return False
+    sccs = tarjan_scc_rg(rg)
+    comp_id: list[int] = []
+    ci: int[0..50_000] = 0
+    while ci < n:
+        invariant: ci >= 0 and ci <= n
+        decreases: n - ci
+        comp_id = comp_id.append(-1)
+        ci = ci + 1
+
+    nscc = len(sccs)
+    if nscc > 50_000:
+        return False
+    cid: int[0..50_000] = 0
+    while cid < nscc:
+        invariant: cid >= 0 and cid <= nscc
+        decreases: nscc - cid
+        for v in sccs[cid].items:
+            if v >= 0 and v < len(comp_id):
+                comp_id[v] = cid
+        cid = cid + 1
+
+    nt = len(sc.transitions)
+    if nt > 8000:
+        return False
+    cid2: int[0..50_000] = 0
+    while cid2 < nscc:
+        invariant: cid2 >= 0 and cid2 <= nscc
+        decreases: nscc - cid2
+        has_out = False
+        fired: list[bool] = []
+        fi: int[0..8000] = 0
+        while fi < nt:
+            invariant: fi >= 0 and fi <= nt
+            decreases: nt - fi
+            fired = fired.append(False)
+            fi = fi + 1
+        for u in sccs[cid2].items:
+            if u >= 0 and u < len(rg.adj):
+                for e in rg.adj[u].edges:
+                    if e.target >= 0 and e.target < len(comp_id):
+                        if comp_id[e.target] != cid2:
+                            has_out = True
+                        elif e.trans_id >= 0 and e.trans_id < len(fired):
+                            fired[e.trans_id] = True
+        if not has_out:
+            for f in fired:
+                if not f:
+                    return False
+        cid2 = cid2 + 1
+    return True
+
+# ---------------------------------------------------------------------------
+# Full Workflow & Program Verification
+# ---------------------------------------------------------------------------
+
+def wants_1safe(flags: list[str]) -> bool:
+    for f in flags:
+        if f == "1_safe":
+            return True
+    return False
+
+def verify_workflow(prog: ast.ProgramArena, toks: list[lex.Token], decl: ast.DeclNode) -> WorkflowResult:
+    net = compile_workflow(prog, toks, decl)
+    if net.err != "":
+        return WorkflowResult(
+            name=decl.name, places=0, transitions=0, reachable_markings=0,
+            bounded=False, one_safe=False, structurally_wf=False,
+            option_to_complete=False, proper_completion=False,
+            no_dead_transitions=False, short_circuit_l4=False,
+            sound=False, errors=[net.err],
+        )
+
+    errs: list[str] = []
+    struct_wf = check_structural_wf(net)
+    cov = compute_coverability(net)
+    if not cov.bounded:
+        errs = errs.append("UNBOUNDED (omega detected)")
+        return WorkflowResult(
+            name=decl.name, places=len(net.places), transitions=len(net.transitions),
+            reachable_markings=0, bounded=False, one_safe=cov.one_safe,
+            structurally_wf=struct_wf, option_to_complete=False,
+            proper_completion=False, no_dead_transitions=False,
+            short_circuit_l4=False, sound=False, errors=errs,
+        )
+    if wants_1safe(net.verify_flags) and not cov.one_safe:
+        errs = errs.append("NOT 1-SAFE: a control place can accumulate > 1 token concurrently")
+
+    rg = build_reachability_graph(net, 50_000)
+    if not rg.ok:
+        errs = errs.append("reachability graph exceeded 50,000 markings")
+        return WorkflowResult(
+            name=decl.name, places=len(net.places), transitions=len(net.transitions),
+            reachable_markings=len(rg.markings), bounded=True, one_safe=cov.one_safe,
+            structurally_wf=struct_wf, option_to_complete=False,
+            proper_completion=False, no_dead_transitions=False,
+            short_circuit_l4=False, sound=False, errors=errs,
+        )
+
+    tkey = mark_key(net.target_mark)
+    target_reachable = tkey in rg.mark_idx
+    target_idx = -1
+    if target_reachable:
+        target_idx = rg.mark_idx[tkey]
+
+    # Law 1: Proper Completion
+    proper_ok = True
+    nm = len(rg.markings)
+    if nm > 50_000:
+        nm = 50_000
+    mi: int[0..50_000] = 0
+    while mi < nm and proper_ok:
+        invariant: mi >= 0 and mi <= nm
+        decreases: nm - mi
+        m = rg.markings[mi]
+        if net.done_place >= 0 and net.done_place < len(m):
+            if m[net.done_place] >= 1 and not equal_markings(m, net.target_mark):
+                proper_ok = False
+                errs = errs.append(f"IMPROPER COMPLETION at marking #{mi}")
+        mi = mi + 1
+
+    # Law 2: Option to Complete
+    opt_ok = target_reachable
+    if not target_reachable:
+        errs = errs.append("OPTION TO COMPLETE VIOLATED: clean final marking unreachable")
+    else:
+        can_reach = reverse_reachable(rg, target_idx)
+        ri: int[0..50_000] = 0
+        while ri < nm and opt_ok:
+            invariant: ri >= 0 and ri <= nm
+            decreases: nm - ri
+            if ri < len(can_reach) and not can_reach[ri]:
+                opt_ok = False
+                errs = errs.append(f"OPTION TO COMPLETE VIOLATED at marking #{ri}")
+            ri = ri + 1
+
+    # Law 3: No Dead Transitions
+    nt = len(net.transitions)
+    if nt > 8000:
+        nt = 8000
+    fired: list[bool] = []
+    fi: int[0..8000] = 0
+    while fi < nt:
+        invariant: fi >= 0 and fi <= nt
+        decreases: nt - fi
+        fired = fired.append(False)
+        fi = fi + 1
+    for el in rg.adj:
+        for e in el.edges:
+            if e.trans_id >= 0 and e.trans_id < len(fired):
+                fired[e.trans_id] = True
+    no_dead = True
+    ti: int[0..8000] = 0
+    while ti < nt:
+        invariant: ti >= 0 and ti <= nt
+        decreases: nt - ti
+        if ti < len(fired) and ti < len(net.transitions) and not fired[ti]:
+            no_dead = False
+            errs = errs.append(f"DEAD TRANSITION {net.transitions[ti].name}")
+        ti = ti + 1
+
+    # Law 4: Short-Circuit Theorem
+    sc_l4 = verify_short_circuit_l4(net)
+    if not sc_l4 and len(errs) == 0:
+        errs = errs.append("SHORT-CIRCUIT THEOREM VIOLATED: N-bar is not bounded & L4-live")
+
+    sound = cov.bounded and proper_ok and opt_ok and no_dead and sc_l4
+    return WorkflowResult(
+        name=decl.name,
+        places=len(net.places),
+        transitions=len(net.transitions),
+        reachable_markings=len(rg.markings),
+        bounded=cov.bounded,
+        one_safe=cov.one_safe,
+        structurally_wf=struct_wf,
+        option_to_complete=opt_ok,
+        proper_completion=proper_ok,
+        no_dead_transitions=no_dead,
+        short_circuit_l4=sc_l4,
+        sound=sound,
+        errors=errs,
+    )
+
+def verify_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> PetriReport:
+    wfs: list[WorkflowResult] = []
+    all_ok = True
+    for d in prog.decls:
+        if d.kind == "workflow":
+            wr = verify_workflow(prog, toks, d)
+            wfs = wfs.append(wr)
+            if not wr.sound or len(wr.errors) > 0:
+                all_ok = False
+            if not wr.bounded or not wr.option_to_complete or not wr.proper_completion or not wr.no_dead_transitions:
+                all_ok = False
+    return PetriReport(workflows=wfs, ok=all_ok)

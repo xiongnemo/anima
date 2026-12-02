@@ -1,0 +1,64 @@
+# Self-hosted Petri + LTS CLI Driver (Bootstrap PR 5)
+# Used for differential parity testing against Go's internal/verify/petri and internal/verify/lts.
+
+import std.cli as cli
+import std.fs as fs
+import "./lexer.anm" as lex
+import "./parser_ast.anm" as par
+import "./petri.anm" as petri
+import "./lts.anm" as lts
+
+def bool_str(b: bool) -> str:
+    if b:
+        return "true"
+    return "false"
+
+def run_file(mode: str, path: str) -> int:
+    src_res = fs.read_text(path)
+    match src_res:
+        Err(e) ->
+            print(f"READ_ERR {e}")
+            return 1
+        Ok(src) ->
+            tok_res = lex.lex_source(src)
+            match tok_res:
+                Err(e) ->
+                    print(f"LEX_ERR {e}")
+                    return 1
+                Ok(toks) ->
+                    prog_res = par.parse_tokens(toks)
+                    match prog_res:
+                        Err(e) ->
+                            print(f"PARSE_ERR {e}")
+                            return 1
+                        Ok(prog) ->
+                            if mode == "--petri":
+                                prep = petri.verify_program(prog, toks)
+                                print(f"PETRI_SUMMARY workflows={len(prep.workflows)} ok={bool_str(prep.ok)}")
+                                for wr in prep.workflows:
+                                    print(f"WF {wr.name} places={wr.places} trans={wr.transitions} markings={wr.reachable_markings} bounded={bool_str(wr.bounded)} one_safe={bool_str(wr.one_safe)} proper={bool_str(wr.proper_completion)} option={bool_str(wr.option_to_complete)} no_dead={bool_str(wr.no_dead_transitions)} sound={bool_str(wr.sound)} l4={bool_str(wr.short_circuit_l4)} errs={len(wr.errors)}")
+                                    for em in wr.errors:
+                                        print(f"WF_ERR {wr.name}: {em}")
+                                if not prep.ok:
+                                    return 2
+                                return 0
+                            elif mode == "--lts":
+                                lrep = lts.verify_program(prog, toks)
+                                print(f"LTS_SUMMARY systems={len(lrep.systems)} ok={bool_str(lrep.ok)}")
+                                for sr in lrep.systems:
+                                    print(f"SYS {sr.name} states={sr.states} deadlock_free={bool_str(sr.deadlock_free)} safety={bool_str(sr.safety_ok)} progress={bool_str(sr.progress_ok)} ltl={bool_str(sr.ltl_ok)} ok={bool_str(sr.ok)} errs={len(sr.errors)}")
+                                    for em in sr.errors:
+                                        print(f"SYS_ERR {sr.name}: {em}")
+                                if not lrep.ok:
+                                    return 2
+                                return 0
+                            else:
+                                print("USAGE: petri_lts_cli (--petri|--lts) <file.anm>")
+                                return 1
+
+def main() -> int:
+    args = cli.args()
+    if len(args) < 3:
+        print("USAGE: petri_lts_cli (--petri|--lts) <file.anm>")
+        return 1
+    return run_file(args[1], args[2])
