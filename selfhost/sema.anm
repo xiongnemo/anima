@@ -37,6 +37,7 @@ entity SemaInfo:
     ports: map[str, bool]
     machines: map[str, bool]
     variants: map[str, str]
+    variant_arity: map[str, int]
     expr_types: list[TypeSlot]
     errors: list[SemaErr]
 
@@ -77,6 +78,7 @@ def new_sema_info(num_exprs: int) -> SemaInfo:
         ports={},
         machines={},
         variants=vs,
+        variant_arity={},
         expr_types=ets,
         errors=[]
     )
@@ -175,6 +177,53 @@ def split_csv(s: str) -> list[str]:
             Ok(tail) -> out = out.append(tail)
             Err(_) -> out = out
     return out
+
+def parse_small_nat(s: str) -> int:
+    bs = bytes.from_str(s)
+    n = bs.len()
+    if n == 0 or n > 6:
+        return 0
+    acc: int[0..1_000_000] = 0
+    i: int[0..6] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 1_000_000
+        decreases: n - i
+        b = bs.read_u8(i)
+        if b < 48 or b > 57:
+            return acc
+        d = b - 48
+        if acc <= 99_999:
+            acc = acc * 10 + d
+        i = i + 1
+    return acc
+
+def register_adt_variant(mut info: SemaInfo, adt_name: str, entry: str) -> int:
+    bs = bytes.from_str(entry)
+    n = bs.len()
+    if n == 0 or n > 1_000_000:
+        return 0
+    colon: int[-1..1_000_000] = -1
+    i: SemaIdx = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and colon >= -1 and colon < n
+        decreases: n - i
+        if bs.read_u8(i) == 58 and colon == -1:
+            colon = i
+        i = i + 1
+    if colon > 0 and colon < n:
+        vname = ""
+        match bs.slice(0, colon).to_str():
+            Ok(t) -> vname = t
+            Err(_) -> vname = ""
+        if vname != "":
+            info.variants[vname] = adt_name
+            if colon + 1 <= n:
+                match bs.slice(colon + 1, n).to_str():
+                    Ok(num_s) -> info.variant_arity[vname] = parse_small_nat(num_s)
+                    Err(_) -> info.variant_arity[vname] = 0
+        return 0
+    info.variants[entry] = adt_name
+    return 0
 
 def list_elem_type(ty: str) -> str:
     if str_starts_with(ty, "list["):
@@ -1048,6 +1097,10 @@ def check_call_expr(
             return nm
         if nm in info.variants:
             vty = info.variants[nm]
+            if nm in info.variant_arity:
+                want_va = info.variant_arity[nm]
+                if ln != want_va:
+                    _e = add_err(mut info, ex.line, f"variant \"{nm}\" expects {want_va} arguments, got {ln}")
             _s = set_expr_type(mut info, eid, vty)
             return vty
         if nm in info.funcs:
@@ -1315,7 +1368,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                 vnames = split_csv(d.extra)
                 for vn in vnames:
                     if vn != "":
-                        info.variants[vn] = d.name
+                        _rv = register_adt_variant(mut info, d.name, vn)
         elif d.kind == "entity":
             if d.name in info.entities:
                 _e = add_err(mut info, d.line, f"duplicate entity \"{d.name}\"")

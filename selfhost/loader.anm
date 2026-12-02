@@ -228,6 +228,12 @@ def new_linker() -> LinkerState:
         next_mod_id=0
     )
 
+def variant_entry_name(entry: str) -> str:
+    parts = split_str(entry, 58)
+    if len(parts) >= 1:
+        return parts[0]
+    return entry
+
 def collect_exports(a: ast.ProgramArena) -> map[str, bool]:
     ex: map[str, bool] = {}
     for d in a.decls:
@@ -236,8 +242,9 @@ def collect_exports(a: ast.ProgramArena) -> map[str, bool]:
             if d.kind == "type_adt" and d.extra != "":
                 vnames = split_str(d.extra, 44)
                 for vn in vnames:
-                    if vn != "":
-                        ex[vn] = True
+                    vbase = variant_entry_name(vn)
+                    if vbase != "":
+                        ex[vbase] = True
     return ex
 
 def off_id(idx: int, off: int) -> int:
@@ -937,8 +944,9 @@ def link_program(
             if d.kind == "type_adt" and d.extra != "":
                 vnames = split_str(d.extra, 44)
                 for vn in vnames:
-                    if vn != "":
-                        st.loaded_exports[f"{mod_path}|{vn}"] = True
+                    vbase = variant_entry_name(vn)
+                    if vbase != "":
+                        st.loaded_exports[f"{mod_path}|{vbase}"] = True
 
     st.out = merge_module_arena(st.out, prog, prefix, is_root, own_syms, local_alias_path, std_alias_rewrite, st.loaded_prefix, st.loaded_exports)?
     return Ok(prefix)
