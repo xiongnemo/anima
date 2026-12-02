@@ -21,10 +21,9 @@ import (
 	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/rel"
 	"github.com/xiongnemo/anima/internal/verify/spark"
+	"github.com/xiongnemo/anima/internal/version"
 	"github.com/xiongnemo/anima/internal/vm"
 )
-
-const version = "0.1.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -55,7 +54,7 @@ func main() {
 	case "stdlib":
 		code = cmdStdlib()
 	case "version", "--version", "-v":
-		fmt.Printf("anima v%s (AnimaSMT + FSP/LTSA + Petri/WF-Net + BytecodeVM + Native C11)\n", version)
+		fmt.Println(version.Describe())
 	case "help", "--help", "-h":
 		printUsage()
 	default:

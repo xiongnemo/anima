@@ -9,22 +9,16 @@ Zero-dependency language extension for Anima (`.anm`), backed by the built-in `a
 - Go-to-definition (including cross-file local `import "./foo.anm"` modules).
 - Document symbol outline (`Ctrl+Shift+O` / `Cmd+Shift+O`).
 - Auto-completion (keywords, local symbols, `alias.<symbol>` for imported modules, and `std.*`).
+- Automatic `anima` binary resolution: uses `"anima.serverPath"` if configured, otherwise `anima` on `PATH` (e.g. Scoop / `package.anzupop.com` / `go build`), otherwise auto-downloads the latest GitHub Release binary (SHA-256 verified against `checksums_<tag>.txt`).
 
-## Local Installation (No Marketplace Needed)
+## Installation (No Marketplace Needed)
 
-1. Build `anima` and put it on your `PATH` (or configure `"anima.serverPath"` in VS Code / Cursor Settings):
-   ```powershell
-   go build -o anima.exe ./cmd/anima
+1. Download `anima-lang-<version>.vsix` from [GitHub Releases](https://github.com/xiongnemo/anima/releases) (or package locally with `npx @vscode/vsce package --no-dependencies` inside `editors/vscode`).
+2. Install it into VS Code or Cursor:
+   ```bash
+   code --install-extension anima-lang-*.vsix
+   # or for Cursor:
+   cursor --install-extension anima-lang-*.vsix
    ```
-2. Install the extension locally (choose either option):
-   - **Direct folder copy (no Node/npm required):**
-     - **VS Code (Windows):** copy `editors/vscode` to `%USERPROFILE%\.vscode\extensions\anima-lang-0.1.0`
-     - **Cursor (Windows):** copy `editors/vscode` to `%USERPROFILE%\.cursor\extensions\anima-lang-0.1.0`
-     - **macOS / Linux:** copy `editors/vscode` to `~/.vscode/extensions/anima-lang-0.1.0` or `~/.cursor/extensions/anima-lang-0.1.0`
-     - Reload VS Code / Cursor.
-   - **Or package a `.vsix`:**
-     ```bash
-     cd editors/vscode
-     npx @vscode/vsce package --no-dependencies
-     code --install-extension anima-lang-0.1.0.vsix
-     ```
+3. Open any `.anm` file. If `anima` is already on your `PATH`, the extension uses it directly; otherwise it automatically downloads the matching platform binary from GitHub Releases into VS Code's extension storage.
+4. Run **Anima: Update Anima Binary** from the Command Palette at any time to refresh the cached binary.
