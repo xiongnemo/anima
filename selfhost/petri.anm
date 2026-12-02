@@ -299,6 +299,10 @@ def stmts_always_return(prog: ast.ProgramArena, start: int, count: int, fuel: Fu
                         ai = ai + 1
                     if all_m:
                         return True
+                if st.kind == "while" and st.expr1 >= 0 and st.expr1 < len(prog.exprs):
+                    ce = prog.exprs[st.expr1]
+                    if ce.kind == "bool" and ce.bool_val:
+                        return True
         i = i + 1
     return False
 

@@ -1751,6 +1751,60 @@ entity WfForkOp:
 entity WfForkOpList:
     ops: list[WfForkOp]
 
+def wf_expr_has_try(prog: ast.ProgramArena, eid: int, fuel: Fuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        return False
+    e = prog.exprs[eid]
+    if e.kind == "try":
+        return True
+    if e.kind == "lambda":
+        return False
+    if e.left >= 0 and wf_expr_has_try(prog, e.left, fuel - 1):
+        return True
+    if e.right >= 0 and wf_expr_has_try(prog, e.right, fuel - 1):
+        return True
+    if e.items_len > 0:
+        n = e.items_len
+        if n > 128:
+            n = 128
+        i: int[0..128] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            idx = safe_off(e.items_start, i)
+            if e.kind == "call":
+                if idx >= 0 and idx < len(prog.call_args):
+                    if wf_expr_has_try(prog, prog.call_args[idx].val, fuel - 1):
+                        return True
+            elif e.kind == "fstr":
+                if idx >= 0 and idx < len(prog.fstr_parts):
+                    fp = prog.fstr_parts[idx]
+                    if fp.is_expr and wf_expr_has_try(prog, fp.expr_id, fuel - 1):
+                        return True
+            elif e.kind == "map":
+                if idx >= 0 and idx < len(prog.map_entries):
+                    me = prog.map_entries[idx]
+                    if wf_expr_has_try(prog, me.key, fuel - 1) or wf_expr_has_try(prog, me.val, fuel - 1):
+                        return True
+            elif e.kind == "with":
+                if idx >= 0 and idx < len(prog.with_fields):
+                    if wf_expr_has_try(prog, prog.with_fields[idx].val, fuel - 1):
+                        return True
+            elif e.kind == "match":
+                if idx >= 0 and idx < len(prog.match_arms):
+                    ma = prog.match_arms[idx]
+                    if ma.guard >= 0 and wf_expr_has_try(prog, ma.guard, fuel - 1):
+                        return True
+                    if ma.val >= 0 and wf_expr_has_try(prog, ma.val, fuel - 1):
+                        return True
+            elif e.kind == "list" or e.kind == "tuple":
+                if idx >= 0 and idx < len(prog.expr_ids):
+                    if wf_expr_has_try(prog, prog.expr_ids[idx], fuel - 1):
+                        return True
+            i = i + 1
+    return False
+
 def wf_stmts_always_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel) -> bool:
     decreases: fuel
     if fuel == 0 or count <= 0:
@@ -1789,6 +1843,27 @@ def wf_stmts_always_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fu
                             bi = bi + 1
                     if all_r:
                         return True
+                if st.kind == "match" and st.body_len > 0:
+                    all_m = True
+                    na = st.body_len
+                    if na > 64:
+                        na = 64
+                    ai: int[0..64] = 0
+                    while ai < na and all_m:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(st.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.match_arms):
+                            arm = prog.match_arms[aidx]
+                            if not wf_stmts_always_ret(prog, arm.body_start, arm.body_len, fuel - 1):
+                                all_m = False
+                        ai = ai + 1
+                    if all_m:
+                        return True
+                if st.kind == "while" and st.expr1 >= 0 and st.expr1 < len(prog.exprs):
+                    ce = prog.exprs[st.expr1]
+                    if ce.kind == "bool" and ce.bool_val:
+                        return True
         i = i + 1
     return False
 
@@ -1810,6 +1885,12 @@ def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel)
                 st = prog.stmts[sid]
                 if st.kind == "return":
                     return True
+                if st.expr1 >= 0 and wf_expr_has_try(prog, st.expr1, fuel - 1):
+                    return True
+                if st.expr2 >= 0 and wf_expr_has_try(prog, st.expr2, fuel - 1):
+                    return True
+                if st.expr3 >= 0 and wf_expr_has_try(prog, st.expr3, fuel - 1):
+                    return True
                 if st.kind == "if":
                     if wf_stmts_may_ret(prog, st.else_start, st.else_len, fuel - 1):
                         return True
@@ -1825,9 +1906,34 @@ def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel)
                         bidx = safe_off(st.body_start, bi)
                         if bidx >= 0 and bidx < len(prog.if_branches):
                             br = prog.if_branches[bidx]
+                            if br.cond >= 0 and wf_expr_has_try(prog, br.cond, fuel - 1):
+                                return True
                             if wf_stmts_may_ret(prog, br.body_start, br.body_len, fuel - 1):
                                 return True
                         bi = bi + 1
+                elif st.kind == "match":
+                    na = st.body_len
+                    if na < 0:
+                        na = 0
+                    if na > 64:
+                        na = 64
+                    ai: int[0..64] = 0
+                    while ai < na:
+                        invariant: ai >= 0 and ai <= na
+                        decreases: na - ai
+                        aidx = safe_off(st.body_start, ai)
+                        if aidx >= 0 and aidx < len(prog.match_arms):
+                            arm = prog.match_arms[aidx]
+                            if arm.guard >= 0 and wf_expr_has_try(prog, arm.guard, fuel - 1):
+                                return True
+                            if arm.val >= 0 and wf_expr_has_try(prog, arm.val, fuel - 1):
+                                return True
+                            if wf_stmts_may_ret(prog, arm.body_start, arm.body_len, fuel - 1):
+                                return True
+                        ai = ai + 1
+                elif st.kind == "while" or st.kind == "for":
+                    if wf_stmts_may_ret(prog, st.body_start, st.body_len, fuel - 1):
+                        return True
         i = i + 1
     return False
 
