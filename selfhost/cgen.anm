@@ -256,6 +256,12 @@ def next_jtype_name(mut g: CGen) -> str:
         g.jtype_seq = g.jtype_seq + 1
     return f"__jt_{g.jtype_seq}"
 
+def find_type_alias_tid(a: ast.ProgramArena, name: str) -> int:
+    for d in a.decls:
+        if d.kind == "type_alias" and d.name == name:
+            return d.ret_type
+    return -1
+
 def emit_json_type(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, tid: int, fuel: CGenFuel) -> str:
     if fuel <= 0 or tid < 0 or tid >= len(a.types):
         nm = next_jtype_name(mut g)
@@ -287,6 +293,9 @@ def emit_json_type(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, tid: i
     elif tname in info.entities:
         df = f"{{JT_ENTITY, false, 0, 0, NULL, &__jent_{tname}}}"
     elif tname in info.type_aliases:
+        atid = find_type_alias_tid(a, tname)
+        if atid >= 0 and atid < len(a.types) and fuel > 1:
+            return emit_json_type(mut g, a, info, atid, fuel - 1)
         ali = info.type_aliases[tname]
         if ali == "int":
             df = "{JT_INT, false, 0, 0, NULL, NULL}"
