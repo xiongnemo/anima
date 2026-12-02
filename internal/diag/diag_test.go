@@ -1,0 +1,87 @@
+package diag
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestDiagProtocolAllKernels(t *testing.T) {
+	// 1. Valid program
+	okRep := Check("good.anm", "def main() -> int:\n    return 0\n")
+	if !okRep.OK || okRep.Schema != Schema || okRep.Stage != "verify" || len(okRep.Diagnostics) != 0 {
+		t.Fatalf("unexpected ok report: %+v", okRep)
+	}
+
+	// 2. Parse error with file/line/col
+	parseRep := Check("bad.anm", "def broken(\n")
+	if parseRep.OK || parseRep.Stage != "parse" || len(parseRep.Diagnostics) != 1 {
+		t.Fatalf("unexpected parse report: %+v", parseRep)
+	}
+	if parseRep.Diagnostics[0].Kernel != KernelParser || parseRep.Diagnostics[0].Code != "parse_error" {
+		t.Fatalf("unexpected parse diag: %+v", parseRep.Diagnostics[0])
+	}
+
+	// 3. Semantic error
+	semaRep := Check("sema.anm", "def main() -> int:\n    return unknown_var\n")
+	if semaRep.OK || semaRep.Stage != "sema" || len(semaRep.Diagnostics) != 1 || semaRep.Diagnostics[0].Kernel != KernelSema {
+		t.Fatalf("unexpected sema report: %+v", semaRep)
+	}
+
+	// 4. SPARK postcondition failure with assignment counterexample
+	sparkRep := Check("spark.anm", "def bad(x: int[0..10]) -> int[0..10]:\n    ensures: result > 5\n    return x\n")
+	if sparkRep.OK || len(sparkRep.Diagnostics) == 0 {
+		t.Fatalf("expected spark failure: %+v", sparkRep)
+	}
+	d := sparkRep.Diagnostics[0]
+	if d.Kernel != KernelSpark || d.Code != "spark_postcondition" || d.Counterexample == nil || d.Counterexample.Kind != "assignment" {
+		t.Fatalf("unexpected spark diag: %+v", d)
+	}
+
+	// 5. LTS deadlock failure with trace counterexample
+	ltsRep := Check("lts.anm", `machine Dead:
+    state S0:
+        on go -> S1
+    state S1:
+        invariant: True
+
+system DeadSys:
+    compose:
+        d: Dead
+    check:
+        deadlock_free
+`)
+	if ltsRep.OK || len(ltsRep.Diagnostics) == 0 {
+		t.Fatalf("expected lts failure: %+v", ltsRep)
+	}
+	if ltsRep.Diagnostics[0].Kernel != KernelLTS || ltsRep.Diagnostics[0].Code != "lts_deadlock" || ltsRep.Diagnostics[0].Counterexample == nil || ltsRep.Diagnostics[0].Counterexample.Kind != "trace" {
+		t.Fatalf("unexpected lts diag: %+v", ltsRep.Diagnostics[0])
+	}
+
+	// 6. Alloy/Rel assertion failure with instance counterexample
+	relRep := Check("rel.anm", `entity Node:
+    rel next -> 0..1 Node
+
+model Broken:
+    scope Node = 2
+    assert self_loop: forall n: Node => n in n.next
+`)
+	if relRep.OK || len(relRep.Diagnostics) == 0 {
+		t.Fatalf("expected rel failure: %+v", relRep)
+	}
+	if relRep.Diagnostics[0].Kernel != KernelRel || relRep.Diagnostics[0].Counterexample == nil || relRep.Diagnostics[0].Counterexample.Kind != "instance" {
+		t.Fatalf("unexpected rel diag: %+v", relRep.Diagnostics[0])
+	}
+
+	// 7. JSON round-trip check
+	raw, err := json.Marshal(sparkRep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Report
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Schema != Schema || decoded.Diagnostics[0].ID != "spark-001" {
+		t.Fatalf("unexpected decoded report: %+v", decoded)
+	}
+}
