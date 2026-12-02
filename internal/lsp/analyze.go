@@ -54,7 +54,51 @@ type docSnapshot struct {
 	ParseFailed bool
 }
 
-var errLocRe = regexp.MustCompile(`^(?:in imported module [^:]+:\s*)?(.+?):(\d+):(\d+):\s*(.+)$`)
+var (
+	errLocRe   = regexp.MustCompile(`^(?:in imported module [^:]+:\s*)?(.+?):(\d+):(\d+):\s*(.+)$`)
+	declLineRe = regexp.MustCompile(`^(def|entity|type|workflow|machine|monitor|port|system|property|progress|model|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+)
+
+func cloneAndRefreshFallback(snap, prev *docSnapshot) {
+	// Map top-level declaration names to their current 1-based line numbers in snap.Lines.
+	declLines := map[string][]int{}
+	for idx, ln := range snap.Lines {
+		if m := declLineRe.FindStringSubmatch(ln); m != nil {
+			declLines[m[2]] = append(declLines[m[2]], idx+1)
+		}
+	}
+	usedIdx := map[string]int{}
+	refreshSpan := func(name string, sp ast.Span) ast.Span {
+		if lines := declLines[name]; len(lines) > 0 {
+			i := usedIdx[name]
+			if i >= len(lines) {
+				i = len(lines) - 1
+			}
+			usedIdx[name] = i + 1
+			sp.Line = lines[i]
+			sp.Col = 1
+		}
+		return sp
+	}
+
+	snap.Imports = prev.Imports
+	snap.SymbolOrder = append([]string(nil), prev.SymbolOrder...)
+	for _, sym := range prev.Outline {
+		s2 := sym
+		s2.Span = refreshSpan(s2.Name, s2.Span)
+		snap.Outline = append(snap.Outline, s2)
+		if _, exists := snap.Symbols[s2.Name]; !exists {
+			snap.Symbols[s2.Name] = s2
+		}
+	}
+	for k, sym := range prev.Symbols {
+		if _, exists := snap.Symbols[k]; !exists {
+			s2 := sym
+			s2.Span = refreshSpan(s2.Name, s2.Span)
+			snap.Symbols[k] = s2
+		}
+	}
+}
 
 func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	filePath := URIToPath(uri)
@@ -72,11 +116,9 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	if rawProg != nil {
 		indexProgramSymbols(snap, rawProg, uri, filePath)
 	} else if prev != nil {
-		// Preserve last-known symbols, outline, and imports during incomplete edits (e.g. typing `u.`).
-		snap.Symbols = prev.Symbols
-		snap.SymbolOrder = prev.SymbolOrder
-		snap.Outline = prev.Outline
-		snap.Imports = prev.Imports
+		// Preserve last-known symbols, outline, and imports during incomplete edits (e.g. typing `u.`),
+		// refreshing top-level declaration line numbers against the current buffer.
+		cloneAndRefreshFallback(snap, prev)
 	}
 	if parseErr != nil {
 		snap.ParseFailed = true
