@@ -1,6 +1,6 @@
 # Classic LTSA / FSP Readers-Writers Lock (Magee & Kramer, Concurrency Ch. 7)
-# Proves mutual exclusion between readers and writers, deadlock freedom,
-# fair reader & writer progress (no writer starvation), and FLTL response.
+# Proves mutual exclusion between two independent readers and a writer,
+# deadlock freedom, fair reader & writer progress, and FLTL response.
 
 machine Reader:
     state Idle:
@@ -17,15 +17,25 @@ machine Writer:
 monitor FairRWLock:
     readers: control int[0..2] = 0
     writing: control int[0..1] = 0
-    # turn == 0 prefers readers, turn == 1 prefers writers so neither starves
+    # Epoch fairness: each reader enters at most once per turn before yielding to the writer.
+    r1_used: control int[0..1] = 0
+    r2_used: control int[0..1] = 0
     turn: control int[0..1] = 0
 
     state Ready:
         invariant: writing == 0 or readers == 0
 
-        on reader_enter when writing == 0 and readers < 2 and turn == 0 -> Ready:
+        on r1_enter when writing == 0 and readers < 2 and turn == 0 and r1_used == 0 -> Ready:
             readers = readers + 1
-        on reader_exit when readers > 0 -> Ready:
+            r1_used = 1
+        on r1_exit when readers > 0 -> Ready:
+            readers = readers - 1
+            if readers == 0:
+                turn = 1
+        on r2_enter when writing == 0 and readers < 2 and turn == 0 and r2_used == 0 -> Ready:
+            readers = readers + 1
+            r2_used = 1
+        on r2_exit when readers > 0 -> Ready:
             readers = readers - 1
             if readers == 0:
                 turn = 1
@@ -33,27 +43,33 @@ monitor FairRWLock:
             writing = 1
         on writer_exit when writing == 1 -> Ready:
             writing = 0
+            r1_used = 0
+            r2_used = 0
             turn = 0
 
 property ReadWriteSafety:
     state Idle:
-        on reader_enter -> Reading1
+        on r1_enter -> Reading1
+        on r2_enter -> Reading1
         on writer_enter -> Writing
     state Reading1:
-        on reader_enter -> Reading2
-        on reader_exit -> Idle
+        on r1_enter -> Reading2
+        on r2_enter -> Reading2
+        on r1_exit -> Idle
+        on r2_exit -> Idle
     state Reading2:
-        on reader_exit -> Reading1
+        on r1_exit -> Reading1
+        on r2_exit -> Reading1
     state Writing:
         on writer_exit -> Idle
 
-progress ReaderProgress = {reader_enter}
+progress ReaderProgress = {r1_enter, r2_enter}
 progress WriterProgress = {writer_enter}
 
 system FairReadersWriters:
     compose:
-        r1: Reader
-        r2: Reader
+        r1: Reader / {reader_enter -> r1_enter, reader_exit -> r1_exit}
+        r2: Reader / {reader_enter -> r2_enter, reader_exit -> r2_exit}
         w1: Writer
         lock: FairRWLock
     check:
@@ -61,7 +77,8 @@ system FairReadersWriters:
         satisfies ReadWriteSafety
         satisfies ReaderProgress
         satisfies WriterProgress
-        ltl: always (reader_enter -> eventually reader_exit)
+        ltl: always (r1_enter -> eventually r1_exit)
+        ltl: always (r2_enter -> eventually r2_exit)
         ltl: always (writer_enter -> eventually writer_exit)
 
 def main() -> int:
