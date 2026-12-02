@@ -465,7 +465,7 @@ def atom_negate(a: LinearAtom) -> LinearAtom:
         if v != 0 and v >= -9223372036854775807:
             c[k] = 0 - v
     nb = 9223372036854775807
-    if a.bound >= -9223372036854775806:
+    if a.bound >= -9223372036854775807:
         nb = (0 - a.bound) - 1
     return LinearAtom(coeffs=c, bound=nb)
 
