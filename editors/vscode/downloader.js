@@ -267,13 +267,10 @@ async function resolveRelease({ repo = DEFAULT_REPO, target, channel = 'auto', f
       const selected = selectRelease([latest], target, 'stable');
       if (selected) return selected;
     } catch (err) {
-      // 404 means no non-prerelease exists yet; only fail immediately if non-404 on 'stable'.
+      // 404 means no non-prerelease exists yet; only fail immediately on non-404 errors.
       if (!/HTTP 404\b/.test(String(err && err.message))) {
         throw err;
       }
-    }
-    if (channel === 'stable') {
-      return null;
     }
   }
 

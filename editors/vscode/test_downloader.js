@@ -112,6 +112,16 @@ try {
   const stableNone = await dl.resolveRelease({ target: winTarget, channel: 'stable', fetchJson: mockFetchNoStable });
   assert.strictEqual(stableNone, null);
 
+  // If /releases/latest is missing this platform's asset, stable mode falls back to the releases list.
+  const mockFetchPartialLatest = async (url) => {
+    if (url.endsWith('/releases/latest')) {
+      return { tag_name: 'v0.2.0', draft: false, prerelease: false, assets: [] };
+    }
+    return [releases[0], releases[1]];
+  };
+  const stableFallback = await dl.resolveRelease({ target: winTarget, channel: 'stable', fetchJson: mockFetchPartialLatest });
+  assert.strictEqual(stableFallback.tag, 'v0.1.0');
+
   console.log('editors/vscode/test_downloader.js: ALL PASS');
 })().catch((err) => {
   console.error(err);
