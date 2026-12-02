@@ -233,6 +233,11 @@ def collect_exports(a: ast.ProgramArena) -> map[str, bool]:
     for d in a.decls:
         if d.kind != "import" and d.name != "":
             ex[d.name] = True
+            if d.kind == "type_adt" and d.extra != "":
+                vnames = split_str(d.extra, 44)
+                for vn in vnames:
+                    if vn != "":
+                        ex[vn] = True
     return ex
 
 def off_id(idx: int, off: int) -> int:
@@ -529,10 +534,21 @@ def merge_module_arena(
             dname = d.name
             if not is_root and dname != "":
                 dname = f"{prefix}{dname}"
+            dextra = d.extra
+            if not is_root and d.kind == "type_adt" and dextra != "":
+                vparts = split_str(dextra, 44)
+                pref_v = ""
+                for vn in vparts:
+                    if vn != "":
+                        if pref_v != "":
+                            pref_v = pref_v + "," + f"{prefix}{vn}"
+                        else:
+                            pref_v = f"{prefix}{vn}"
+                dextra = pref_v
             m_decls = m_decls.append(ast.DeclNode(
                 kind=d.kind,
                 name=dname,
-                extra=d.extra,
+                extra=dextra,
                 ret_type=off_id(d.ret_type, type_off),
                 params_start=off_id(d.params_start, param_off),
                 params_len=d.params_len,
@@ -642,6 +658,11 @@ def link_program(
     for d in prog.decls:
         if d.kind != "import" and d.name != "":
             st.loaded_exports[f"{mod_path}|{d.name}"] = True
+            if d.kind == "type_adt" and d.extra != "":
+                vnames = split_str(d.extra, 44)
+                for vn in vnames:
+                    if vn != "":
+                        st.loaded_exports[f"{mod_path}|{vn}"] = True
 
     st.out = merge_module_arena(st.out, prog, prefix, is_root, own_syms, local_alias_path, std_alias_rewrite, st.loaded_prefix, st.loaded_exports)?
     return Ok(prefix)
