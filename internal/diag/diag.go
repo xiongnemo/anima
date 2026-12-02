@@ -323,6 +323,8 @@ func sparkCode(vcName string) string {
 	switch {
 	case n == "int64_overflow" || strings.HasSuffix(n, "_overflow"):
 		return "spark_overflow"
+	case n == "requires_satisfiable" || n == "invariant_satisfiable":
+		return "spark_vacuity"
 	case strings.HasPrefix(n, "loop_decreases_") || strings.HasPrefix(n, "rec_decreases_"):
 		return "spark_termination"
 	case strings.HasPrefix(n, "loop_inv_"):
@@ -331,14 +333,13 @@ func sparkCode(vcName string) string {
 		return "spark_postcondition"
 	case strings.HasPrefix(n, "call_") && strings.Contains(n, "_requires_"):
 		return "spark_precondition"
-	case strings.HasPrefix(n, "let_") || strings.HasPrefix(n, "assign_") ||
-		strings.HasSuffix(n, "_range") || strings.HasSuffix(n, "_bounds") || strings.HasPrefix(n, "index_"):
-		return "spark_bounds"
-	case strings.HasPrefix(n, "vacu") || strings.HasSuffix(n, "_vacuous"):
-		return "spark_vacuity"
-	case strings.HasPrefix(n, "construct_") || strings.HasPrefix(n, "entity_") ||
-		strings.HasPrefix(n, "mut_") || strings.HasSuffix(n, "_invariant"):
+	case strings.HasSuffix(n, "_invariant") ||
+		(strings.HasPrefix(n, "construct_") && strings.Contains(n, "_inv_")) ||
+		(strings.HasPrefix(n, "entity_") && strings.Contains(n, "_invariant_")):
 		return "spark_invariant"
+	case strings.HasSuffix(n, "_range") || strings.HasSuffix(n, "_bounds") ||
+		strings.HasPrefix(n, "let_") || strings.HasPrefix(n, "assign_") || strings.HasPrefix(n, "index_"):
+		return "spark_bounds"
 	}
 	return "spark_vc_failed"
 }
