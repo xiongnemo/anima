@@ -250,6 +250,38 @@ async function extractArchive(archivePath, destDir, goos) {
   await execFileAsync('tar', ['-xzf', archivePath, '-C', destDir]);
 }
 
+async function resolveRelease({ repo = DEFAULT_REPO, target, channel = 'auto', fetchJson }) {
+  const getJson =
+    fetchJson ||
+    (async (url) => {
+      const buf = await fetchHttpsBuffer(url, MAX_TEXT_BYTES);
+      return JSON.parse(buf.toString('utf8'));
+    });
+
+  // For 'stable' and 'auto', query /releases/latest first so a stable release
+  // is still found even after >20 newer nightly prereleases.
+  if (channel === 'stable' || channel === 'auto') {
+    const latestUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+    try {
+      const latest = await getJson(latestUrl);
+      const selected = selectRelease([latest], target, 'stable');
+      if (selected) return selected;
+    } catch (err) {
+      // 404 means no non-prerelease exists yet; only fail immediately if non-404 on 'stable'.
+      if (!/HTTP 404\b/.test(String(err && err.message))) {
+        throw err;
+      }
+    }
+    if (channel === 'stable') {
+      return null;
+    }
+  }
+
+  const listUrl = `https://api.github.com/repos/${repo}/releases?per_page=20`;
+  const releases = await getJson(listUrl);
+  return selectRelease(releases, target, channel);
+}
+
 async function downloadLatestBinary({
   storageDir,
   repo = DEFAULT_REPO,
@@ -259,12 +291,9 @@ async function downloadLatestBinary({
   log = () => {},
 }) {
   const target = platformTarget(platform, arch);
-  const apiUrl = `https://api.github.com/repos/${repo}/releases?per_page=20`;
-  log(`[anima-lsp] checking releases (${channel}) at ${apiUrl}`);
+  log(`[anima-lsp] checking releases (${channel}) for ${repo}`);
 
-  const releasesBuf = await fetchHttpsBuffer(apiUrl, MAX_TEXT_BYTES);
-  const releases = JSON.parse(releasesBuf.toString('utf8'));
-  const selected = selectRelease(releases, target, channel);
+  const selected = await resolveRelease({ repo, target, channel });
   if (!selected) {
     throw new Error(
       `No matching Anima release found for ${target.goos}/${target.goarch} (channel=${channel}).`
@@ -325,6 +354,7 @@ module.exports = {
   assetNameForTag,
   checksumsNameForTag,
   selectRelease,
+  resolveRelease,
   parseChecksum,
   sha256Buffer,
   isExecutableFile,

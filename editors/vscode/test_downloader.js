@@ -81,4 +81,39 @@ try {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log('editors/vscode/test_downloader.js: ALL PASS');
+// 5. resolveRelease finds latest stable even after >20 nightlies
+(async () => {
+  const manyNightlies = Array.from({ length: 25 }, (_, i) => ({
+    tag_name: `v0.1.${100 - i}-main-abcdef012345`,
+    draft: false,
+    prerelease: true,
+    assets: [
+      { name: `anima_v0.1.${100 - i}-main-abcdef012345_windows_amd64.zip`, browser_download_url: 'https://example/n.zip' },
+      { name: `checksums_v0.1.${100 - i}-main-abcdef012345.txt`, browser_download_url: 'https://example/n.txt' },
+    ],
+  }));
+  const mockFetchWithStable = async (url) => {
+    if (url.endsWith('/releases/latest')) return releases[1];
+    return manyNightlies.slice(0, 20);
+  };
+  const autoPicked = await dl.resolveRelease({ target: winTarget, channel: 'auto', fetchJson: mockFetchWithStable });
+  assert.strictEqual(autoPicked.tag, 'v0.1.0');
+  const stablePicked = await dl.resolveRelease({ target: winTarget, channel: 'stable', fetchJson: mockFetchWithStable });
+  assert.strictEqual(stablePicked.tag, 'v0.1.0');
+  const nightlyPicked = await dl.resolveRelease({ target: winTarget, channel: 'nightly', fetchJson: mockFetchWithStable });
+  assert.strictEqual(nightlyPicked.tag, 'v0.1.100-main-abcdef012345');
+
+  const mockFetchNoStable = async (url) => {
+    if (url.endsWith('/releases/latest')) throw new Error('HTTP 404 fetching latest');
+    return manyNightlies.slice(0, 20);
+  };
+  const autoFallback = await dl.resolveRelease({ target: winTarget, channel: 'auto', fetchJson: mockFetchNoStable });
+  assert.strictEqual(autoFallback.tag, 'v0.1.100-main-abcdef012345');
+  const stableNone = await dl.resolveRelease({ target: winTarget, channel: 'stable', fetchJson: mockFetchNoStable });
+  assert.strictEqual(stableNone, null);
+
+  console.log('editors/vscode/test_downloader.js: ALL PASS');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
