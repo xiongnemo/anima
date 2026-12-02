@@ -488,7 +488,7 @@ func (s *Server) handleCompletion(p TextDocumentPositionParams) CompletionList {
 				qStart--
 			}
 			alias := prefixText[qStart:dot]
-			if alias == "std" {
+			if alias == "std" && strings.HasPrefix(strings.TrimSpace(prefixText), "import ") {
 				items := make([]CompletionItem, 0, len(stdlib.Modules))
 				for _, mod := range stdlib.Modules {
 					suffix := strings.TrimPrefix(mod.Path, "std.")
