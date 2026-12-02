@@ -2,4 +2,8 @@
 *.anbc
 *.out
 *.exe
+*.vsix
 /tmp/
+/dist/
+/out/
+cmd/anima/rsrc_windows_*.syso

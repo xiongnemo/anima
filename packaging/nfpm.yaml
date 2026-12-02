@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
+#
+# Template: .github/workflows/release.yml substitutes @NAME@ placeholders
+# before running nFPM. The Linux binary is static (CGO_ENABLED=0), so one
+# binary serves glibc (.deb, .rpm) and musl (.apk) packages alike.
+name: anima
+arch: "@NFPM_ARCH@"
+platform: linux
+version: "@NFPM_VERSION@"
+version_schema: semver
+release: "1"
+section: devel
+maintainer: xiongnemo <xiongnemo@users.noreply.github.com>
+description: |-
+  Executable, formally verified systems and UML modeling language (@ANIMA_VERSION@).
+vendor: xiongnemo
+homepage: https://github.com/xiongnemo/anima
+disable_globbing: true
+contents:
+  - src: "@NFPM_BINARY@"
+    dst: /usr/bin/anima
+    file_info:
+      mode: 0755

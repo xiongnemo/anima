@@ -1,0 +1,404 @@
+name: Release
+
+# Every push to `main` automatically publishes a GitHub Pre-release with an
+# auto-incrementing version tag (`vX.Y.Z-main-<sha12>`), derived from the
+# nearest exact semver tag + commits since it (fallback base v0.0.1).
+# Pushing an exact `vMAJOR.MINOR.PATCH` tag publishes a full GitHub Release.
+# Pull requests and `workflow_dispatch` build, package, and smoke-test all
+# artifacts (binaries, .deb/.rpm/.apk, and .vsix) without publishing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rehearse_release:
+        description: "Build this commit as an exact release (nothing is published)"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+env:
+  GOPROXY: https://goproxy.cn,direct
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Package
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      base_version: ${{ steps.meta.outputs.base_version }}
+      release: ${{ steps.meta.outputs.release }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js (for VSIX packaging and extension tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - id: meta
+        name: Compute version metadata
+        shell: bash
+        env:
+          REHEARSE_RELEASE: ${{ inputs.rehearse_release || false }}
+        run: |
+          set -euo pipefail
+          base_version=$(bash scripts/version.sh --base)
+          version=$(bash scripts/version.sh --version)
+          ldflags=$(bash scripts/version.sh --ldflags)
+
+          release=false
+          should_publish=false
+
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            if [[ "${GITHUB_REF_NAME}" != "${base_version}" ]]; then
+              echo "tag ${GITHUB_REF_NAME} does not match derived base version ${base_version}" >&2
+              exit 1
+            fi
+            release=true
+            should_publish=true
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ "${REHEARSE_RELEASE}" == "true" ]]; then
+              release=true
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            case "$version" in
+              *-*)
+                should_publish=true
+                ;;
+              *)
+                echo "HEAD is an exact release tag (${version}); skipping branch prerelease."
+                should_publish=false
+                ;;
+            esac
+          fi
+
+          if [[ "${release}" == "true" ]]; then
+            package_version="${base_version#v}"
+            prerelease=false
+          else
+            package_version="${base_version#v}-pre"
+            prerelease=true
+          fi
+
+          {
+            echo "version=${version}"
+            echo "base_version=${base_version}"
+            echo "package_version=${package_version}"
+            echo "ldflags=${ldflags}"
+            echo "release=${release}"
+            echo "prerelease=${prerelease}"
+            echo "should_publish=${should_publish}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Built metadata: version=${version} base=${base_version} release=${release} publish=${should_publish}"
+
+      - name: Test version package and VS Code downloader
+        run: |
+          go test -race ./internal/version/...
+          node editors/vscode/test_downloader.js
+
+      - name: Build cross-platform binaries
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
+          LDFLAGS: ${{ steps.meta.outputs.ldflags }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist out
+
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            VERSION_FLAGS="Prerelease"
+          else
+            VERSION_FLAGS=""
+          fi
+
+          # Embed Windows VERSIONINFO resource into Windows executables.
+          jq -n \
+            --arg numeric "${BASE_VERSION#v}.0" \
+            --arg flags "${VERSION_FLAGS}" \
+            --arg version "${VERSION}" \
+            '{RT_VERSION: {"#1": {"0000": {
+              fixed: {file_version: $numeric, product_version: $numeric, flags: $flags},
+              info: {"0409": {
+                CompanyName: "Nemo Xiong",
+                FileDescription: "Anima formally verified systems and UML modeling language.",
+                FileVersion: $version,
+                InternalName: "anima",
+                LegalCopyright: "Copyright © 2026 Nemo Xiong",
+                OriginalFilename: "anima.exe",
+                ProductName: "Anima",
+                ProductVersion: $version
+              }}
+            }}}}' > dist/winres.json
+          go run github.com/tc-hib/go-winres@v0.3.3 make \
+            --in dist/winres.json --arch "amd64,arm64" --out cmd/anima/rsrc
+
+          targets=(
+            "windows/amd64"
+            "windows/arm64"
+            "linux/amd64"
+            "linux/arm64"
+            "darwin/amd64"
+            "darwin/arm64"
+          )
+
+          for target in "${targets[@]}"; do
+            IFS=/ read -r goos goarch <<< "${target}"
+            name="anima_${VERSION}_${goos}_${goarch}"
+            rm -rf "dist/${name}"
+            mkdir -p "dist/${name}"
+
+            if [[ "${goos}" == "windows" ]]; then
+              bin="anima.exe"
+            else
+              bin="anima"
+            fi
+
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+              go build -trimpath -buildvcs=false \
+              -ldflags "-s -w ${LDFLAGS}" \
+              -o "dist/${name}/${bin}" ./cmd/anima
+
+            if [[ "${goos}" == "windows" ]]; then
+              (cd "dist/${name}" && zip -9 "../../out/${name}.zip" "${bin}")
+            else
+              tar -C "dist/${name}" -czf "out/${name}.tar.gz" "${bin}"
+            fi
+          done
+
+          rm -f cmd/anima/rsrc_windows_*.syso
+
+      - name: Verify embedded Linux binary version
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p verify
+          tar -C verify -xzf "out/anima_${VERSION}_linux_amd64.tar.gz"
+          GOT="$(verify/anima --version)"
+          echo "Verified: ${GOT}"
+          case "${GOT}" in
+            "anima ${VERSION} "*) ;;
+            *) echo "embedded version mismatch: got '${GOT}', expected prefix 'anima ${VERSION} '" >&2; exit 1 ;;
+          esac
+
+      - name: Package Linux .deb, .rpm, and .apk (nFPM)
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PACKAGE_VERSION: ${{ steps.meta.outputs.package_version }}
+          NFPM_RELEASE: v2.48.0
+        run: |
+          set -euo pipefail
+          go install "github.com/goreleaser/nfpm/v2/cmd/nfpm@${NFPM_RELEASE}"
+          for arch in amd64 arm64; do
+            name="anima_${VERSION}_linux_${arch}"
+            sed -e "s|@NFPM_ARCH@|${arch}|g" \
+                -e "s|@NFPM_VERSION@|${PACKAGE_VERSION}|g" \
+                -e "s|@NFPM_BINARY@|${PWD}/dist/${name}/anima|g" \
+                -e "s|@ANIMA_VERSION@|${VERSION}|g" \
+                packaging/nfpm.yaml > "dist/nfpm-${arch}.yaml"
+            for format in deb rpm apk; do
+              nfpm package --config "dist/nfpm-${arch}.yaml" --packager "${format}" --target "out/${name}.${format}"
+            done
+          done
+          dpkg-deb -f "out/anima_${VERSION}_linux_amd64.deb" Package Version Architecture
+
+      - name: Package VS Code / Cursor extension (.vsix)
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
+        run: |
+          set -euo pipefail
+          rm -rf dist/vscode
+          cp -r editors/vscode dist/vscode
+          node -e '
+            const fs = require("fs");
+            const p = "dist/vscode/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            pkg.version = process.env.BASE_VERSION.replace(/^v/, "");
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+          '
+          vsix_out="${PWD}/out/anima-lang_${VERSION}.vsix"
+          (cd dist/vscode && npx --yes @vscode/vsce@3.3.2 package --no-dependencies --allow-missing-repository --out "${vsix_out}")
+          unzip -l "${vsix_out}"
+          unzip -l "${vsix_out}" | grep -q "extension/package.json"
+          unzip -l "${vsix_out}" | grep -q "extension/extension.js"
+          unzip -l "${vsix_out}" | grep -q "extension/downloader.js"
+          unzip -l "${vsix_out}" | grep -q "extension/syntaxes/anima.tmLanguage.json"
+          if unzip -l "${vsix_out}" | grep -q "test_downloader.js"; then
+            echo "test_downloader.js must not be packaged into .vsix" >&2
+            exit 1
+          fi
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd out && rm -f checksums_*.txt && sha256sum * > "checksums_${VERSION}.txt")
+          cat "out/checksums_${VERSION}.txt"
+
+      - name: Set up QEMU for arm64 package smoke tests
+        uses: docker/setup-qemu-action@v3
+
+      - name: Smoke-install Linux packages
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          run_smoke() {
+            local platform=$1 image=$2 format=$3 arch=$4
+            echo "== ${format} on ${image} (${platform})"
+            docker run --rm --platform "${platform}" -e FORMAT="${format}" -e WANT="${VERSION}" \
+              -v "${PWD}/out/anima_${VERSION}_linux_${arch}.${format}:/pkg.${format}:ro" "${image}" sh -euc '
+                case "$FORMAT" in
+                  deb) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /pkg.deb ;;
+                  rpm) dnf install -y -q /pkg.rpm ;;
+                  apk) apk add --no-cache --allow-untrusted /pkg.apk ;;
+                esac
+                got=$(anima --version)
+                echo "anima --version: $got"
+                case "$got" in
+                  "anima $WANT "*) ;;
+                  *) echo "version mismatch: got $got, want prefix anima $WANT " >&2; exit 1 ;;
+                esac
+              '
+          }
+          run_smoke linux/amd64 debian:stable deb amd64
+          run_smoke linux/amd64 ubuntu:24.04 deb amd64
+          run_smoke linux/amd64 fedora:latest rpm amd64
+          run_smoke linux/amd64 rockylinux:9 rpm amd64
+          run_smoke linux/amd64 alpine:3.21 apk amd64
+          run_smoke linux/amd64 alpine:3.24 apk amd64
+          run_smoke linux/arm64 debian:stable deb arm64
+          run_smoke linux/arm64 alpine:3.24 apk arm64
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: anima-${{ steps.meta.outputs.version }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && needs.build.outputs.should_publish == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: anima-${{ needs.build.outputs.version }}
+          path: out
+
+      - id: meta
+        name: Compute release metadata
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE: ${{ needs.build.outputs.release }}
+        run: |
+          set -euo pipefail
+          [ -n "$VERSION" ] || { echo "build job reported no version" >&2; exit 1; }
+          echo "tag=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [ "$RELEASE" = "true" ]; then
+            echo "name=Anima ${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
+            echo "headline=**Release ${VERSION}.**" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=Dev prerelease ${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "channel=nightly" >> "$GITHUB_OUTPUT"
+            echo "headline=**Pre-release**, published automatically from \`main\`." >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/*.zip
+            out/*.tar.gz
+            out/*.vsix
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.meta.outputs.name }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.prerelease == 'false' }}
+          generate_release_notes: true
+          files: out/*
+          body: |
+            Anima ${{ needs.build.outputs.version }}
+
+            ${{ steps.meta.outputs.headline }}
+
+            Includes:
+            - Static CLI & LSP binaries for `windows/{amd64,arm64}`, `linux/{amd64,arm64}`, and `darwin/{amd64,arm64}`
+            - Linux packages (`.deb`, `.rpm`, `.apk`) for [package.anzupop.com](https://package.anzupop.com)
+            - VS Code / Cursor extension (`anima-lang_${{ needs.build.outputs.version }}.vsix`)
+            - SHA-256 checksums (`checksums_${{ needs.build.outputs.version }}.txt`)
+
+            Verify provenance with:
+            ```sh
+            gh attestation verify <file> --repo xiongnemo/anima
+            ```
+
+            Commit: `${{ github.sha }}`
+
+      - name: Tell the package repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGES_DISPATCH_TOKEN }}
+          PACKAGES_REPO: ${{ vars.PACKAGES_REPO || 'xiongnemo/packages' }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "PACKAGES_DISPATCH_TOKEN is not set; ${PACKAGES_REPO} will pick this up on its own schedule."
+            exit 0
+          fi
+          gh api "repos/${PACKAGES_REPO}/dispatches" \
+            -f event_type=release-published \
+            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
+            -f "client_payload[tag]=${TAG}" \
+            -f "client_payload[channel]=${CHANNEL}" \
+            -f "client_payload[sha]=${GITHUB_SHA}" \
+            || echo "::warning title=Package repository not notified::dispatch to ${PACKAGES_REPO} failed; its scheduled sweep is the backstop."

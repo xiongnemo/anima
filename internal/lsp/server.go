@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/xiongnemo/anima/internal/stdlib"
+	"github.com/xiongnemo/anima/internal/version"
 )
 
 // Server implements a zero-dependency Language Server Protocol (LSP 3.17) server over stdio.
@@ -105,7 +106,7 @@ func (s *Server) handleMessage(req *rpcMessage) {
 			},
 			ServerInfo: &ServerInfo{
 				Name:    "anima-lsp",
-				Version: "0.1.0",
+				Version: version.Current().String(),
 			},
 		}
 		s.sendResult(req.ID, res)

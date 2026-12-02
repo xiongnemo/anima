@@ -1,10 +1,12 @@
 // Zero-dependency VS Code / Cursor LSP client for `anima lsp`.
 const vscode = require('vscode');
 const cp = require('child_process');
+const downloader = require('./downloader');
 
 let client = null;
 let diagCollection = null;
 let outputChannel = null;
+let extensionContext = null;
 
 class AnimaLSPClient {
   constructor(serverPath, output) {
@@ -28,7 +30,7 @@ class AnimaLSPClient {
     this.proc.on('error', (err) => {
       this.output.appendLine(`[anima-lsp error] ${err.message}`);
       vscode.window.showErrorMessage(
-        `Failed to start "${this.serverPath} lsp": ${err.message}. Set "anima.serverPath" in VS Code settings.`
+        `Failed to start "${this.serverPath} lsp": ${err.message}. Set "anima.serverPath" or run "Anima: Update Anima Binary".`
       );
     });
     this.proc.on('exit', (code) => {
@@ -222,28 +224,95 @@ function convertSymbol(s) {
   return ds;
 }
 
-function startClient() {
-  if (client) client.stop();
+function getAppSetting(key, fallback) {
   const cfg = vscode.workspace.getConfiguration('anima');
-  const inspected = cfg.inspect('serverPath');
-  const serverPath = (inspected && (inspected.globalValue || inspected.defaultValue)) || 'anima';
-  client = new AnimaLSPClient(serverPath, outputChannel);
-  client.start().catch((err) => {
+  const inspected = cfg.inspect(key);
+  if (!inspected) return fallback;
+  if (typeof inspected.globalValue !== 'undefined') return inspected.globalValue;
+  if (typeof inspected.defaultValue !== 'undefined') return inspected.defaultValue;
+  return fallback;
+}
+
+async function resolveServerPath(forceDownload = false) {
+  const configured = getAppSetting('serverPath', 'anima');
+  if (!forceDownload && configured && configured !== 'anima' && configured !== 'anima.exe') {
+    outputChannel.appendLine(`[anima-lsp] using configured anima.serverPath: ${configured}`);
+    return configured;
+  }
+
+  const binName = process.platform === 'win32' ? 'anima.exe' : 'anima';
+  if (!forceDownload) {
+    const onPath = downloader.findOnPath(binName);
+    if (onPath) {
+      outputChannel.appendLine(`[anima-lsp] using anima from PATH: ${onPath}`);
+      return onPath;
+    }
+  }
+
+  const storageDir = extensionContext && extensionContext.globalStorageUri
+    ? extensionContext.globalStorageUri.fsPath
+    : null;
+  if (storageDir) {
+    const cached = downloader.cachedBinaryPath(storageDir);
+    if (!forceDownload && downloader.isExecutableFile(cached)) {
+      outputChannel.appendLine(`[anima-lsp] using cached anima binary: ${cached}`);
+      return cached;
+    }
+
+    const autoDownload = getAppSetting('autoDownload', true);
+    const channel = getAppSetting('releaseChannel', 'auto');
+    if (forceDownload || autoDownload) {
+      const result = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'Downloading Anima language server from GitHub Releases...',
+          cancellable: false,
+        },
+        () =>
+          downloader.downloadLatestBinary({
+            storageDir,
+            channel,
+            log: (msg) => outputChannel.appendLine(msg),
+          })
+      );
+      outputChannel.appendLine(`[anima-lsp] installed ${result.tag} at ${result.binaryPath}`);
+      return result.binaryPath;
+    }
+  }
+
+  return configured || 'anima';
+}
+
+async function startClient(forceDownload = false) {
+  if (client) client.stop();
+  try {
+    const serverPath = await resolveServerPath(forceDownload);
+    client = new AnimaLSPClient(serverPath, outputChannel);
+    await client.start();
+  } catch (err) {
     outputChannel.appendLine(`[anima-lsp] start failed: ${err.message}`);
-  });
+    vscode.window.showErrorMessage(
+      `Anima Language Server failed to start: ${err.message}`
+    );
+  }
 }
 
 function activate(context) {
+  extensionContext = context;
   outputChannel = vscode.window.createOutputChannel('Anima LSP');
   diagCollection = vscode.languages.createDiagnosticCollection('anima');
   context.subscriptions.push(outputChannel, diagCollection);
 
-  startClient();
+  startClient(false);
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('anima.restartServer', () => {
-      startClient();
+    vscode.commands.registerCommand('anima.restartServer', async () => {
+      await startClient(false);
       vscode.window.showInformationMessage('Anima Language Server restarted.');
+    }),
+    vscode.commands.registerCommand('anima.updateServer', async () => {
+      await startClient(true);
+      vscode.window.showInformationMessage('Anima binary updated and Language Server restarted.');
     })
   );
 

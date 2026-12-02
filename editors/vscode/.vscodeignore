@@ -1,0 +1,3 @@
+test_downloader.js
+*.vsix
+.DS_Store

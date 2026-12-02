@@ -4,6 +4,10 @@
   "description": "Syntax highlighting and real-time formal verification (SPARK, FSP/LTS, Petri/WF-Net, Alloy/Rel, Distributed Protocol) for Anima (.anm) via anima lsp.",
   "version": "0.1.0",
   "publisher": "xiongnemo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiongnemo/anima.git"
+  },
   "engines": {
     "vscode": "^1.75.0"
   },
@@ -43,6 +47,23 @@
           "scope": "application",
           "default": "anima",
           "description": "Path to the anima executable used to launch `anima lsp` (application/user setting only for security)."
+        },
+        "anima.autoDownload": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Automatically download the matching `anima` binary from GitHub Releases (SHA-256 verified) when not found on PATH."
+        },
+        "anima.releaseChannel": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "auto",
+            "stable",
+            "nightly"
+          ],
+          "default": "auto",
+          "description": "Release channel used when auto-downloading `anima`: `auto` (stable if available, else nightly), `stable`, or `nightly`."
         }
       }
     },
@@ -50,6 +71,10 @@
       {
         "command": "anima.restartServer",
         "title": "Anima: Restart Language Server"
+      },
+      {
+        "command": "anima.updateServer",
+        "title": "Anima: Update Anima Binary"
       }
     ]
   }
