@@ -726,6 +726,22 @@ def parse_lstmt_block(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, 
             p2 = tk_skip_eol(toks, cr.pos, hi)
             tb = parse_lstmt_block(mut la, toks, p2, hi, fuel - 1)
             p2 = tk_skip_nl(toks, tb.pos, hi)
+            # Collect any elif chain and optional else, then fold right-to-left into nested if/else.
+            elif_conds: list[int] = []
+            elif_starts: list[int] = []
+            elif_lens: list[int] = []
+            ecnt: int[0..64] = 0
+            while ecnt < 64 and tk_kind(toks, p2, hi) == "elif":
+                invariant: ecnt >= 0 and ecnt <= 64
+                decreases: 64 - ecnt
+                ecr = parse_lexpr_implies(mut la, toks, safe_add(p2, 1), hi, 32)
+                p3 = tk_skip_eol(toks, ecr.pos, hi)
+                etb = parse_lstmt_block(mut la, toks, p3, hi, fuel - 1)
+                elif_conds = elif_conds.append(ecr.id)
+                elif_starts = elif_starts.append(etb.start)
+                elif_lens = elif_lens.append(etb.count)
+                p2 = tk_skip_nl(toks, etb.pos, hi)
+                ecnt = ecnt + 1
             es = 0
             el = 0
             if tk_kind(toks, p2, hi) == "else":
@@ -734,6 +750,29 @@ def parse_lstmt_block(mut la: LtsAst, toks: list[lex.Token], pos: int, hi: int, 
                 es = eb.start
                 el = eb.count
                 p2 = eb.pos
+            # Fold elif branches from last to first into la.stmts.
+            fi_raw = len(elif_conds)
+            if fi_raw > 64:
+                fi_raw = 64
+            fi: int[0..64] = fi_raw
+            while fi > 0:
+                invariant: fi >= 0 and fi <= 64
+                decreases: fi
+                fi = fi - 1
+                if fi < len(elif_conds) and fi < len(elif_starts) and fi < len(elif_lens):
+                    nest_st = len(la.stmts)
+                    la.stmts = la.stmts.append(LtsStmt(
+                        kind="if",
+                        target="",
+                        op="",
+                        expr_id=elif_conds[fi],
+                        then_start=elif_starts[fi],
+                        then_len=elif_lens[fi],
+                        else_start=es,
+                        else_len=el,
+                    ))
+                    es = nest_st
+                    el = 1
             local_stmts = local_stmts.append(LtsStmt(kind="if", target="", op="", expr_id=cr.id, then_start=tb.start, then_len=tb.count, else_start=es, else_len=el))
             p = p2
             steps = steps + 1
