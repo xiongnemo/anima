@@ -461,6 +461,15 @@ func (r *rewriter) rewriteDecl(d ast.Decl) error {
 			}
 			decl.Instances[i].TypeName = q
 		}
+		for i := range decl.Checks {
+			if decl.Checks[i].Target != "" {
+				q, err := r.resolveQualifiedName(decl.Checks[i].Span, decl.Checks[i].Target)
+				if err != nil {
+					return err
+				}
+				decl.Checks[i].Target = q
+			}
+		}
 	case *ast.ModelDecl:
 		decl.Name = r.qualifyOwn(decl.Name)
 		if len(decl.EntityScopes) > 0 {
@@ -473,6 +482,21 @@ func (r *rewriter) rewriteDecl(d ast.Decl) error {
 				newScopes[q] = sc
 			}
 			decl.EntityScopes = newScopes
+		}
+		for i := range decl.Facts {
+			if err := r.rewriteRelFormula(decl.Facts[i].Formula); err != nil {
+				return err
+			}
+		}
+		for i := range decl.Asserts {
+			if err := r.rewriteRelFormula(decl.Asserts[i].Formula); err != nil {
+				return err
+			}
+		}
+		for i := range decl.Runs {
+			if err := r.rewriteRelFormula(decl.Runs[i].Formula); err != nil {
+				return err
+			}
 		}
 	case *ast.PropertyDecl:
 		decl.Name = r.qualifyOwn(decl.Name)
@@ -516,7 +540,84 @@ func (r *rewriter) rewriteFuncBody(fn *ast.FuncDecl, isMethod bool) error {
 		}
 		fn.Ensures[i] = e
 	}
+	if fn.Decreases != nil {
+		e, err := r.rewriteExpr(fn.Decreases)
+		if err != nil {
+			return err
+		}
+		fn.Decreases = e
+	}
 	return r.rewriteStmts(fn.Body)
+}
+
+func (r *rewriter) rewriteRelFormula(f ast.RelFormula) error {
+	if f == nil {
+		return nil
+	}
+	switch fm := f.(type) {
+	case *ast.RelQuantFormula:
+		if fm.Entity != "" {
+			q, err := r.resolveQualifiedName(fm.Span, fm.Entity)
+			if err != nil {
+				return err
+			}
+			fm.Entity = q
+		}
+		r.pushScope()
+		r.bindLocal(fm.Var)
+		err := r.rewriteRelFormula(fm.Body)
+		r.popScope()
+		return err
+	case *ast.RelBinFormula:
+		if err := r.rewriteRelFormula(fm.Left); err != nil {
+			return err
+		}
+		return r.rewriteRelFormula(fm.Right)
+	case *ast.RelNotFormula:
+		return r.rewriteRelFormula(fm.Inner)
+	case *ast.RelPredFormula:
+		if fm.Entity != "" {
+			q, err := r.resolveQualifiedName(fm.Span, fm.Entity)
+			if err != nil {
+				return err
+			}
+			fm.Entity = q
+		}
+	case *ast.RelInFormula:
+		return r.rewriteRelExpr(fm.Set)
+	case *ast.RelSubsetFormula:
+		if err := r.rewriteRelExpr(fm.Left); err != nil {
+			return err
+		}
+		return r.rewriteRelExpr(fm.Right)
+	case *ast.RelEmptyFormula:
+		return r.rewriteRelExpr(fm.Set)
+	}
+	return nil
+}
+
+func (r *rewriter) rewriteRelExpr(e ast.RelExpr) error {
+	if e == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *ast.RelVarExpr:
+		if !r.isLocal(ex.Name) {
+			q, err := r.resolveQualifiedName(ex.Span, ex.Name)
+			if err != nil {
+				return err
+			}
+			ex.Name = q
+		}
+	case *ast.RelNavExpr:
+		return r.rewriteRelExpr(ex.Base)
+	case *ast.RelSetOpExpr:
+		if err := r.rewriteRelExpr(ex.Left); err != nil {
+			return err
+		}
+		return r.rewriteRelExpr(ex.Right)
+	}
+	return nil
 }
 
 func (r *rewriter) rewriteFlowNode(n ast.WorkflowNode) error {
@@ -538,8 +639,20 @@ func (r *rewriter) rewriteFlowNode(n ast.WorkflowNode) error {
 	case *ast.ForkNode:
 		for i := range node.Branches {
 			for j := range node.Branches[i].Ops {
-				if node.Branches[i].Ops[j].Stmt != nil {
-					if err := r.rewriteStmt(node.Branches[i].Ops[j].Stmt); err != nil {
+				op := &node.Branches[i].Ops[j]
+				if op.Kind == ast.BranchSync && op.Target != "" {
+					if dot := strings.LastIndexByte(op.Target, '.'); dot > 0 {
+						mon := op.Target[:dot]
+						act := op.Target[dot+1:]
+						q, err := r.resolveQualifiedName(op.Span, mon)
+						if err != nil {
+							return err
+						}
+						op.Target = q + "." + act
+					}
+				}
+				if op.Stmt != nil {
+					if err := r.rewriteStmt(op.Stmt); err != nil {
 						return err
 					}
 				}

@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/lts"
+	"github.com/xiongnemo/anima/internal/verify/petri"
+	"github.com/xiongnemo/anima/internal/verify/rel"
 	"github.com/xiongnemo/anima/internal/verify/spark"
 	"github.com/xiongnemo/anima/internal/vm"
 )
@@ -123,5 +126,127 @@ func TestLoadDiamondAndCycleErrors(t *testing.T) {
 	escapeSrc := "import \"../base.anm\" as b\ndef main() -> int:\n    return b.val()\n"
 	if _, err := LoadSourceConfined(subMain, escapeSrc, subDir); err == nil || !strings.Contains(err.Error(), "escapes allowed project root") {
 		t.Fatalf("expected confined root escape error, got: %v", err)
+	}
+}
+
+func TestLoadImportedSystemsModelsSyncAndDecreases(t *testing.T) {
+	dir := t.TempDir()
+	modSrc := `entity Node:
+    id: int[0..10]
+    rel next -> 0..1 Node
+
+model GraphModel:
+    scope 2
+    fact Acyclic: acyclic(Node.next)
+    assert SelfFree: forall n: Node => not (n in n.next)
+    run HasNode: exists n: Node => n == n
+
+def helper_measure(n: int[0..10]) -> int[0..10]:
+    ensures: result == n
+    return n
+
+def countdown(n: int[0..10]) -> int[0..10]:
+    decreases: n
+    if n == 0:
+        return 0
+    return countdown(n - 1)
+
+monitor Gate:
+    state Free:
+        on lock -> Held
+    state Held:
+        on unlock -> Free
+
+property SafeGate:
+    state S0:
+        on lock -> S1
+    state S1:
+        on unlock -> S0
+
+system GateSys:
+    compose:
+        w: SyncFlow
+        g: Gate
+    check:
+        deadlock_free
+        satisfies SafeGate
+
+workflow SyncFlow() -> int[0..10]:
+    verify: sound, 1_safe
+    start -> split:
+        x: int[0..10] = 1
+    fork split:
+        branch b1:
+            sync Gate.lock
+            sync Gate.unlock
+        branch b2:
+            y = 2
+    join split_done
+    step finish after split_done -> done:
+        return 1
+`
+	rootSrc := `import "./mod.anm" as m
+
+def main() -> int:
+    r = m.countdown(3)
+    w = run_workflow m.SyncFlow()
+    print(r + w)
+    return 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "mod.anm"), []byte(modSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(dir, "root.anm")
+	if err := os.WriteFile(rootPath, []byte(rootSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prog, err := Load(rootPath)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	info, err := sema.Check(prog)
+	if err != nil {
+		t.Fatalf("sema.Check failed: %v", err)
+	}
+	if rep := spark.Verify(info); !rep.OK() {
+		t.Fatalf("SPARK failed: %+v", rep.Errors())
+	}
+	if rep := lts.Verify(info); !rep.OK() {
+		t.Fatalf("LTS failed: %+v", rep)
+	}
+	if rep := petri.Verify(info); !rep.OK() {
+		t.Fatalf("Petri failed: %+v", rep)
+	}
+	if rep := rel.Verify(info); !rep.OK() {
+		t.Fatalf("Rel failed: %+v", rep)
+	}
+
+	// Verify function-level `decreases:` with a helper call from an imported module resolves cleanly in sema.
+	decMod := `def measure(n: int[0..10]) -> int[0..10]:
+    return n
+
+def rec(n: int[0..10]) -> int[0..10]:
+    decreases: measure(n)
+    if n == 0:
+        return 0
+    return rec(n - 1)
+`
+	decRoot := `import "./dec.anm" as d
+def main() -> int:
+    return d.rec(2)
+`
+	if err := os.WriteFile(filepath.Join(dir, "dec.anm"), []byte(decMod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decRootPath := filepath.Join(dir, "dec_root.anm")
+	if err := os.WriteFile(decRootPath, []byte(decRoot), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	decProg, err := Load(decRootPath)
+	if err != nil {
+		t.Fatalf("Load dec_root failed: %v", err)
+	}
+	if _, err := sema.Check(decProg); err != nil {
+		t.Fatalf("sema.Check failed on imported decreases helper: %v", err)
 	}
 }
