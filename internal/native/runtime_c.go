@@ -2111,6 +2111,9 @@ static char *url_host(Span h, Url *u) {
     }
     long colon = span_find(h, ':');
     if (colon >= 0) {
+        if (u->scheme.p && (strcmp(u->scheme.p, "postgres") == 0 || strcmp(u->scheme.p, "postgresql") == 0)) {
+            colon = span_rfind(h, ':');
+        }
         Span port = {h.p + colon, h.n - (size_t)colon};
         if (!url_port_ok(port)) return url_why("invalid port ", port, " after host");
     }
