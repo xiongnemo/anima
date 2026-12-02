@@ -225,7 +225,8 @@ function convertSymbol(s) {
 function startClient() {
   if (client) client.stop();
   const cfg = vscode.workspace.getConfiguration('anima');
-  const serverPath = cfg.get('serverPath') || 'anima';
+  const inspected = cfg.inspect('serverPath');
+  const serverPath = (inspected && (inspected.globalValue || inspected.defaultValue)) || 'anima';
   client = new AnimaLSPClient(serverPath, outputChannel);
   client.start().catch((err) => {
     outputChannel.appendLine(`[anima-lsp] start failed: ${err.message}`);

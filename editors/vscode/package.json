@@ -40,8 +40,9 @@
       "properties": {
         "anima.serverPath": {
           "type": "string",
+          "scope": "application",
           "default": "anima",
-          "description": "Path to the anima executable used to launch `anima lsp`."
+          "description": "Path to the anima executable used to launch `anima lsp` (application/user setting only for security)."
         }
       }
     },
