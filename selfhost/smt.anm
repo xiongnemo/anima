@@ -1,0 +1,2302 @@
+# Self-hosted, self-verified QF_LIA SMT solver (Bootstrap PR 4).
+#
+# Implements:
+# - Exact overflow-checked 64-bit integer & reduced rational arithmetic
+# - LinearTerm, LinearAtom, Interval, and arena-allocated BoolExpr
+# - Mine's Integer Octagon abstract domain (Floyd-Warshall + integer closure)
+# - General CDCL SAT solver (unit propagation, 1-UIP conflict learning, backjumping)
+# - LIA theory solver: solo-var elimination, pinned-var isolation, connected-component
+#   decomposition, Dutertre-de Moura Rational Simplex with Bland's rule & Farkas cores,
+#   and Integer Branch-and-Bound
+# - CDCL(LIA) DPLL(T) main loop with Tseitin CNF & concrete model validation
+
+type SmtFuel = int[0..4096]
+type AssignVal = int[-1..1]
+type VarCount = int[0..50_000]
+
+entity CheckedInt:
+    val: int
+    ok: bool
+
+entity Rat:
+    num: int
+    den: int
+    ovf: bool
+
+entity CoeffPair:
+    name: str
+    coef: int
+
+entity LinearTerm:
+    coeffs: map[str, int]
+    k: int
+    overflow: bool
+
+entity LinearAtom:
+    coeffs: map[str, int]
+    bound: int
+
+entity TaggedAtom:
+    lit_id: int
+    atom: LinearAtom
+
+entity Interval:
+    has_lo: bool
+    has_hi: bool
+    lo: int
+    hi: int
+
+entity OctResult:
+    unsat: bool
+    explain: str
+    bounds: map[str, Interval]
+
+entity NodeRef:
+    id: int
+
+entity StoredAtom:
+    pairs: list[CoeffPair]
+    bound: int
+
+entity BoolNode:
+    kind: str
+    bval: bool
+    name: str
+    atom: StoredAtom
+    inner: int
+    args: list[NodeRef]
+
+entity ExprArena:
+    nodes: list[BoolNode]
+    ovf_seq: int[0..1_000_000]
+
+entity IdAcc:
+    items: list[int]
+
+entity LIAResult:
+    status: str
+    model: map[str, int]
+    core: list[int]
+    explain: str
+
+entity SolveResult:
+    status: str
+    int_model: map[str, int]
+    bool_model: map[str, bool]
+    explain: str
+    theory_hits: int
+
+# ---------------------------------------------------------------------------
+# Checked 64-bit integer arithmetic (statically overflow-free)
+# ---------------------------------------------------------------------------
+
+def map_get_int(m: map[str, int], k: str) -> int:
+    if k in m:
+        return m[k]
+    return 0
+
+def mat_idx(r: int[0..400], cols: int[1..400], c: int[0..400]) -> int[0..160_400]:
+    return r * cols + c
+
+def add_checked(a: int, b: int) -> CheckedInt:
+    mx = 9223372036854775807
+    mn = -9223372036854775807
+    if a < mn or b < mn:
+        return CheckedInt(val=0, ok=False)
+    if b > 0 and a > mx - b:
+        return CheckedInt(val=0, ok=False)
+    if b < 0 and a < mn - b:
+        return CheckedInt(val=0, ok=False)
+    return CheckedInt(val=a + b, ok=True)
+
+def sub_checked(a: int, b: int) -> CheckedInt:
+    mn = -9223372036854775807
+    if b < mn:
+        return CheckedInt(val=0, ok=False)
+    return add_checked(a, 0 - b)
+
+def mul_bounded(ab: int[0..3_000_000_000], bc: int[0..3_000_000_000]) -> int[0..9_000_000_000_000_000_000]:
+    return ab * bc
+
+def mul_checked(a: int, b: int) -> CheckedInt:
+    mn = -9223372036854775807
+    if a == 0 or b == 0:
+        return CheckedInt(val=0, ok=True)
+    if a < mn or b < mn:
+        return CheckedInt(val=0, ok=False)
+    if a == 1:
+        return CheckedInt(val=b, ok=True)
+    if b == 1:
+        return CheckedInt(val=a, ok=True)
+    if a == -1:
+        return CheckedInt(val=0 - b, ok=True)
+    if b == -1:
+        return CheckedInt(val=0 - a, ok=True)
+    if a == 2:
+        return add_checked(b, b)
+    if b == 2:
+        return add_checked(a, a)
+    if a == -2:
+        return add_checked(0 - b, 0 - b)
+    if b == -2:
+        return add_checked(0 - a, 0 - a)
+    aa = a
+    if aa < 0:
+        aa = 0 - aa
+    bb = b
+    if bb < 0:
+        bb = 0 - bb
+    # Safe 3B x 3B = 9e18 < MaxInt64 (9.22e18), statically proved by SPARK
+    if aa > 3_000_000_000 or bb > 3_000_000_000:
+        return CheckedInt(val=0, ok=False)
+    prod = mul_bounded(aa, bb)
+    if (a < 0) != (b < 0):
+        return CheckedInt(val=0 - prod, ok=True)
+    return CheckedInt(val=prod, ok=True)
+
+def floor_div(a: int, b: int) -> int:
+    requires: b > 0
+    q = a / b
+    r = a % b
+    if r < 0:
+        if q > -9223372036854775807:
+            return q - 1
+    return q
+
+def ceil_div(a: int, b: int) -> int:
+    requires: b > 0
+    q = a / b
+    r = a % b
+    if r > 0:
+        if q < 9223372036854775807:
+            return q + 1
+    return q
+
+def gcd_pos(a_in: int, b_in: int) -> int:
+    requires: a_in >= 0 and b_in >= 0
+    a = a_in
+    b = b_in
+    steps: int[0..128] = 128
+    while b > 0 and steps > 0:
+        invariant: a >= 0 and b >= 0 and steps >= 0 and steps <= 128
+        decreases: steps
+        r = a % b
+        if r < 0:
+            r = 0
+        a = b
+        b = r
+        steps = steps - 1
+    return a
+
+def oct_safe_add(a: int, b: int) -> int:
+    inf = 2305843009213693951
+    ninf = -2305843009213693951
+    if a >= inf or b >= inf:
+        return inf
+    if a <= ninf or b <= ninf:
+        return ninf
+    if a > 0 and b > inf - a:
+        return inf
+    if a < 0 and b < ninf - a:
+        return ninf
+    return a + b
+
+# ---------------------------------------------------------------------------
+# Reduced 64-bit Rational arithmetic (sound overflow -> ovf=True)
+# ---------------------------------------------------------------------------
+
+def rat_int(v: int) -> Rat:
+    if v < -9223372036854775807:
+        return Rat(num=0, den=1, ovf=True)
+    return Rat(num=v, den=1, ovf=False)
+
+def rat_new(num_in: int, den_in: int) -> Rat:
+    mn = -9223372036854775807
+    if den_in == 0 or num_in < mn or den_in < mn:
+        return Rat(num=0, den=1, ovf=True)
+    if num_in == 0:
+        return Rat(num=0, den=1, ovf=False)
+    num = num_in
+    den = den_in
+    if den < 0:
+        num = 0 - num
+        den = 0 - den
+    an = num
+    if an < 0:
+        an = 0 - an
+    g = gcd_pos(an, den)
+    if g > 1:
+        num = num / g
+        den = den / g
+    return Rat(num=num, den=den, ovf=False)
+
+def rat_neg(r: Rat) -> Rat:
+    if r.ovf or r.num < -9223372036854775807:
+        return Rat(num=0, den=1, ovf=True)
+    return Rat(num=0 - r.num, den=r.den, ovf=False)
+
+def rat_inv(r: Rat) -> Rat:
+    if r.ovf or r.num == 0:
+        return Rat(num=0, den=1, ovf=True)
+    return rat_new(r.den, r.num)
+
+def rat_add(a: Rat, b: Rat) -> Rat:
+    if a.ovf or b.ovf or a.den <= 0 or b.den <= 0:
+        return Rat(num=0, den=1, ovf=True)
+    if a.num == 0:
+        return b
+    if b.num == 0:
+        return a
+    g = gcd_pos(a.den, b.den)
+    if g <= 0:
+        return Rat(num=0, den=1, ovf=True)
+    da = a.den / g
+    db = b.den / g
+    p1 = mul_checked(a.num, db)
+    p2 = mul_checked(b.num, da)
+    d = mul_checked(a.den, db)
+    if not p1.ok or not p2.ok or not d.ok:
+        return Rat(num=0, den=1, ovf=True)
+    s = add_checked(p1.val, p2.val)
+    if not s.ok:
+        return Rat(num=0, den=1, ovf=True)
+    return rat_new(s.val, d.val)
+
+def rat_sub(a: Rat, b: Rat) -> Rat:
+    return rat_add(a, rat_neg(b))
+
+def rat_mul(a: Rat, b: Rat) -> Rat:
+    mn = -9223372036854775807
+    if a.ovf or b.ovf or a.den <= 0 or b.den <= 0 or a.num < mn or b.num < mn:
+        return Rat(num=0, den=1, ovf=True)
+    if a.num == 0 or b.num == 0:
+        return Rat(num=0, den=1, ovf=False)
+    an = a.num
+    if an < 0:
+        an = 0 - an
+    bn = b.num
+    if bn < 0:
+        bn = 0 - bn
+    g1 = gcd_pos(an, b.den)
+    g2 = gcd_pos(bn, a.den)
+    if g1 <= 0 or g2 <= 0:
+        return Rat(num=0, den=1, ovf=True)
+    na = a.num / g1
+    db = b.den / g1
+    nb = b.num / g2
+    da = a.den / g2
+    pn = mul_checked(na, nb)
+    pd = mul_checked(da, db)
+    if not pn.ok or not pd.ok:
+        return Rat(num=0, den=1, ovf=True)
+    return rat_new(pn.val, pd.val)
+
+def rat_div(a: Rat, b: Rat) -> Rat:
+    if a.ovf or b.ovf or b.num == 0:
+        return Rat(num=0, den=1, ovf=True)
+    return rat_mul(a, rat_inv(b))
+
+def rat_cmp(a: Rat, b: Rat) -> int:
+    if a.ovf or b.ovf or a.den <= 0 or b.den <= 0:
+        return 2
+    if a.num == 0 and b.num == 0:
+        return 0
+    if a.num <= 0 and b.num > 0:
+        return -1
+    if a.num >= 0 and b.num < 0:
+        return 1
+    p1 = mul_checked(a.num, b.den)
+    p2 = mul_checked(b.num, a.den)
+    if p1.ok and p2.ok:
+        if p1.val < p2.val:
+            return -1
+        if p1.val > p2.val:
+            return 1
+        return 0
+    d = rat_sub(a, b)
+    if d.ovf:
+        return 2
+    if d.num < 0:
+        return -1
+    if d.num > 0:
+        return 1
+    return 0
+
+def rat_is_int(r: Rat) -> bool:
+    return not r.ovf and r.den == 1
+
+def rat_floor(r: Rat) -> CheckedInt:
+    if r.ovf or r.den <= 0:
+        return CheckedInt(val=0, ok=False)
+    return CheckedInt(val=floor_div(r.num, r.den), ok=True)
+
+# ---------------------------------------------------------------------------
+# String sorting helper
+# ---------------------------------------------------------------------------
+
+def sort_strings(xs: list[str]) -> list[str]:
+    out: list[str] = []
+    for s in xs:
+        out = out.append(s)
+    n = len(out)
+    if n <= 1:
+        return out
+    i = 1
+    while i < n:
+        invariant: i >= 1 and i <= n and len(out) == n
+        decreases: n - i
+        key = out[i]
+        j = i
+        while j > 0 and out[j - 1] > key:
+            invariant: j >= 0 and j <= i and len(out) == n
+            decreases: j
+            out[j] = out[j - 1]
+            j = j - 1
+        out[j] = key
+        i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# LinearTerm & LinearAtom
+# ---------------------------------------------------------------------------
+
+def term_var(name: str) -> LinearTerm:
+    c: map[str, int] = {}
+    c[name] = 1
+    return LinearTerm(coeffs=c, k=0, overflow=False)
+
+def term_const(v: int) -> LinearTerm:
+    c: map[str, int] = {}
+    return LinearTerm(coeffs=c, k=v, overflow=False)
+
+def term_clone(t: LinearTerm) -> LinearTerm:
+    c: map[str, int] = {}
+    for k in t.coeffs.keys():
+        v = map_get_int(t.coeffs, k)
+        if v != 0:
+            c[k] = v
+    return LinearTerm(coeffs=c, k=t.k, overflow=t.overflow)
+
+def term_add(a: LinearTerm, b: LinearTerm) -> LinearTerm:
+    c: map[str, int] = {}
+    ovf = a.overflow or b.overflow
+    sk = add_checked(a.k, b.k)
+    if not sk.ok:
+        ovf = True
+    for k in a.coeffs.keys():
+        v = map_get_int(a.coeffs, k)
+        if v != 0:
+            c[k] = v
+    for k in b.coeffs.keys():
+        v = map_get_int(b.coeffs, k)
+        if v != 0:
+            cur = map_get_int(c, k)
+            s = add_checked(cur, v)
+            if not s.ok:
+                ovf = True
+            c[k] = s.val
+    clean: map[str, int] = {}
+    for k in c.keys():
+        v = map_get_int(c, k)
+        if v != 0:
+            clean[k] = v
+    return LinearTerm(coeffs=clean, k=sk.val, overflow=ovf)
+
+def term_scale(t: LinearTerm, factor: int) -> LinearTerm:
+    if factor == 0:
+        empty: map[str, int] = {}
+        return LinearTerm(coeffs=empty, k=0, overflow=t.overflow)
+    c: map[str, int] = {}
+    ovf = t.overflow
+    pk = mul_checked(t.k, factor)
+    if not pk.ok:
+        ovf = True
+    for k in t.coeffs.keys():
+        v = map_get_int(t.coeffs, k)
+        if v != 0:
+            p = mul_checked(v, factor)
+            if not p.ok:
+                ovf = True
+            if p.val != 0:
+                c[k] = p.val
+    return LinearTerm(coeffs=c, k=pk.val, overflow=ovf)
+
+def term_sub(a: LinearTerm, b: LinearTerm) -> LinearTerm:
+    return term_add(a, term_scale(b, -1))
+
+def term_neg(t: LinearTerm) -> LinearTerm:
+    return term_scale(t, -1)
+
+def term_is_const(t: LinearTerm) -> bool:
+    return len(t.coeffs) == 0 and not t.overflow
+
+def atom_normalized(a: LinearAtom) -> LinearAtom:
+    c: map[str, int] = {}
+    g = 0
+    for k in a.coeffs.keys():
+        v = map_get_int(a.coeffs, k)
+        if v != 0:
+            c[k] = v
+            if v < 0:
+                if v < -9223372036854775807:
+                    g = 1
+                else:
+                    av = 0 - v
+                    if g < 0:
+                        g = 0
+                    g = gcd_pos(g, av)
+            else:
+                if g < 0:
+                    g = 0
+                g = gcd_pos(g, v)
+    b = a.bound
+    if g > 1:
+        c2: map[str, int] = {}
+        for k in c.keys():
+            c2[k] = map_get_int(c, k) / g
+        b = floor_div(b, g)
+        return LinearAtom(coeffs=c2, bound=b)
+    return LinearAtom(coeffs=c, bound=b)
+
+def atom_negate(a: LinearAtom) -> LinearAtom:
+    c: map[str, int] = {}
+    for k in a.coeffs.keys():
+        v = map_get_int(a.coeffs, k)
+        if v != 0 and v >= -9223372036854775807:
+            c[k] = 0 - v
+    nb = 9223372036854775807
+    if a.bound >= -9223372036854775807:
+        nb = (0 - a.bound) - 1
+    return LinearAtom(coeffs=c, bound=nb)
+
+def atom_key(a: LinearAtom) -> str:
+    ks: list[str] = []
+    for k in a.coeffs.keys():
+        if map_get_int(a.coeffs, k) != 0:
+            ks = ks.append(k)
+    ks = sort_strings(ks)
+    s = ""
+    for k in ks:
+        cv = map_get_int(a.coeffs, k)
+        s = f"{s}{cv}*{k}+"
+    return f"{s}<={a.bound}"
+
+def atom_can_flip_pos(a: LinearAtom) -> bool:
+    ks: list[str] = []
+    for k in a.coeffs.keys():
+        if map_get_int(a.coeffs, k) != 0:
+            ks = ks.append(k)
+    ks = sort_strings(ks)
+    if len(ks) == 0:
+        return True
+    return map_get_int(a.coeffs, ks[0]) > 0
+
+def atom_eval(a: LinearAtom, model: map[str, int]) -> bool:
+    sum_v = 0
+    has_half = False
+    half_c = 0
+    for k in a.coeffs.keys():
+        c = map_get_int(a.coeffs, k)
+        if c != 0:
+            if k == "#int64_half":
+                has_half = True
+                half_c = c
+            else:
+                mv = map_get_int(model, k)
+                p = mul_checked(c, mv)
+                if not p.ok:
+                    return False
+                s = add_checked(sum_v, p.val)
+                if not s.ok:
+                    return p.val < 0
+                sum_v = s.val
+    if has_half:
+        hv = -4611686018427387904
+        if "#int64_half" in model:
+            hv = map_get_int(model, "#int64_half")
+        if half_c == 2:
+            s1 = add_checked(sum_v, hv)
+            if not s1.ok:
+                return hv < 0
+            s2 = add_checked(s1.val, hv)
+            if not s2.ok:
+                return hv < 0
+            sum_v = s2.val
+        elif half_c == -2:
+            if hv < -9223372036854775807:
+                return False
+            nhv = 0 - hv
+            s1 = add_checked(sum_v, nhv)
+            if not s1.ok:
+                return nhv < 0
+            s2 = add_checked(s1.val, nhv)
+            if not s2.ok:
+                return nhv < 0
+            sum_v = s2.val
+        else:
+            p = mul_checked(half_c, hv)
+            if not p.ok:
+                return False
+            s = add_checked(sum_v, p.val)
+            if not s.ok:
+                return p.val < 0
+            sum_v = s.val
+    return sum_v <= a.bound
+
+def store_atom(a: LinearAtom) -> StoredAtom:
+    ps: list[CoeffPair] = []
+    for k in a.coeffs.keys():
+        v = map_get_int(a.coeffs, k)
+        if v != 0:
+            ps = ps.append(CoeffPair(name=k, coef=v))
+    return StoredAtom(pairs=ps, bound=a.bound)
+
+def load_atom(sa: StoredAtom) -> LinearAtom:
+    c: map[str, int] = {}
+    for p in sa.pairs:
+        if p.coef != 0:
+            c[p.name] = p.coef
+    return LinearAtom(coeffs=c, bound=sa.bound)
+
+# ---------------------------------------------------------------------------
+# Intervals
+# ---------------------------------------------------------------------------
+
+def iv_unbounded() -> Interval:
+    return Interval(has_lo=False, has_hi=False, lo=0, hi=0)
+
+def iv_range(lo: int, hi: int) -> Interval:
+    return Interval(has_lo=True, has_hi=True, lo=lo, hi=hi)
+
+def iv_intersect(a: Interval, b: Interval) -> Interval:
+    hl = a.has_lo
+    lo = a.lo
+    if b.has_lo and (not hl or b.lo > lo):
+        hl = True
+        lo = b.lo
+    hh = a.has_hi
+    hi = a.hi
+    if b.has_hi and (not hh or b.hi < hi):
+        hh = True
+        hi = b.hi
+    return Interval(has_lo=hl, has_hi=hh, lo=lo, hi=hi)
+
+def iv_empty(iv: Interval) -> bool:
+    return iv.has_lo and iv.has_hi and iv.lo > iv.hi
+
+def iv_mul(a: Interval, b: Interval) -> Interval:
+    if not a.has_lo or not a.has_hi or not b.has_lo or not b.has_hi:
+        return iv_unbounded()
+    p1 = mul_checked(a.lo, b.lo)
+    p2 = mul_checked(a.lo, b.hi)
+    p3 = mul_checked(a.hi, b.lo)
+    p4 = mul_checked(a.hi, b.hi)
+    if not p1.ok or not p2.ok or not p3.ok or not p4.ok:
+        return iv_unbounded()
+    lo = p1.val
+    hi = p1.val
+    if p2.val < lo:
+        lo = p2.val
+    if p2.val > hi:
+        hi = p2.val
+    if p3.val < lo:
+        lo = p3.val
+    if p3.val > hi:
+        hi = p3.val
+    if p4.val < lo:
+        lo = p4.val
+    if p4.val > hi:
+        hi = p4.val
+    return Interval(has_lo=True, has_hi=True, lo=lo, hi=hi)
+
+# ---------------------------------------------------------------------------
+# Arena-allocated BoolExpr (type-disjoint from LinearTerm and CdclSolver)
+# ---------------------------------------------------------------------------
+
+def arena_new() -> ExprArena:
+    return ExprArena(nodes=[], ovf_seq=0)
+
+def empty_stored_atom() -> StoredAtom:
+    return StoredAtom(pairs=[], bound=0)
+
+def mk_const(mut ar: ExprArena, v: bool) -> int:
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="const", bval=v, name="", atom=empty_stored_atom(), inner=-1, args=[]))
+    return id
+
+def mk_var(mut ar: ExprArena, name: str) -> int:
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="var", bval=False, name=name, atom=empty_stored_atom(), inner=-1, args=[]))
+    return id
+
+def mk_unknown_atom(mut ar: ExprArena) -> int:
+    if ar.ovf_seq < 1_000_000:
+        ar.ovf_seq = ar.ovf_seq + 1
+    return mk_var(mut ar, f"__ovf_{ar.ovf_seq}")
+
+def mk_atom(mut ar: ExprArena, a: LinearAtom) -> int:
+    na = atom_normalized(a)
+    if len(na.coeffs) == 0:
+        return mk_const(mut ar, na.bound >= 0)
+    sa = store_atom(na)
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="atom", bval=False, name="", atom=sa, inner=-1, args=[]))
+    return id
+
+def mk_not(mut ar: ExprArena, inner: int) -> int:
+    if inner >= 0 and inner < len(ar.nodes):
+        nd = ar.nodes[inner]
+        if nd.kind == "const":
+            return mk_const(mut ar, not nd.bval)
+        if nd.kind == "not":
+            return nd.inner
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="not", bval=False, name="", atom=empty_stored_atom(), inner=inner, args=[]))
+    return id
+
+def mk_and(mut ar: ExprArena, xs: list[int]) -> int:
+    flat: list[NodeRef] = []
+    for x in xs:
+        if x >= 0 and x < len(ar.nodes):
+            nd = ar.nodes[x]
+            if nd.kind == "const":
+                if not nd.bval:
+                    return mk_const(mut ar, False)
+            elif nd.kind == "and":
+                for sub in nd.args:
+                    flat = flat.append(sub)
+            else:
+                flat = flat.append(NodeRef(id=x))
+    if len(flat) == 0:
+        return mk_const(mut ar, True)
+    if len(flat) == 1:
+        return flat[0].id
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="and", bval=False, name="", atom=empty_stored_atom(), inner=-1, args=flat))
+    return id
+
+def mk_and2(mut ar: ExprArena, a: int, b: int) -> int:
+    xs: list[int] = [a, b]
+    return mk_and(mut ar, xs)
+
+def mk_or(mut ar: ExprArena, xs: list[int]) -> int:
+    flat: list[NodeRef] = []
+    for x in xs:
+        if x >= 0 and x < len(ar.nodes):
+            nd = ar.nodes[x]
+            if nd.kind == "const":
+                if nd.bval:
+                    return mk_const(mut ar, True)
+            elif nd.kind == "or":
+                for sub in nd.args:
+                    flat = flat.append(sub)
+            else:
+                flat = flat.append(NodeRef(id=x))
+    if len(flat) == 0:
+        return mk_const(mut ar, False)
+    if len(flat) == 1:
+        return flat[0].id
+    id = len(ar.nodes)
+    ar.nodes = ar.nodes.append(BoolNode(kind="or", bval=False, name="", atom=empty_stored_atom(), inner=-1, args=flat))
+    return id
+
+def mk_or2(mut ar: ExprArena, a: int, b: int) -> int:
+    xs: list[int] = [a, b]
+    return mk_or(mut ar, xs)
+
+def mk_implies(mut ar: ExprArena, a: int, b: int) -> int:
+    na = mk_not(mut ar, a)
+    return mk_or2(mut ar, na, b)
+
+def mk_less(mut ar: ExprArena, a: LinearTerm, b: LinearTerm, strict: bool) -> int:
+    va = LinearTerm(coeffs=a.coeffs, k=0, overflow=a.overflow)
+    vb = LinearTerm(coeffs=b.coeffs, k=0, overflow=b.overflow)
+    diff = term_sub(va, vb)
+    if diff.overflow:
+        return mk_unknown_atom(mut ar)
+    if len(diff.coeffs) == 0:
+        if strict:
+            return mk_const(mut ar, a.k < b.k)
+        return mk_const(mut ar, a.k <= b.k)
+    bd = sub_checked(b.k, a.k)
+    if not bd.ok:
+        return mk_unknown_atom(mut ar)
+    bound = bd.val
+    if strict:
+        bd2 = sub_checked(bound, 1)
+        if not bd2.ok:
+            return mk_unknown_atom(mut ar)
+        bound = bd2.val
+    return mk_atom(mut ar, LinearAtom(coeffs=diff.coeffs, bound=bound))
+
+def mk_le(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    return mk_less(mut ar, a, b, False)
+
+def mk_lt(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    return mk_less(mut ar, a, b, True)
+
+def mk_ge(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    return mk_less(mut ar, b, a, False)
+
+def mk_gt(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    return mk_less(mut ar, b, a, True)
+
+def mk_eq(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    e1 = mk_le(mut ar, a, b)
+    e2 = mk_le(mut ar, b, a)
+    return mk_and2(mut ar, e1, e2)
+
+def mk_neq(mut ar: ExprArena, a: LinearTerm, b: LinearTerm) -> int:
+    e1 = mk_lt(mut ar, a, b)
+    e2 = mk_lt(mut ar, b, a)
+    return mk_or2(mut ar, e1, e2)
+
+def mk_int64_pins(mut ar: ExprArena) -> int:
+    c1: map[str, int] = {}
+    c1["#int64_half"] = 1
+    c2: map[str, int] = {}
+    c2["#int64_half"] = -1
+    a1 = mk_atom(mut ar, LinearAtom(coeffs=c1, bound=-4611686018427387904))
+    a2 = mk_atom(mut ar, LinearAtom(coeffs=c2, bound=4611686018427387904))
+    return mk_and2(mut ar, a1, a2)
+
+def mk_fits_int64(mut ar: ExprArena, t: LinearTerm) -> int:
+    if t.overflow:
+        return mk_const(mut ar, False)
+    if len(t.coeffs) == 0:
+        return mk_const(mut ar, True)
+    pos_c: map[str, int] = {}
+    neg_c: map[str, int] = {}
+    for k in t.coeffs.keys():
+        v = map_get_int(t.coeffs, k)
+        if v != 0:
+            if v < -9223372036854775807:
+                return mk_const(mut ar, False)
+            pos_c[k] = v
+            neg_c[k] = 0 - v
+    c = t.k
+    mx = 9223372036854775807
+    hi_id = -1
+    lo_id = -1
+    if c >= 0:
+        hi_id = mk_atom(mut ar, LinearAtom(coeffs=pos_c, bound=mx - c))
+    else:
+        if c < -9223372036854775807:
+            return mk_const(mut ar, False)
+        pos_c["#int64_half"] = 2
+        hi_id = mk_atom(mut ar, LinearAtom(coeffs=pos_c, bound=-1 - c))
+    if c < 0:
+        if c < -9223372036854775807:
+            return mk_const(mut ar, False)
+        lo_id = mk_atom(mut ar, LinearAtom(coeffs=neg_c, bound=(c + 1) + mx))
+    else:
+        neg_c["#int64_half"] = 2
+        lo_id = mk_atom(mut ar, LinearAtom(coeffs=neg_c, bound=c))
+    return mk_and2(mut ar, hi_id, lo_id)
+
+def eval_expr(ar: ExprArena, eid: int, int_model: map[str, int], bool_model: map[str, bool], fuel: SmtFuel) -> bool:
+    if fuel <= 0 or eid < 0 or eid >= len(ar.nodes):
+        return False
+    nd = ar.nodes[eid]
+    if nd.kind == "const":
+        return nd.bval
+    if nd.kind == "var":
+        nm = nd.name
+        if nm in bool_model:
+            return bool_model[nm]
+        return False
+    if nd.kind == "atom":
+        return atom_eval(load_atom(nd.atom), int_model)
+    if nd.kind == "not":
+        return not eval_expr(ar, nd.inner, int_model, bool_model, fuel - 1)
+    if nd.kind == "and":
+        for sub in nd.args:
+            if not eval_expr(ar, sub.id, int_model, bool_model, fuel - 1):
+                return False
+        return True
+    if nd.kind == "or":
+        for sub in nd.args:
+            if eval_expr(ar, sub.id, int_model, bool_model, fuel - 1):
+                return True
+        return False
+    return False
+
+# ---------------------------------------------------------------------------
+# Mine's Integer Octagon Abstract Domain
+# ---------------------------------------------------------------------------
+
+def octagon_analyze(atoms: list[LinearAtom]) -> OctResult:
+    bounds: map[str, Interval] = {}
+    var_set: map[str, bool] = {}
+    for a in atoms:
+        for k in a.coeffs.keys():
+            if map_get_int(a.coeffs, k) != 0:
+                var_set[k] = True
+    vars: list[str] = []
+    for k in var_set.keys():
+        vars = vars.append(k)
+    vars = sort_strings(vars)
+    n = len(vars)
+    if n == 0:
+        for a in atoms:
+            if a.bound < 0:
+                return OctResult(unsat=True, explain=f"Octagon trivial contradiction: 0 <= {a.bound}", bounds=bounds)
+        return OctResult(unsat=False, explain="", bounds=bounds)
+    if n > 80:
+        return OctResult(unsat=False, explain="", bounds=bounds)
+
+    idx: map[str, int] = {}
+    vi: int[0..80] = 0
+    while vi < n:
+        invariant: vi >= 0 and vi <= n and n <= 80 and len(vars) == n
+        decreases: n - vi
+        idx[vars[vi]] = vi
+        vi = vi + 1
+
+    dim: int[1..160] = 2 * n
+    dim2 = dim * dim
+    inf = 2305843009213693951
+    half_inf = 1152921504606846975
+    q_inf = 576460752303423487
+    d: list[int] = []
+    fi = 0
+    while fi < dim2:
+        invariant: fi >= 0 and fi <= dim2 and len(d) == fi
+        decreases: dim2 - fi
+        r = fi / dim
+        c = fi % dim
+        if r == c:
+            d = d.append(0)
+        else:
+            d = d.append(inf)
+        fi = fi + 1
+
+    used_oct = False
+    for a in atoms:
+        if a.bound > 0 - q_inf and a.bound < q_inf:
+            nz: list[str] = []
+            for k in a.coeffs.keys():
+                if map_get_int(a.coeffs, k) != 0:
+                    nz = nz.append(k)
+            if len(nz) == 0:
+                if a.bound < 0:
+                    return OctResult(unsat=True, explain=f"constant contradiction 0 <= {a.bound}", bounds=bounds)
+            elif len(nz) == 1:
+                vn = nz[0]
+                coef = map_get_int(a.coeffs, vn)
+                if vn in idx:
+                    i = idx[vn]
+                    if i >= 0 and i < n:
+                        if coef > 0:
+                            ub = floor_div(a.bound, coef)
+                            if ub < half_inf and ub > 0 - half_inf:
+                                cell = mat_idx(2 * i + 1, dim, 2 * i)
+                                w = 2 * ub
+                                if cell >= 0 and cell < len(d) and w < d[cell]:
+                                    d[cell] = w
+                                used_oct = True
+                        elif coef < 0 and coef >= -9223372036854775807:
+                            neg_ub = floor_div(a.bound, 0 - coef)
+                            if neg_ub < half_inf and neg_ub > 0 - half_inf:
+                                cell = mat_idx(2 * i, dim, 2 * i + 1)
+                                w = 2 * neg_ub
+                                if cell >= 0 and cell < len(d) and w < d[cell]:
+                                    d[cell] = w
+                                used_oct = True
+            elif len(nz) == 2:
+                v1 = nz[0]
+                v2 = nz[1]
+                c1 = map_get_int(a.coeffs, v1)
+                c2 = map_get_int(a.coeffs, v2)
+                if (c1 == 1 or c1 == -1) and (c2 == 1 or c2 == -1) and (v1 in idx) and (v2 in idx):
+                    i1 = idx[v1]
+                    i2 = idx[v2]
+                    if i1 >= 0 and i1 < n and i2 >= 0 and i2 < n:
+                        b = a.bound
+                        p1 = 0
+                        p2 = 0
+                        if c1 == 1 and c2 == -1:
+                            p1 = mat_idx(2 * i2, dim, 2 * i1)
+                            p2 = mat_idx(2 * i1 + 1, dim, 2 * i2 + 1)
+                        elif c1 == -1 and c2 == 1:
+                            p1 = mat_idx(2 * i1, dim, 2 * i2)
+                            p2 = mat_idx(2 * i2 + 1, dim, 2 * i1 + 1)
+                        elif c1 == 1 and c2 == 1:
+                            p1 = mat_idx(2 * i2 + 1, dim, 2 * i1)
+                            p2 = mat_idx(2 * i1 + 1, dim, 2 * i2)
+                        else:
+                            p1 = mat_idx(2 * i2, dim, 2 * i1 + 1)
+                            p2 = mat_idx(2 * i1, dim, 2 * i2 + 1)
+                        if p1 >= 0 and p1 < len(d) and b < d[p1]:
+                            d[p1] = b
+                        if p2 >= 0 and p2 < len(d) and b < d[p2]:
+                            d[p2] = b
+                        used_oct = True
+
+    if not used_oct:
+        return OctResult(unsat=False, explain="", bounds=bounds)
+
+    # Floyd-Warshall
+    k: int[0..160] = 0
+    while k < dim:
+        invariant: k >= 0 and k <= dim and len(d) == dim2 and len(vars) == n
+        decreases: dim - k
+        i: int[0..160] = 0
+        while i < dim:
+            invariant: i >= 0 and i <= dim and len(d) == dim2 and len(vars) == n
+            decreases: dim - i
+            ik = mat_idx(i, dim, k)
+            if ik >= 0 and ik < len(d):
+                dik = d[ik]
+                if dik < inf:
+                    j: int[0..160] = 0
+                    while j < dim:
+                        invariant: j >= 0 and j <= dim and len(d) == dim2 and len(vars) == n
+                        decreases: dim - j
+                        kj = mat_idx(k, dim, j)
+                        ij = mat_idx(i, dim, j)
+                        if kj >= 0 and kj < len(d) and ij >= 0 and ij < len(d):
+                            dkj = d[kj]
+                            if dkj < inf:
+                                sm = oct_safe_add(dik, dkj)
+                                if sm < d[ij]:
+                                    d[ij] = sm
+                        j = j + 1
+            i = i + 1
+        ci: int[0..160] = 0
+        while ci < dim:
+            invariant: ci >= 0 and ci <= dim and len(d) == dim2 and len(vars) == n
+            decreases: dim - ci
+            cc = mat_idx(ci, dim, ci)
+            if cc >= 0 and cc < len(d) and d[cc] < 0:
+                vn_i = ci / 2
+                if vn_i >= 0 and vn_i < len(vars):
+                    return OctResult(unsat=True, explain=f"Octagon negative cycle on {vars[vn_i]}", bounds=bounds)
+                return OctResult(unsat=True, explain="Octagon negative cycle", bounds=bounds)
+            ci = ci + 1
+        k = k + 1
+
+    # Integer tightening on unary bounds
+    ui: int[0..80] = 0
+    while ui < n:
+        invariant: ui >= 0 and ui <= n and len(d) == dim2 and len(vars) == n
+        decreases: n - ui
+        hi_cell = mat_idx(2 * ui + 1, dim, 2 * ui)
+        lo_cell = mat_idx(2 * ui, dim, 2 * ui + 1)
+        has_hi = False
+        hi_v = 0
+        if hi_cell >= 0 and hi_cell < len(d) and d[hi_cell] < inf:
+            hi_v = floor_div(d[hi_cell], 2)
+            has_hi = True
+        has_lo = False
+        lo_v = 0
+        if lo_cell >= 0 and lo_cell < len(d) and d[lo_cell] < inf:
+            fv = floor_div(d[lo_cell], 2)
+            if fv >= -9223372036854775807:
+                lo_v = 0 - fv
+                has_lo = True
+        iv = Interval(has_lo=has_lo, has_hi=has_hi, lo=lo_v, hi=hi_v)
+        if iv_empty(iv):
+            return OctResult(unsat=True, explain=f"Octagon interval empty on {vars[ui]}", bounds=bounds)
+        bounds[vars[ui]] = iv
+        ui = ui + 1
+
+    return OctResult(unsat=False, explain="", bounds=bounds)
+
+# ---------------------------------------------------------------------------
+# General CDCL SAT Solver (type-disjoint Clause vs RawClause)
+# ---------------------------------------------------------------------------
+
+entity RawLit:
+    lit: int
+
+entity RawClause:
+    lits: list[RawLit]
+
+entity Clause:
+    lits: list[int]
+
+entity CdclSolver:
+    num_vars: VarCount
+    clauses: list[Clause]
+    assigns: list[AssignVal]
+    level: list[int]
+    reason: list[int]
+    trail: list[int]
+    trail_lim: list[int]
+    qhead: int
+
+def cdcl_new(num_vars: VarCount) -> CdclSolver:
+    assigns: list[AssignVal] = []
+    level: list[int] = []
+    reason: list[int] = []
+    i = 0
+    lim = num_vars + 1
+    while i < lim:
+        invariant: i >= 0 and i <= lim and len(assigns) == i and len(level) == i and len(reason) == i
+        decreases: lim - i
+        assigns = assigns.append(0)
+        level = level.append(0)
+        reason = reason.append(-1)
+        i = i + 1
+    return CdclSolver(num_vars=num_vars, clauses=[], assigns=assigns, level=level, reason=reason, trail=[], trail_lim=[], qhead=0)
+
+def cdcl_lit_var(lit: int) -> int:
+    if lit < 0:
+        if lit < -9223372036854775807:
+            return 0
+        return 0 - lit
+    return lit
+
+def cdcl_val_lit(s: CdclSolver, lit: int) -> AssignVal:
+    v = cdcl_lit_var(lit)
+    if v < 0 or v >= len(s.assigns):
+        return 0
+    a = s.assigns[v]
+    if lit < 0:
+        return 0 - a
+    return a
+
+def cdcl_enqueue(mut s: CdclSolver, lit: int, reason_cid: int) -> bool:
+    val = cdcl_val_lit(s, lit)
+    if val != 0:
+        return val == 1
+    v = cdcl_lit_var(lit)
+    if v <= 0 or v >= len(s.assigns) or v >= len(s.level) or v >= len(s.reason):
+        return False
+    if lit > 0:
+        s.assigns[v] = 1
+    else:
+        s.assigns[v] = -1
+    s.level[v] = len(s.trail_lim)
+    s.reason[v] = reason_cid
+    s.trail = s.trail.append(lit)
+    return True
+
+def cdcl_add_clause(mut s: CdclSolver, rc: RawClause) -> bool:
+    seen: map[int, bool] = {}
+    clean: list[int] = []
+    for rl in rc.lits:
+        l = rl.lit
+        if l != 0 and l >= -50_000 and l <= 50_000:
+            nl = 0 - l
+            if nl in seen:
+                return True
+            if not (l in seen):
+                seen[l] = True
+                clean = clean.append(l)
+    if len(clean) == 0:
+        return False
+    if len(clean) == 1:
+        return cdcl_enqueue(mut s, clean[0], -1)
+    s.clauses = s.clauses.append(Clause(lits=clean))
+    return True
+
+def cdcl_cancel_until(mut s: CdclSolver, lvl: int) -> int:
+    if len(s.trail_lim) <= lvl or lvl < 0:
+        return 0
+    target = s.trail_lim[lvl]
+    n = len(s.trail)
+    if target < 0 or target > n:
+        return 0
+    i = n
+    while i > target:
+        invariant: i >= target and i <= n
+        decreases: i - target
+        i = i - 1
+        if i >= 0 and i < len(s.trail):
+            v = cdcl_lit_var(s.trail[i])
+            if v >= 0 and v < len(s.assigns) and v < len(s.reason):
+                s.assigns[v] = 0
+                s.reason[v] = -1
+    new_trail: list[int] = []
+    ti = 0
+    while ti < target and ti < len(s.trail):
+        invariant: ti >= 0 and ti <= target
+        decreases: target - ti
+        new_trail = new_trail.append(s.trail[ti])
+        ti = ti + 1
+    s.trail = new_trail
+    new_lim: list[int] = []
+    li = 0
+    while li < lvl and li < len(s.trail_lim):
+        invariant: li >= 0 and li <= lvl
+        decreases: lvl - li
+        new_lim = new_lim.append(s.trail_lim[li])
+        li = li + 1
+    s.trail_lim = new_lim
+    if s.qhead > len(s.trail):
+        s.qhead = len(s.trail)
+    return 0
+
+def cdcl_propagate(mut s: CdclSolver) -> int:
+    steps: int[0..200_000] = 200_000
+    while s.qhead < len(s.trail) and steps > 0:
+        invariant: steps >= 0 and steps <= 200_000
+        decreases: steps
+        s.qhead = len(s.trail)
+        steps = steps - 1
+        nc = len(s.clauses)
+        ci = 0
+        while ci < nc:
+            invariant: ci >= 0 and ci <= nc
+            decreases: nc - ci
+            if ci < len(s.clauses):
+                cl = s.clauses[ci]
+                sat = False
+                undef_count: int[0..2] = 0
+                unit_lit = 0
+                for lit in cl.lits:
+                    if not sat:
+                        v = cdcl_val_lit(s, lit)
+                        if v == 1:
+                            sat = True
+                        elif v == 0:
+                            if undef_count < 2:
+                                undef_count = undef_count + 1
+                            unit_lit = lit
+                if not sat:
+                    if undef_count == 0:
+                        return ci
+                    if undef_count == 1:
+                        ok = cdcl_enqueue(mut s, unit_lit, ci)
+                        if not ok:
+                            return ci
+            ci = ci + 1
+    return -1
+
+entity CdclAnalyzeRes:
+    learnt: list[int]
+    bt_level: int
+
+def cdcl_analyze(s: CdclSolver, confl_in: int) -> CdclAnalyzeRes:
+    cur_lvl = len(s.trail_lim)
+    seen: map[int, bool] = {}
+    learnt: list[int] = [0]
+    path_c: int[0..100_000] = 0
+    p = 0
+    idx = len(s.trail) - 1
+    confl = confl_in
+    done_ana = False
+    steps: int[0..50_000] = 50_000
+    while steps > 0 and not done_ana:
+        invariant: steps >= 0 and steps <= 50_000 and path_c >= 0 and path_c <= 100_000
+        decreases: steps
+        steps = steps - 1
+        if confl >= 0 and confl < len(s.clauses):
+            cl = s.clauses[confl]
+            for q in cl.lits:
+                if p == 0 or q != p:
+                    qv = cdcl_lit_var(q)
+                    if qv > 0 and qv < len(s.level) and not (qv in seen) and s.level[qv] > 0:
+                        seen[qv] = True
+                        if s.level[qv] >= cur_lvl:
+                            if path_c < 100_000:
+                                path_c = path_c + 1
+                        else:
+                            learnt = learnt.append(q)
+        found = False
+        if idx >= 0:
+            while idx >= 0 and not found:
+                invariant: idx >= -1
+                decreases: idx + 1
+                if idx < len(s.trail):
+                    tv = cdcl_lit_var(s.trail[idx])
+                    if tv in seen:
+                        p = s.trail[idx]
+                        found = True
+                idx = idx - 1
+        if not found:
+            done_ana = True
+        else:
+            pv = cdcl_lit_var(p)
+            if pv >= 0 and pv < len(s.reason):
+                confl = s.reason[pv]
+            else:
+                confl = -1
+            if path_c > 0:
+                path_c = path_c - 1
+            if path_c <= 0:
+                done_ana = True
+    if p != 0 and p >= -50_000 and p <= 50_000 and len(learnt) >= 1:
+        learnt[0] = 0 - p
+    bt_level = 0
+    nl = len(learnt)
+    if nl > 1:
+        max_i = 1
+        li = 1
+        while li < nl:
+            invariant: li >= 1 and li <= nl and max_i >= 1 and max_i < nl and len(learnt) == nl
+            decreases: nl - li
+            lv = cdcl_lit_var(learnt[li])
+            if lv >= 0 and lv < len(s.level):
+                if s.level[lv] > bt_level:
+                    bt_level = s.level[lv]
+                    max_i = li
+            li = li + 1
+        if max_i != 1:
+            tmp = learnt[1]
+            learnt[1] = learnt[max_i]
+            learnt[max_i] = tmp
+    return CdclAnalyzeRes(learnt=learnt, bt_level=bt_level)
+
+def cdcl_add_theory_clause(mut s: CdclSolver, rc: RawClause) -> bool:
+    _c = cdcl_cancel_until(mut s, 0)
+    if not cdcl_add_clause(mut s, rc):
+        return False
+    s.qhead = 0
+    confl = cdcl_propagate(mut s)
+    return confl == -1
+
+def cdcl_solve(mut s: CdclSolver) -> bool:
+    steps: int[0..50_000] = 50_000
+    while steps > 0:
+        invariant: steps >= 0 and steps <= 50_000
+        decreases: steps
+        steps = steps - 1
+        confl = cdcl_propagate(mut s)
+        if confl != -1:
+            if len(s.trail_lim) == 0:
+                return False
+            ares = cdcl_analyze(s, confl)
+            _c = cdcl_cancel_until(mut s, ares.bt_level)
+            ll = ares.learnt
+            if len(ll) == 1:
+                if not cdcl_enqueue(mut s, ll[0], -1):
+                    return False
+            elif len(ll) > 1:
+                cid = len(s.clauses)
+                u0 = ll[0]
+                s.clauses = s.clauses.append(Clause(lits=ll))
+                _e = cdcl_enqueue(mut s, u0, cid)
+            else:
+                return False
+        else:
+            next_v = 0
+            nv = s.num_vars
+            if nv >= 1:
+                vi = 1
+                while vi <= nv and vi < len(s.assigns) and next_v == 0:
+                    invariant: vi >= 1 and vi <= nv + 1
+                    decreases: nv + 1 - vi
+                    if s.assigns[vi] == 0:
+                        next_v = vi
+                    vi = vi + 1
+            if next_v == 0:
+                return True
+            s.trail_lim = s.trail_lim.append(len(s.trail))
+            _e = cdcl_enqueue(mut s, next_v, -1)
+    return False
+
+# ---------------------------------------------------------------------------
+# LIA Theory Solver: Simplex + Branch-and-Bound + Connected Components
+# ---------------------------------------------------------------------------
+
+entity SoloBound:
+    has_lo: bool
+    lo: int
+    lo_lit: int
+    has_hi: bool
+    hi: int
+    hi_lit: int
+
+entity SimplexModelRes:
+    res: LIAResult
+    q_model: map[str, Rat]
+
+def merge_core(a: list[int], b: list[int]) -> list[int]:
+    seen: map[int, bool] = {}
+    out: list[int] = []
+    for x in a:
+        if x != 0 and not (x in seen):
+            seen[x] = True
+            out = out.append(x)
+    for x in b:
+        if x != 0 and not (x in seen):
+            seen[x] = True
+            out = out.append(x)
+    return out
+
+def solve_simplex_model(tagged: list[TaggedAtom]) -> SimplexModelRes:
+    empty_q: map[str, Rat] = {}
+    empty_m: map[str, int] = {}
+    var_set: map[str, bool] = {}
+    multi: list[TaggedAtom] = []
+    single: list[TaggedAtom] = []
+
+    for ta in tagged:
+        a = atom_normalized(ta.atom)
+        nz: int[0..2] = 0
+        for k in a.coeffs.keys():
+            if map_get_int(a.coeffs, k) != 0 and nz < 2:
+                nz = nz + 1
+        if nz == 0:
+            if a.bound < 0:
+                core: list[int] = []
+                if ta.lit_id != 0:
+                    core = core.append(ta.lit_id)
+                return SimplexModelRes(res=LIAResult(status="UNSAT", model=empty_m, core=core, explain="constant false"), q_model=empty_q)
+        else:
+            for k in a.coeffs.keys():
+                if map_get_int(a.coeffs, k) != 0:
+                    var_set[k] = True
+            if nz == 1:
+                single = single.append(TaggedAtom(lit_id=ta.lit_id, atom=a))
+            else:
+                multi = multi.append(TaggedAtom(lit_id=ta.lit_id, atom=a))
+
+    prob_vars: list[str] = []
+    for k in var_set.keys():
+        prob_vars = prob_vars.append(k)
+    prob_vars = sort_strings(prob_vars)
+
+    num_prob = len(prob_vars)
+    num_slack = len(multi)
+    if num_prob > 200 or num_slack > 200:
+        return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex problem too large"), q_model=empty_q)
+    total_vars: int[0..400] = num_prob + num_slack
+    if total_vars == 0:
+        return SimplexModelRes(res=LIAResult(status="SAT", model=empty_m, core=[], explain=""), q_model=empty_q)
+
+    var_idx: map[str, int] = {}
+    pi = 0
+    while pi < num_prob:
+        invariant: pi >= 0 and pi <= num_prob and len(prob_vars) == num_prob
+        decreases: num_prob - pi
+        var_idx[prob_vars[pi]] = pi
+        pi = pi + 1
+
+    has_l: list[bool] = []
+    has_u: list[bool] = []
+    lo: list[Rat] = []
+    hi: list[Rat] = []
+    reason_l: list[int] = []
+    reason_u: list[int] = []
+    val: list[Rat] = []
+    z0 = rat_int(0)
+    ii = 0
+    while ii < total_vars:
+        invariant: ii >= 0 and ii <= total_vars and len(has_l) == ii and len(has_u) == ii and len(lo) == ii and len(hi) == ii and len(reason_l) == ii and len(reason_u) == ii and len(val) == ii
+        decreases: total_vars - ii
+        has_l = has_l.append(False)
+        has_u = has_u.append(False)
+        lo = lo.append(z0)
+        hi = hi.append(z0)
+        reason_l = reason_l.append(0)
+        reason_u = reason_u.append(0)
+        val = val.append(z0)
+        ii = ii + 1
+
+    # Process unary bounds on problem variables
+    for ta in single:
+        for vn in ta.atom.coeffs.keys():
+            coef = map_get_int(ta.atom.coeffs, vn)
+            if coef != 0 and (vn in var_idx):
+                vi = var_idx[vn]
+                if vi >= 0 and vi < total_vars:
+                    if coef > 0:
+                        ub = floor_div(ta.atom.bound, coef)
+                        r = rat_int(ub)
+                        if r.ovf:
+                            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="unary bound overflow"), q_model=empty_q)
+                        if not has_u[vi] or rat_cmp(r, hi[vi]) < 0:
+                            has_u[vi] = True
+                            hi[vi] = r
+                            reason_u[vi] = ta.lit_id
+                    elif coef < 0 and coef >= -9223372036854775807:
+                        neg_ub = floor_div(ta.atom.bound, 0 - coef)
+                        if neg_ub < -9223372036854775807:
+                            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="unary bound overflow"), q_model=empty_q)
+                        r = rat_int(0 - neg_ub)
+                        if not has_l[vi] or rat_cmp(r, lo[vi]) > 0:
+                            has_l[vi] = True
+                            lo[vi] = r
+                            reason_l[vi] = ta.lit_id
+
+    # Check trivial unary contradictions and initialize problem variable values
+    ui = 0
+    while ui < num_prob:
+        invariant: ui >= 0 and ui <= num_prob and len(has_l) == total_vars and len(has_u) == total_vars and len(lo) == total_vars and len(hi) == total_vars and len(val) == total_vars and len(reason_l) == total_vars and len(reason_u) == total_vars
+        decreases: num_prob - ui
+        if has_l[ui] and has_u[ui] and rat_cmp(lo[ui], hi[ui]) > 0:
+            c1: list[int] = [reason_l[ui]]
+            c2: list[int] = [reason_u[ui]]
+            return SimplexModelRes(res=LIAResult(status="UNSAT", model=empty_m, core=merge_core(c1, c2), explain="unary contradiction"), q_model=empty_q)
+        if has_l[ui]:
+            val[ui] = lo[ui]
+        elif has_u[ui]:
+            val[ui] = hi[ui]
+        else:
+            val[ui] = z0
+        ui = ui + 1
+
+    if num_slack == 0:
+        out_q: map[str, Rat] = {}
+        out_m: map[str, int] = {}
+        mi = 0
+        while mi < num_prob:
+            invariant: mi >= 0 and mi <= num_prob and len(val) == total_vars and len(prob_vars) == num_prob
+            decreases: num_prob - mi
+            out_q[prob_vars[mi]] = val[mi]
+            out_m[prob_vars[mi]] = val[mi].num
+            mi = mi + 1
+        return SimplexModelRes(res=LIAResult(status="SAT", model=out_m, core=[], explain=""), q_model=out_q)
+
+    # Build flat Simplex tableau: tab[r * total_vars + j]
+    is_basic: list[bool] = []
+    basic_row: list[int] = []
+    bi = 0
+    while bi < total_vars:
+        invariant: bi >= 0 and bi <= total_vars and len(is_basic) == bi and len(basic_row) == bi
+        decreases: total_vars - bi
+        is_basic = is_basic.append(False)
+        basic_row = basic_row.append(-1)
+        bi = bi + 1
+
+    row_var: list[int] = []
+    ns_b: int[1..200] = num_slack
+    tv_b: int[1..400] = total_vars
+    tab_size = ns_b * tv_b
+    tab: list[Rat] = []
+    ti = 0
+    while ti < tab_size:
+        invariant: ti >= 0 and ti <= tab_size and len(tab) == ti
+        decreases: tab_size - ti
+        tab = tab.append(z0)
+        ti = ti + 1
+
+    r: int[0..200] = 0
+    while r < num_slack:
+        invariant: r >= 0 and r <= num_slack and len(row_var) == r and len(tab) == tab_size and len(is_basic) == total_vars and len(basic_row) == total_vars and len(has_u) == total_vars and len(hi) == total_vars and len(reason_u) == total_vars and len(val) == total_vars and len(multi) == num_slack
+        decreases: num_slack - r
+        s_id = num_prob + r
+        is_basic[s_id] = True
+        basic_row[s_id] = r
+        row_var = row_var.append(s_id)
+        has_u[s_id] = True
+        hr = rat_int(multi[r].atom.bound)
+        if hr.ovf:
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="slack bound overflow"), q_model=empty_q)
+        hi[s_id] = hr
+        reason_u[s_id] = multi[r].lit_id
+        sm = z0
+        for vn in multi[r].atom.coeffs.keys():
+            coef = map_get_int(multi[r].atom.coeffs, vn)
+            if coef != 0 and (vn in var_idx):
+                j = var_idx[vn]
+                if j >= 0 and j < total_vars:
+                    cr = rat_int(coef)
+                    cell = mat_idx(r, tv_b, j)
+                    if cell >= 0 and cell < len(tab):
+                        tab[cell] = cr
+                    sm = rat_add(sm, rat_mul(cr, val[j]))
+                    if sm.ovf:
+                        return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="tableau init overflow"), q_model=empty_q)
+        val[s_id] = sm
+        r = r + 1
+
+    # General Simplex Loop with Bland's Rule
+    iter_left: int[0..2000] = 2000
+    while iter_left > 0:
+        invariant: iter_left >= 0 and iter_left <= 2000 and len(tab) == tab_size and len(is_basic) == total_vars and len(basic_row) == total_vars and len(row_var) == num_slack and len(has_l) == total_vars and len(has_u) == total_vars and len(lo) == total_vars and len(hi) == total_vars and len(val) == total_vars and len(reason_l) == total_vars and len(reason_u) == total_vars and len(prob_vars) == num_prob
+        decreases: iter_left
+        iter_left = iter_left - 1
+
+        pivot_var = -1
+        need_inc = False
+        v = 0
+        while v < total_vars and pivot_var == -1:
+            invariant: v >= 0 and v <= total_vars and pivot_var >= -1 and pivot_var < total_vars
+            decreases: total_vars - v
+            if is_basic[v]:
+                if has_l[v]:
+                    cm = rat_cmp(val[v], lo[v])
+                    if cm == 2:
+                        return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="rat cmp overflow"), q_model=empty_q)
+                    if cm < 0:
+                        pivot_var = v
+                        need_inc = True
+                if pivot_var == -1 and has_u[v]:
+                    cm = rat_cmp(val[v], hi[v])
+                    if cm == 2:
+                        return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="rat cmp overflow"), q_model=empty_q)
+                    if cm > 0:
+                        pivot_var = v
+                        need_inc = False
+            v = v + 1
+
+        if pivot_var < 0 or pivot_var >= total_vars:
+            out_q: map[str, Rat] = {}
+            mi = 0
+            while mi < num_prob:
+                invariant: mi >= 0 and mi <= num_prob
+                decreases: num_prob - mi
+                out_q[prob_vars[mi]] = val[mi]
+                mi = mi + 1
+            return SimplexModelRes(res=LIAResult(status="SAT", model=empty_m, core=[], explain=""), q_model=out_q)
+
+        pr_raw = basic_row[pivot_var]
+        if pr_raw < 0 or pr_raw >= num_slack:
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="invalid basic row"), q_model=empty_q)
+        pr: int[0..200] = pr_raw
+
+        pivot_col = -1
+        col: int[0..400] = 0
+        while col < total_vars and pivot_col == -1:
+            invariant: col >= 0 and col <= total_vars and pivot_col >= -1 and pivot_col < total_vars
+            decreases: total_vars - col
+            if not is_basic[col]:
+                cidx = mat_idx(pr, tv_b, col)
+                if cidx >= 0 and cidx < len(tab):
+                    aij = tab[cidx]
+                    if aij.num != 0:
+                        if need_inc:
+                            if aij.num > 0 and (not has_u[col] or rat_cmp(val[col], hi[col]) < 0):
+                                pivot_col = col
+                            elif aij.num < 0 and (not has_l[col] or rat_cmp(val[col], lo[col]) > 0):
+                                pivot_col = col
+                        else:
+                            if aij.num > 0 and (not has_l[col] or rat_cmp(val[col], lo[col]) > 0):
+                                pivot_col = col
+                            elif aij.num < 0 and (not has_u[col] or rat_cmp(val[col], hi[col]) < 0):
+                                pivot_col = col
+            col = col + 1
+
+        if pivot_col < 0 or pivot_col >= total_vars:
+            core: list[int] = []
+            if need_inc and reason_l[pivot_var] != 0:
+                core = core.append(reason_l[pivot_var])
+            elif not need_inc and reason_u[pivot_var] != 0:
+                core = core.append(reason_u[pivot_var])
+            fc: int[0..400] = 0
+            while fc < total_vars:
+                invariant: fc >= 0 and fc <= total_vars
+                decreases: total_vars - fc
+                if not is_basic[fc]:
+                    fidx = mat_idx(pr, tv_b, fc)
+                    if fidx >= 0 and fidx < len(tab):
+                        aij = tab[fidx]
+                        if aij.num != 0:
+                            if need_inc:
+                                if aij.num > 0 and reason_u[fc] != 0:
+                                    core = core.append(reason_u[fc])
+                                elif aij.num < 0 and reason_l[fc] != 0:
+                                    core = core.append(reason_l[fc])
+                            else:
+                                if aij.num > 0 and reason_l[fc] != 0:
+                                    core = core.append(reason_l[fc])
+                                elif aij.num < 0 and reason_u[fc] != 0:
+                                    core = core.append(reason_u[fc])
+                fc = fc + 1
+            return SimplexModelRes(res=LIAResult(status="UNSAT", model=empty_m, core=merge_core(core, []), explain="simplex infeasible"), q_model=empty_q)
+
+        pc: int[0..400] = pivot_col
+        pv_b: int[0..400] = pivot_var
+        target = hi[pv_b]
+        if need_inc:
+            target = lo[pv_b]
+        rc_idx = mat_idx(pr, tv_b, pc)
+        if rc_idx < 0 or rc_idx >= len(tab):
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="tableau index"), q_model=empty_q)
+        a_rc = tab[rc_idx]
+        theta = rat_div(rat_sub(target, val[pv_b]), a_rc)
+        if theta.ovf:
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex theta overflow"), q_model=empty_q)
+
+        val[pv_b] = target
+        val[pc] = rat_add(val[pc], theta)
+        if val[pc].ovf:
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex val overflow"), q_model=empty_q)
+
+        k: int[0..200] = 0
+        while k < num_slack:
+            invariant: k >= 0 and k <= num_slack and len(val) == total_vars and len(row_var) == num_slack and len(tab) == tab_size
+            decreases: num_slack - k
+            if k != pr:
+                bk = row_var[k]
+                kc_idx = mat_idx(k, tv_b, pc)
+                if kc_idx >= 0 and kc_idx < len(tab):
+                    akc = tab[kc_idx]
+                    if akc.num != 0 and bk >= 0 and bk < total_vars:
+                        nv = rat_add(val[bk], rat_mul(akc, theta))
+                        if nv.ovf:
+                            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex basic update overflow"), q_model=empty_q)
+                        val[bk] = nv
+            k = k + 1
+
+        inv_arc = rat_inv(a_rc)
+        neg_inv = rat_neg(inv_arc)
+        if inv_arc.ovf or neg_inv.ovf:
+            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex inv overflow"), q_model=empty_q)
+
+        tab[rc_idx] = z0
+        j: int[0..400] = 0
+        while j < total_vars:
+            invariant: j >= 0 and j <= total_vars and len(tab) == tab_size
+            decreases: total_vars - j
+            if j != pv_b and j != pc and not is_basic[j]:
+                rj_idx = mat_idx(pr, tv_b, j)
+                if rj_idx >= 0 and rj_idx < len(tab):
+                    nr = rat_mul(tab[rj_idx], neg_inv)
+                    if nr.ovf:
+                        return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex row scale overflow"), q_model=empty_q)
+                    tab[rj_idx] = nr
+            j = j + 1
+        rv_idx = mat_idx(pr, tv_b, pv_b)
+        if rv_idx >= 0 and rv_idx < len(tab):
+            tab[rv_idx] = inv_arc
+
+        k2: int[0..200] = 0
+        while k2 < num_slack:
+            invariant: k2 >= 0 and k2 <= num_slack and len(tab) == tab_size
+            decreases: num_slack - k2
+            if k2 != pr:
+                k2c = mat_idx(k2, tv_b, pc)
+                if k2c >= 0 and k2c < len(tab):
+                    coeff = tab[k2c]
+                    if coeff.num != 0:
+                        tab[k2c] = z0
+                        j2: int[0..400] = 0
+                        while j2 < total_vars:
+                            invariant: j2 >= 0 and j2 <= total_vars and len(tab) == tab_size
+                            decreases: total_vars - j2
+                            if j2 != pc:
+                                prj2 = mat_idx(pr, tv_b, j2)
+                                k2j2 = mat_idx(k2, tv_b, j2)
+                                if prj2 >= 0 and prj2 < len(tab) and k2j2 >= 0 and k2j2 < len(tab):
+                                    trj = tab[prj2]
+                                    if trj.num != 0:
+                                        nv = rat_add(tab[k2j2], rat_mul(coeff, trj))
+                                        if nv.ovf:
+                                            return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex subst overflow"), q_model=empty_q)
+                                        tab[k2j2] = nv
+                            j2 = j2 + 1
+            k2 = k2 + 1
+
+        is_basic[pv_b] = False
+        basic_row[pv_b] = -1
+        is_basic[pc] = True
+        basic_row[pc] = pr
+        row_var[pr] = pc
+
+    return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="simplex pivot limit"), q_model=empty_q)
+
+entity BnBState:
+    budget: int
+
+def solve_lia_bnb(tagged: list[TaggedAtom], mut st: BnBState, fuel: SmtFuel) -> LIAResult:
+    empty_m: map[str, int] = {}
+    if fuel <= 0 or st.budget <= 0:
+        return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="BnB budget exceeded")
+    st.budget = st.budget - 1
+
+    sres = solve_simplex_model(tagged)
+    if sres.res.status != "SAT":
+        return sres.res
+
+    ks: list[str] = []
+    for k in sres.q_model.keys():
+        ks = ks.append(k)
+    ks = sort_strings(ks)
+
+    frac_var = ""
+    frac_val = rat_int(0)
+    for k in ks:
+        if frac_var == "" and (k in sres.q_model):
+            r = sres.q_model[k]
+            if not rat_is_int(r):
+                frac_var = k
+                frac_val = r
+
+    if frac_var == "":
+        im: map[str, int] = {}
+        for k in ks:
+            if k in sres.q_model:
+                im[k] = sres.q_model[k].num
+        return LIAResult(status="SAT", model=im, core=[], explain="")
+
+    fl = rat_floor(frac_val)
+    if not fl.ok or fl.val >= 9223372036854775806 or fl.val <= -9223372036854775806:
+        return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="branch bound overflow")
+    ce = fl.val + 1
+
+    lc: map[str, int] = {}
+    lc[frac_var] = 1
+    left: list[TaggedAtom] = []
+    for ta in tagged:
+        left = left.append(ta)
+    left = left.append(TaggedAtom(lit_id=0, atom=LinearAtom(coeffs=lc, bound=fl.val)))
+    lres = solve_lia_bnb(left, mut st, fuel - 1)
+    if lres.status == "SAT":
+        return lres
+
+    rc: map[str, int] = {}
+    rc[frac_var] = -1
+    right: list[TaggedAtom] = []
+    for ta in tagged:
+        right = right.append(ta)
+    right = right.append(TaggedAtom(lit_id=0, atom=LinearAtom(coeffs=rc, bound=0 - ce)))
+    rres = solve_lia_bnb(right, mut st, fuel - 1)
+    if rres.status == "SAT":
+        return rres
+
+    if lres.status == "UNSAT" and rres.status == "UNSAT":
+        return LIAResult(status="UNSAT", model=empty_m, core=merge_core(lres.core, rres.core), explain="BnB infeasible")
+    if lres.status == "UNKNOWN":
+        return lres
+    return rres
+
+def all_comp_lits(comp: list[TaggedAtom]) -> list[int]:
+    core: list[int] = []
+    for ta in comp:
+        if ta.lit_id != 0:
+            core = core.append(ta.lit_id)
+    return core
+
+def interval_refute(comp: list[TaggedAtom], bounds: map[str, Interval]) -> bool:
+    for ta in comp:
+        a = ta.atom
+        min_v = 0
+        ok = True
+        half_c = 0
+        for k in a.coeffs.keys():
+            c = map_get_int(a.coeffs, k)
+            if c != 0:
+                if k == "#int64_half":
+                    half_c = c
+                elif k in bounds:
+                    iv = bounds[k]
+                    if c > 0 and iv.has_lo:
+                        p = mul_checked(c, iv.lo)
+                        if not p.ok:
+                            ok = False
+                        else:
+                            s = add_checked(min_v, p.val)
+                            if not s.ok:
+                                ok = False
+                            else:
+                                min_v = s.val
+                    elif c < 0 and iv.has_hi:
+                        p = mul_checked(c, iv.hi)
+                        if not p.ok:
+                            ok = False
+                        else:
+                            s = add_checked(min_v, p.val)
+                            if not s.ok:
+                                ok = False
+                            else:
+                                min_v = s.val
+                    else:
+                        ok = False
+                else:
+                    ok = False
+        if ok:
+            if half_c == 0:
+                if min_v > a.bound:
+                    return True
+            elif half_c == -2:
+                # min_v + 2^63 > a.bound
+                s1 = add_checked(min_v, 4611686018427387904)
+                if not s1.ok:
+                    return True
+                s2 = add_checked(s1.val, 4611686018427387904)
+                if not s2.ok or s2.val > a.bound:
+                    return True
+            elif half_c == 2:
+                # min_v - 2^63 > a.bound
+                s1 = add_checked(min_v, -4611686018427387904)
+                if s1.ok:
+                    s2 = add_checked(s1.val, -4611686018427387904)
+                    if s2.ok and s2.val > a.bound:
+                        return True
+    return False
+
+def scale_1e12(v: int[-9_223_372..9_223_372]) -> int:
+    return v * 1_000_000_000_000
+
+def scaled_sat_fallback(comp: list[TaggedAtom]) -> LIAResult:
+    empty_m: map[str, int] = {}
+    has_big = False
+    for ta in comp:
+        b = ta.atom.bound
+        if b > 1_000_000_000_000 or b < -1_000_000_000_000:
+            has_big = True
+    if not has_big:
+        return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="no big bounds")
+    scaled: list[TaggedAtom] = []
+    for ta in comp:
+        b = ta.atom.bound
+        sb = b
+        if len(ta.atom.coeffs) == 1 and ("#int64_half" in ta.atom.coeffs):
+            if b < 0:
+                sb = -4_611_686
+            else:
+                sb = 4_611_686
+        elif b > 1_000_000_000_000 or b < -1_000_000_000_000:
+            sb = floor_div(b, 1_000_000_000_000)
+        scaled = scaled.append(TaggedAtom(lit_id=ta.lit_id, atom=LinearAtom(coeffs=ta.atom.coeffs, bound=sb)))
+    st = BnBState(budget=200)
+    sres = solve_lia_bnb(scaled, mut st, 32)
+    if sres.status != "SAT":
+        return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="scaled solve did not find SAT")
+    cand: map[str, int] = {}
+    for k in sres.model.keys():
+        if k == "#int64_half":
+            cand[k] = -4611686018427387904
+        else:
+            v = map_get_int(sres.model, k)
+            if v >= -9_223_372 and v <= 9_223_372:
+                cand[k] = scale_1e12(v)
+            else:
+                cand[k] = v
+    for ta in comp:
+        if not atom_eval(ta.atom, cand):
+            return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="scaled candidate failed validation")
+    return LIAResult(status="SAT", model=cand, core=[], explain="scaled model verified")
+
+def check_lia_component(comp: list[TaggedAtom]) -> LIAResult:
+    empty_m: map[str, int] = {}
+    raw: list[LinearAtom] = []
+    for ta in comp:
+        raw = raw.append(ta.atom)
+    oct = octagon_analyze(raw)
+    if oct.unsat:
+        sres = solve_simplex_model(comp)
+        if sres.res.status == "UNSAT":
+            return sres.res
+        return LIAResult(status="UNSAT", model=empty_m, core=all_comp_lits(comp), explain=oct.explain)
+    if interval_refute(comp, oct.bounds):
+        return LIAResult(status="UNSAT", model=empty_m, core=all_comp_lits(comp), explain="interval bound refutation")
+    st = BnBState(budget=400)
+    res = solve_lia_bnb(comp, mut st, 64)
+    if res.status == "UNKNOWN":
+        fb = scaled_sat_fallback(comp)
+        if fb.status == "SAT":
+            return fb
+    return res
+
+def check_lia(tagged: list[TaggedAtom]) -> LIAResult:
+    empty_m: map[str, int] = {}
+    multi_var: map[str, bool] = {}
+    kept: list[TaggedAtom] = []
+
+    for ta in tagged:
+        a = atom_normalized(ta.atom)
+        if len(a.coeffs) == 0:
+            if a.bound < 0:
+                core: list[int] = []
+                if ta.lit_id != 0:
+                    core = core.append(ta.lit_id)
+                return LIAResult(status="UNSAT", model=empty_m, core=core, explain="constant false")
+        else:
+            if len(a.coeffs) > 1:
+                for k in a.coeffs.keys():
+                    multi_var[k] = True
+            kept = kept.append(TaggedAtom(lit_id=ta.lit_id, atom=a))
+
+    solo: map[str, SoloBound] = {}
+    filtered: list[TaggedAtom] = []
+    for ta in kept:
+        a = ta.atom
+        is_solo = False
+        if len(a.coeffs) == 1:
+            vn = ""
+            coef = 0
+            for k in a.coeffs.keys():
+                vn = k
+                coef = map_get_int(a.coeffs, k)
+            if not (vn in multi_var) and coef >= -9223372036854775807 and a.bound >= -9223372036854775807:
+                sb = SoloBound(has_lo=False, lo=0, lo_lit=0, has_hi=False, hi=0, hi_lit=0)
+                if vn in solo:
+                    sb = solo[vn]
+                if coef > 0:
+                    ub = floor_div(a.bound, coef)
+                    if not sb.has_hi or ub < sb.hi:
+                        sb.has_hi = True
+                        sb.hi = ub
+                        sb.hi_lit = ta.lit_id
+                elif coef < 0:
+                    lb = ceil_div(0 - a.bound, 0 - coef)
+                    if not sb.has_lo or lb > sb.lo:
+                        sb.has_lo = True
+                        sb.lo = lb
+                        sb.lo_lit = ta.lit_id
+                solo[vn] = sb
+                is_solo = True
+        if not is_solo:
+            filtered = filtered.append(ta)
+
+    solo_model: map[str, int] = {}
+    for vn in solo.keys():
+        if vn in solo:
+            sb = solo[vn]
+            if sb.has_lo and sb.has_hi and sb.lo > sb.hi:
+                core: list[int] = []
+                if sb.lo_lit != 0:
+                    core = core.append(sb.lo_lit)
+                if sb.hi_lit != 0 and sb.hi_lit != sb.lo_lit:
+                    core = core.append(sb.hi_lit)
+                return LIAResult(status="UNSAT", model=empty_m, core=core, explain="contradictory solo bounds")
+            if sb.has_lo and sb.has_hi:
+                if sb.lo <= 0 and 0 <= sb.hi:
+                    solo_model[vn] = 0
+                else:
+                    solo_model[vn] = sb.lo
+            elif sb.has_lo:
+                if sb.lo <= 0:
+                    solo_model[vn] = 0
+                else:
+                    solo_model[vn] = sb.lo
+            elif sb.has_hi:
+                if sb.hi >= 0:
+                    solo_model[vn] = 0
+                else:
+                    solo_model[vn] = sb.hi
+            else:
+                solo_model[vn] = 0
+
+    if len(filtered) == 0:
+        return LIAResult(status="SAT", model=solo_model, core=[], explain="")
+
+    nf = len(filtered)
+    parent: list[int] = []
+    pi = 0
+    while pi < nf:
+        invariant: pi >= 0 and pi <= nf and len(parent) == pi
+        decreases: nf - pi
+        parent = parent.append(pi)
+        pi = pi + 1
+
+    first_by_var: map[str, int] = {}
+    ai = 0
+    while ai < nf:
+        invariant: ai >= 0 and ai <= nf and len(parent) == nf
+        decreases: nf - ai
+        ta = filtered[ai]
+        for vn in ta.atom.coeffs.keys():
+            if vn != "#int64_half":
+                if vn in first_by_var:
+                    ra = first_by_var[vn]
+                    rb = ai
+                    h1: int[0..1024] = 1024
+                    while ra >= 0 and ra < nf and parent[ra] != ra and h1 > 0:
+                        invariant: h1 >= 0 and h1 <= 1024 and len(parent) == nf
+                        decreases: h1
+                        ra = parent[ra]
+                        h1 = h1 - 1
+                    h2: int[0..1024] = 1024
+                    while rb >= 0 and rb < nf and parent[rb] != rb and h2 > 0:
+                        invariant: h2 >= 0 and h2 <= 1024 and len(parent) == nf
+                        decreases: h2
+                        rb = parent[rb]
+                        h2 = h2 - 1
+                    if ra != rb and ra >= 0 and ra < nf and rb >= 0 and rb < nf:
+                        parent[ra] = rb
+                else:
+                    first_by_var[vn] = ai
+        ai = ai + 1
+
+    pin_atoms: list[TaggedAtom] = []
+    for ta in filtered:
+        if len(ta.atom.coeffs) == 1 and ("#int64_half" in ta.atom.coeffs):
+            pin_atoms = pin_atoms.append(ta)
+
+    groups: map[int, list[TaggedAtom]] = {}
+    roots: list[int] = []
+    gi = 0
+    while gi < nf:
+        invariant: gi >= 0 and gi <= nf and len(parent) == nf
+        decreases: nf - gi
+        r = gi
+        h: int[0..1024] = 1024
+        while r >= 0 and r < nf and parent[r] != r and h > 0:
+            invariant: h >= 0 and h <= 1024 and len(parent) == nf
+            decreases: h
+            r = parent[r]
+            h = h - 1
+        if r in groups:
+            groups[r] = groups[r].append(filtered[gi])
+        else:
+            roots = roots.append(r)
+            gl: list[TaggedAtom] = [filtered[gi]]
+            groups[r] = gl
+        gi = gi + 1
+
+    merged: map[str, int] = {}
+    for k in solo_model.keys():
+        merged[k] = map_get_int(solo_model, k)
+    has_unknown = False
+    unk_expl = ""
+    for r in roots:
+        if r in groups:
+            comp = groups[r]
+            uses_half = False
+            for ta in comp:
+                if "#int64_half" in ta.atom.coeffs:
+                    uses_half = True
+            if uses_half:
+                for pa in pin_atoms:
+                    comp = comp.append(pa)
+            cres = check_lia_component(comp)
+            if cres.status == "UNSAT":
+                return cres
+            if cres.status == "UNKNOWN":
+                has_unknown = True
+                unk_expl = cres.explain
+            else:
+                for k in cres.model.keys():
+                    merged[k] = map_get_int(cres.model, k)
+    if has_unknown:
+        return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain=unk_expl)
+    return LIAResult(status="SAT", model=merged, core=[], explain="")
+
+# ---------------------------------------------------------------------------
+# Tseitin CNF Encoder & CDCL(LIA) Main Loop
+# ---------------------------------------------------------------------------
+
+entity AtomEntry:
+    var_id: VarCount
+    pos_atom: LinearAtom
+
+entity TseitinEnc:
+    next_var: VarCount
+    clauses: list[RawClause]
+    bool_vars: map[str, int]
+    atom_var: map[str, int]
+    atom_flip: map[str, bool]
+    atom_list: list[AtomEntry]
+
+def ts_fresh(mut enc: TseitinEnc) -> VarCount:
+    if enc.next_var < 50_000:
+        enc.next_var = enc.next_var + 1
+    return enc.next_var
+
+def ts_get_bool(mut enc: TseitinEnc, name: str) -> int[-50_000..50_000]:
+    if name in enc.bool_vars:
+        v = enc.bool_vars[name]
+        if v >= 0 and v <= 50_000:
+            return v
+    v = ts_fresh(mut enc)
+    enc.bool_vars[name] = v
+    return v
+
+def ts_get_atom(mut enc: TseitinEnc, raw: LinearAtom) -> int[-50_000..50_000]:
+    norm = atom_normalized(raw)
+    neg = atom_normalized(atom_negate(norm))
+    if atom_can_flip_pos(norm):
+        key = atom_key(norm)
+        if key in enc.atom_var:
+            v = enc.atom_var[key]
+            if v >= 0 and v <= 50_000:
+                return v
+        v = ts_fresh(mut enc)
+        enc.atom_var[key] = v
+        enc.atom_flip[key] = False
+        nkey = atom_key(neg)
+        enc.atom_var[nkey] = v
+        enc.atom_flip[nkey] = True
+        enc.atom_list = enc.atom_list.append(AtomEntry(var_id=v, pos_atom=norm))
+        return v
+    pkey = atom_key(neg)
+    if pkey in enc.atom_var:
+        v = enc.atom_var[pkey]
+        if v >= 0 and v <= 50_000:
+            if pkey in enc.atom_flip and enc.atom_flip[pkey]:
+                return v
+            return 0 - v
+    v = ts_fresh(mut enc)
+    enc.atom_var[pkey] = v
+    enc.atom_flip[pkey] = False
+    nkey = atom_key(norm)
+    enc.atom_var[nkey] = v
+    enc.atom_flip[nkey] = True
+    enc.atom_list = enc.atom_list.append(AtomEntry(var_id=v, pos_atom=neg))
+    return 0 - v
+
+def rc1(a: int) -> RawClause:
+    return RawClause(lits=[RawLit(lit=a)])
+
+def rc2(a: int, b: int) -> RawClause:
+    return RawClause(lits=[RawLit(lit=a), RawLit(lit=b)])
+
+def ts_encode(ar: ExprArena, mut enc: TseitinEnc, eid: int, fuel: SmtFuel) -> int[-50_000..50_000]:
+    if fuel <= 0 or eid < 0 or eid >= len(ar.nodes):
+        v = ts_fresh(mut enc)
+        enc.clauses = enc.clauses.append(rc1(v))
+        return v
+    nd = ar.nodes[eid]
+    if nd.kind == "const":
+        v = ts_fresh(mut enc)
+        if nd.bval:
+            enc.clauses = enc.clauses.append(rc1(v))
+        else:
+            enc.clauses = enc.clauses.append(rc1(0 - v))
+        return v
+    if nd.kind == "var":
+        return ts_get_bool(mut enc, nd.name)
+    if nd.kind == "atom":
+        la = load_atom(nd.atom)
+        if len(la.coeffs) == 0:
+            v = ts_fresh(mut enc)
+            if la.bound >= 0:
+                enc.clauses = enc.clauses.append(rc1(v))
+            else:
+                enc.clauses = enc.clauses.append(rc1(0 - v))
+            return v
+        return ts_get_atom(mut enc, la)
+    if nd.kind == "not":
+        inner = ts_encode(ar, mut enc, nd.inner, fuel - 1)
+        return 0 - inner
+    if nd.kind == "and":
+        if len(nd.args) == 0:
+            v = ts_fresh(mut enc)
+            enc.clauses = enc.clauses.append(rc1(v))
+            return v
+        if len(nd.args) == 1:
+            return ts_encode(ar, mut enc, nd.args[0].id, fuel - 1)
+        g = ts_fresh(mut enc)
+        big: list[RawLit] = [RawLit(lit=g)]
+        for sub in nd.args:
+            sl = ts_encode(ar, mut enc, sub.id, fuel - 1)
+            enc.clauses = enc.clauses.append(rc2(0 - g, sl))
+            big = big.append(RawLit(lit=0 - sl))
+        enc.clauses = enc.clauses.append(RawClause(lits=big))
+        return g
+    if nd.kind == "or":
+        if len(nd.args) == 0:
+            v = ts_fresh(mut enc)
+            enc.clauses = enc.clauses.append(rc1(0 - v))
+            return v
+        if len(nd.args) == 1:
+            return ts_encode(ar, mut enc, nd.args[0].id, fuel - 1)
+        g = ts_fresh(mut enc)
+        big: list[RawLit] = [RawLit(lit=0 - g)]
+        for sub in nd.args:
+            sl = ts_encode(ar, mut enc, sub.id, fuel - 1)
+            enc.clauses = enc.clauses.append(rc2(g, 0 - sl))
+            big = big.append(RawLit(lit=sl))
+        enc.clauses = enc.clauses.append(RawClause(lits=big))
+        return g
+    v = ts_fresh(mut enc)
+    enc.clauses = enc.clauses.append(rc1(v))
+    return v
+
+def flatten_and_top(ar: ExprArena, eid: int, mut acc: IdAcc, fuel: SmtFuel) -> int:
+    if fuel <= 0 or eid < 0 or eid >= len(ar.nodes):
+        return 0
+    nd = ar.nodes[eid]
+    if nd.kind == "and":
+        for sub in nd.args:
+            _r = flatten_and_top(ar, sub.id, mut acc, fuel - 1)
+        return 0
+    acc.items = acc.items.append(eid)
+    return 0
+
+def check_sat(ar: ExprArena, root_id: int) -> SolveResult:
+    empty_im: map[str, int] = {}
+    empty_bm: map[str, bool] = {}
+
+    acc = IdAcc(items=[])
+    _fl = flatten_and_top(ar, root_id, mut acc, 256)
+    top_atoms: list[LinearAtom] = []
+    for cid in acc.items:
+        if cid >= 0 and cid < len(ar.nodes):
+            nd = ar.nodes[cid]
+            if nd.kind == "const" and not nd.bval:
+                return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain="boolean constant false", theory_hits=0)
+            if nd.kind == "atom":
+                top_atoms = top_atoms.append(atom_normalized(load_atom(nd.atom)))
+    if len(top_atoms) > 0:
+        oct = octagon_analyze(top_atoms)
+        if oct.unsat:
+            return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain=oct.explain, theory_hits=0)
+
+    enc = TseitinEnc(next_var=0, clauses=[], bool_vars={}, atom_var={}, atom_flip={}, atom_list=[])
+    root_lit = ts_encode(ar, mut enc, root_id, 512)
+    enc.clauses = enc.clauses.append(rc1(root_lit))
+
+    solver = cdcl_new(enc.next_var)
+    for cl in enc.clauses:
+        if not cdcl_add_clause(mut solver, cl):
+            return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain="CDCL level-0 contradiction", theory_hits=0)
+
+    needs_pin = False
+    for ae in enc.atom_list:
+        if "#int64_half" in ae.pos_atom.coeffs:
+            needs_pin = True
+    pin_c1: map[str, int] = {}
+    pin_c1["#int64_half"] = 1
+    pin_c2: map[str, int] = {}
+    pin_c2["#int64_half"] = -1
+    pin_a1 = LinearAtom(coeffs=pin_c1, bound=-4611686018427387904)
+    pin_a2 = LinearAtom(coeffs=pin_c2, bound=4611686018427387904)
+
+    undecided: int[0..5] = 0
+    undecided_expl = ""
+    loop: int[0..500] = 0
+    while loop < 500:
+        invariant: loop >= 0 and loop <= 500 and undecided >= 0 and undecided <= 5
+        decreases: 500 - loop
+        sat = cdcl_solve(mut solver)
+        if not sat:
+            if undecided > 0:
+                return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=undecided_expl, theory_hits=loop)
+            return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain="proved UNSAT via CDCL(LIA)", theory_hits=loop)
+
+        bm: map[str, bool] = {}
+        for bname in enc.bool_vars.keys():
+            vid = map_get_int(enc.bool_vars, bname)
+            if vid >= 0 and vid < len(solver.assigns):
+                bm[bname] = solver.assigns[vid] == 1
+        tagged: list[TaggedAtom] = []
+        for ae in enc.atom_list:
+            if ae.var_id >= 0 and ae.var_id < len(solver.assigns):
+                av = solver.assigns[ae.var_id]
+                if av == 1:
+                    tagged = tagged.append(TaggedAtom(lit_id=ae.var_id, atom=ae.pos_atom))
+                elif av == -1:
+                    tagged = tagged.append(TaggedAtom(lit_id=0 - ae.var_id, atom=atom_negate(ae.pos_atom)))
+        if needs_pin:
+            tagged = tagged.append(TaggedAtom(lit_id=0, atom=pin_a1))
+            tagged = tagged.append(TaggedAtom(lit_id=0, atom=pin_a2))
+
+        lres = check_lia(tagged)
+        if lres.status == "SAT":
+            if eval_expr(ar, root_id, lres.model, bm, 512):
+                return SolveResult(status="SAT", int_model=lres.model, bool_model=bm, explain="model found by CDCL(LIA)", theory_hits=loop + 1)
+            return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="model validation mismatch", theory_hits=loop + 1)
+        elif lres.status == "UNSAT":
+            core = lres.core
+            if len(core) == 0:
+                for ta in tagged:
+                    if ta.lit_id != 0:
+                        core = core.append(ta.lit_id)
+            if len(core) == 0:
+                return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain=lres.explain, theory_hits=loop + 1)
+            block_lits: list[RawLit] = []
+            for lit in core:
+                if lit >= -50_000 and lit <= 50_000:
+                    block_lits = block_lits.append(RawLit(lit=0 - lit))
+            added = cdcl_add_theory_clause(mut solver, RawClause(lits=block_lits))
+            if not added:
+                if undecided > 0:
+                    return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=undecided_expl, theory_hits=loop + 1)
+                return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain="CDCL+LIA UNSAT", theory_hits=loop + 1)
+        else:
+            if undecided < 4:
+                undecided = undecided + 1
+            else:
+                return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=lres.explain, theory_hits=loop + 1)
+            undecided_expl = lres.explain
+            block_lits: list[RawLit] = []
+            for ta in tagged:
+                if ta.lit_id >= -50_000 and ta.lit_id <= 50_000:
+                    block_lits = block_lits.append(RawLit(lit=0 - ta.lit_id))
+            if len(block_lits) == 0:
+                return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=undecided_expl, theory_hits=loop + 1)
+            added = cdcl_add_theory_clause(mut solver, RawClause(lits=block_lits))
+            if not added:
+                return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=undecided_expl, theory_hits=loop + 1)
+        loop = loop + 1
+
+    return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="DPLL(T) loop limit", theory_hits=500)
