@@ -1713,6 +1713,8 @@ def compile_machine(la: LtsAst, m: LtsMachineDecl) -> ComponentLTS:
                             ie2 = check_state_invs(la, la.states[dst_sidx], cv_names, ex.vals)
                             if ie2 != "":
                                 return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=ie2)
+                        elif tr.target_state != "END" and tr.target_state != "ERROR":
+                            return ComponentLTS(name=m.name, is_monitor=m.is_monitor, is_workflow=False, states=states, init=0, terminal=term, alphabet=alpha, edges=edges, err=f"machine {m.name}: transition {tr.action} targets undeclared state {tr.target_state}")
                         dk = machine_state_key(tr.target_state, cv_names, ex.vals)
                         dst_id = -1
                         if dk in key_map:
