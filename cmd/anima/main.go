@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/native"
-	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 	"github.com/xiongnemo/anima/internal/studio"
@@ -98,7 +98,7 @@ func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
 		return nil, err
 	}
 	src := string(raw)
-	prog, err := parser.Parse(filePath, src)
+	prog, err := loader.LoadSource(filePath, src)
 	if err != nil {
 		return nil, fmt.Errorf("parse error: %w", err)
 	}
@@ -320,7 +320,7 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
-	prog, err := parser.Parse(file, string(raw))
+	prog, err := loader.LoadSource(file, string(raw))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "parse error: %v\n", err)
 		return 1
@@ -452,7 +452,7 @@ func cmdDisasm(args []string) int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
-	prog, err := parser.Parse(file, string(raw))
+	prog, err := loader.LoadSource(file, string(raw))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1

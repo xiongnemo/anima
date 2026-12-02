@@ -1,0 +1,659 @@
+# Self-hosted, self-verified Anima core parser (PR E).
+#
+# Imports `selfhost/lexer.anm` directly via local multi-file `import`, lexes
+# Anima source files, and parses all top-level declarations (import, type,
+# entity, def, workflow, machine, monitor, port, system, model, protocol) with
+# statement/contract/field counts matching Go's `internal/parser.Parse`.
+#
+# Statically proved by Anima's verification kernels:
+# - SPARK: every token-index access is strictly in [0..len(toks)), every loop
+#   advances the token cursor with an explicit `decreases` bound, and all
+#   counters are overflow-free.
+# - Petri: ParsePipeline workflow (and imported LexPipeline) are bounded,
+#   1-safe, sound, and L4-live.
+
+import std.bytes as bytes
+import std.fs as fs
+import std.cli as cli
+import "./lexer.anm" as lex
+
+type TokPos = int[0..1_000_000]
+type CountVal = int[0..1_000_000]
+
+entity DeclSummary:
+    line: str
+    next_pos: TokPos
+
+entity SkipRes:
+    next_pos: TokPos
+
+entity ParamsRes:
+    count: CountVal
+    next_pos: TokPos
+
+workflow ParsePipeline(has_tokens: bool) -> bool:
+    verify: sound, 1_safe
+    start -> check_input:
+        ok = has_tokens
+    choice after check_input:
+        when ok -> parse_decls
+        when not ok -> empty_program
+    step parse_decls -> done:
+        return True
+    step empty_program -> done:
+        return False
+
+def tok_kind(toks: list[lex.Token], pos: TokPos, n: TokPos) -> str:
+    requires: n <= len(toks)
+    if pos >= n:
+        return "EOF"
+    return toks[pos].kind
+
+def tok_text(toks: list[lex.Token], pos: TokPos, n: TokPos) -> str:
+    requires: n <= len(toks)
+    if pos >= n:
+        return ""
+    return toks[pos].text
+
+def skip_newlines(toks: list[lex.Token], start: TokPos, n: TokPos) -> TokPos:
+    requires: start <= n
+    requires: n <= len(toks)
+    ensures: result >= start and result <= n
+    pos: TokPos = start
+    while pos < n and toks[pos].kind == "NEWLINE":
+        invariant: pos >= start and pos <= n
+        decreases: n - pos
+        pos = pos + 1
+    return pos
+
+def skip_to_eol(toks: list[lex.Token], start: TokPos, n: TokPos) -> TokPos:
+    requires: start <= n
+    requires: n <= len(toks)
+    ensures: result >= start and result <= n
+    pos: TokPos = start
+    while pos < n and toks[pos].kind != "NEWLINE" and toks[pos].kind != "EOF":
+        invariant: pos >= start and pos <= n
+        decreases: n - pos
+        pos = pos + 1
+    if pos < n and toks[pos].kind == "NEWLINE":
+        pos = pos + 1
+    return pos
+
+# Skips a balanced INDENT ... DEDENT block starting at `start` (which must be INDENT).
+def skip_block(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[TokPos, str]:
+    requires: start <= n
+    requires: n <= len(toks)
+    if start >= n or toks[start].kind != "INDENT":
+        return Err("expected indented block")
+    pos: TokPos = start + 1
+    depth: int[0..1_000_000] = 1
+    while pos < n and depth > 0:
+        invariant: pos >= start + 1 and pos <= n and depth >= 0 and depth <= 1_000_000
+        decreases: n - pos
+        k = toks[pos].kind
+        if k == "INDENT":
+            if depth >= 1_000_000:
+                return Err("block nesting depth overflow")
+            depth = depth + 1
+        elif k == "DEDENT":
+            depth = depth - 1
+        pos = pos + 1
+    if depth != 0:
+        return Err("unterminated indented block")
+    return Ok(pos)
+
+# Skips a single logical statement (header line + any immediately nested indented block).
+def skip_stmt_with_block(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[TokPos, str]:
+    requires: start <= n
+    requires: n <= len(toks)
+    pos: TokPos = skip_to_eol(toks, start, n)
+    if pos < n and toks[pos].kind == "INDENT":
+        pos = skip_block(toks, pos, n)?
+    return Ok(pos)
+
+def is_ident_like(kind: str) -> bool:
+    return kind == "IDENT" or kind == "as" or kind == "mut" or kind == "in" or kind == "not"
+
+def is_word(tok: lex.Token, w: str) -> bool:
+    return tok.kind == "IDENT" and tok.text == w
+
+def default_str_import_alias(path: str) -> str:
+    bv = bytes.from_str(path)
+    n_raw = bv.len()
+    if n_raw == 0 or n_raw > 1_000_000:
+        return path
+    n: TokPos = n_raw
+    # Check if ends with ".anm" (46, 97, 110, 109)
+    ends_anm = False
+    if n >= 4:
+        if bv.read_u8(n - 4) == 46 and bv.read_u8(n - 3) == 97 and bv.read_u8(n - 2) == 110 and bv.read_u8(n - 1) == 109:
+            ends_anm = True
+    # Check for '.' when not ending with .anm (matches Go parseImport)
+    if not ends_anm:
+        last_dot: int[-1..1_000_000] = -1
+        i: TokPos = 0
+        while i < n:
+            invariant: i >= 0 and i <= n and last_dot >= -1 and last_dot < n
+            decreases: n - i
+            if bv.read_u8(i) == 46:
+                last_dot = i
+            i = i + 1
+        if last_dot >= 0 and last_dot + 1 <= n:
+            match bv.slice(last_dot + 1, n).to_str():
+                Ok(s) -> return s
+                Err(_) -> return path
+    end_idx: TokPos = n
+    if ends_anm and n >= 4:
+        end_idx = n - 4
+    last_slash: int[-1..1_000_000] = -1
+    j: TokPos = 0
+    while j < end_idx:
+        invariant: j >= 0 and j <= end_idx and last_slash >= -1 and last_slash < end_idx
+        decreases: end_idx - j
+        if bv.read_u8(j) == 47:
+            last_slash = j
+        j = j + 1
+    start_idx: TokPos = 0
+    if last_slash >= 0 and last_slash + 1 <= end_idx:
+        start_idx = last_slash + 1
+    match bv.slice(start_idx, end_idx).to_str():
+        Ok(s) -> return s
+        Err(_) -> return path
+
+def parse_import_decl(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n:
+        return Err("truncated import declaration")
+    path = ""
+    alias = ""
+    if toks[pos].kind == "STR":
+        path = toks[pos].text
+        alias = default_str_import_alias(path)
+        pos = pos + 1
+    else:
+        if not is_ident_like(toks[pos].kind):
+            return Err(f"expected module name in import, got {toks[pos].kind}")
+        path = toks[pos].text
+        alias = toks[pos].text
+        pos = pos + 1
+        while pos + 1 < n and toks[pos].kind == ".":
+            invariant: pos >= start + 1 and pos <= n
+            decreases: n - pos
+            pos = pos + 1
+            if not is_ident_like(toks[pos].kind):
+                return Err(f"expected identifier after '.' in import, got {toks[pos].kind}")
+            seg = toks[pos].text
+            path = f"{path}.{seg}"
+            alias = seg
+            pos = pos + 1
+    if pos < n and toks[pos].kind == "as":
+        pos = pos + 1
+        if pos >= n or not is_ident_like(toks[pos].kind):
+            return Err("expected alias after 'as' in import")
+        alias = toks[pos].text
+        pos = pos + 1
+    if pos < n and toks[pos].kind != "NEWLINE" and toks[pos].kind != "EOF":
+        return Err(f"unexpected token {toks[pos].kind} after import")
+    if pos < n and toks[pos].kind == "NEWLINE":
+        pos = pos + 1
+    return Ok(DeclSummary(line=f"IMPORT {path} as {alias}", next_pos=pos))
+
+def parse_type_decl(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n or not is_ident_like(toks[pos].kind):
+        return Err("expected type name after 'type'")
+    name = toks[pos].text
+    pos = pos + 1
+    # Optional generic type params: type Foo[T] = ...
+    if pos < n and toks[pos].kind == "[":
+        bdepth: int[0..1_000_000] = 1
+        pos = pos + 1
+        while pos < n and bdepth > 0:
+            invariant: pos >= start + 1 and pos <= n and bdepth >= 0 and bdepth <= 1_000_000
+            decreases: n - pos
+            k = toks[pos].kind
+            if k == "[":
+                if bdepth < 1_000_000:
+                    bdepth = bdepth + 1
+            elif k == "]":
+                bdepth = bdepth - 1
+            pos = pos + 1
+        if bdepth != 0:
+            return Err("unclosed '[' in type declaration")
+    if pos >= n or toks[pos].kind != "=":
+        return Err(f"expected '=' in type {name}")
+    pos = skip_to_eol(toks, pos + 1, n)
+    if pos < n and toks[pos].kind == "INDENT":
+        pos = pos + 1
+        while pos < n and toks[pos].kind != "DEDENT":
+            invariant: pos >= 0 and pos <= n
+            decreases: n - pos
+            if toks[pos].kind == "NEWLINE":
+                pos = pos + 1
+            else:
+                if toks[pos].kind != "|":
+                    return Err(f"expected '|' in variant of type {name}")
+                p1: TokPos = pos + 1
+                if p1 >= n or not is_ident_like(toks[p1].kind):
+                    return Err(f"expected variant name after '|' in type {name}")
+                p2: TokPos = p1 + 1
+                next_p: TokPos = skip_to_eol(toks, p2, n)
+                if next_p <= pos or next_p > n:
+                    return Err(f"parser did not advance in type {name}")
+                pos = next_p
+        if pos >= n or toks[pos].kind != "DEDENT":
+            return Err(f"unterminated type block for {name}")
+        pos = pos + 1
+    return Ok(DeclSummary(line=f"TYPE {name}", next_pos=pos))
+
+def parse_entity_decl(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n or not is_ident_like(toks[pos].kind):
+        return Err("expected entity name after 'entity'")
+    name = toks[pos].text
+    pos = pos + 1
+    if pos >= n or toks[pos].kind != ":":
+        return Err(f"expected ':' after entity {name}")
+    pos = pos + 1
+    if pos >= n or toks[pos].kind != "NEWLINE":
+        return Err(f"expected newline after entity {name}:")
+    pos = pos + 1
+    if pos >= n or toks[pos].kind != "INDENT":
+        return Err(f"expected indented body for entity {name}")
+    pos = pos + 1
+
+    fields: CountVal = 0
+    rels: CountVal = 0
+    invs: CountVal = 0
+    while pos < n and toks[pos].kind != "DEDENT" and toks[pos].kind != "EOF":
+        invariant: pos >= start + 1 and pos <= n and fields >= 0 and fields <= 1_000_000 and rels >= 0 and rels <= 1_000_000 and invs >= 0 and invs <= 1_000_000
+        decreases: n - pos
+        k = toks[pos].kind
+        if k == "NEWLINE":
+            pos = pos + 1
+        elif is_word(toks[pos], "rel"):
+            if rels < 1_000_000:
+                rels = rels + 1
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in entity {name}")
+            pos = np
+        elif is_word(toks[pos], "invariant"):
+            if invs < 1_000_000:
+                invs = invs + 1
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in entity {name}")
+            pos = np
+        elif is_ident_like(k) and pos + 1 < n and toks[pos + 1].kind == ":":
+            if fields < 1_000_000:
+                fields = fields + 1
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in entity {name}")
+            pos = np
+        else:
+            return Err(f"unexpected token {k} in entity {name}")
+    if pos >= n or toks[pos].kind != "DEDENT":
+        return Err(f"unterminated entity {name}")
+    pos = pos + 1
+    return Ok(DeclSummary(line=f"ENTITY {name} fields={fields} rels={rels} invs={invs}", next_pos=pos))
+
+# Counts top-level comma-separated parameters inside '(' ... ')'.
+def parse_param_list(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[ParamsRes, str]:
+    requires: start <= n
+    requires: n <= len(toks)
+    if start >= n or toks[start].kind != "(":
+        return Err("expected '(' for parameter list")
+    pos: TokPos = start + 1
+    if pos < n and toks[pos].kind == ")":
+        return Ok(ParamsRes(count=0, next_pos=pos + 1))
+    count: CountVal = 1
+    pdepth: int[0..1_000_000] = 1
+    bdepth: int[0..1_000_000] = 0
+    while pos < n and pdepth > 0:
+        invariant: pos >= start + 1 and pos <= n and pdepth >= 0 and pdepth <= 1_000_000 and bdepth >= 0 and bdepth <= 1_000_000 and count >= 1 and count <= 1_000_000
+        decreases: n - pos
+        k = toks[pos].kind
+        if k == "(":
+            if pdepth < 1_000_000:
+                pdepth = pdepth + 1
+        elif k == ")":
+            pdepth = pdepth - 1
+        elif k == "[":
+            if bdepth < 1_000_000:
+                bdepth = bdepth + 1
+        elif k == "]":
+            if bdepth > 0:
+                bdepth = bdepth - 1
+        elif k == "," and pdepth == 1 and bdepth == 0:
+            # Handle optional trailing comma before ')'
+            if pos + 1 < n and toks[pos + 1].kind != ")":
+                if count < 1_000_000:
+                    count = count + 1
+        pos = pos + 1
+    if pdepth != 0:
+        return Err("unclosed '(' in parameter list")
+    return Ok(ParamsRes(count=count, next_pos=pos))
+
+def parse_def_decl(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n or not is_ident_like(toks[pos].kind):
+        return Err("expected function name after 'def'")
+    name = toks[pos].text
+    pos = pos + 1
+    # Optional generic type parameters: def foo[T](...)
+    if pos < n and toks[pos].kind == "[":
+        bdepth: int[0..1_000_000] = 1
+        pos = pos + 1
+        while pos < n and bdepth > 0:
+            invariant: pos >= start + 1 and pos <= n and bdepth >= 0 and bdepth <= 1_000_000
+            decreases: n - pos
+            k = toks[pos].kind
+            if k == "[":
+                if bdepth < 1_000_000:
+                    bdepth = bdepth + 1
+            elif k == "]":
+                bdepth = bdepth - 1
+            pos = pos + 1
+        if bdepth != 0:
+            return Err(f"unclosed '[' in def {name}")
+    pr = parse_param_list(toks, pos, n)?
+    pcount = pr.count
+    if pr.next_pos < start + 1 or pr.next_pos > n:
+        return Err(f"invalid parameter list position in def {name}")
+    pos = pr.next_pos
+
+    # Scan optional return type until ':' before NEWLINE
+    while pos < n and toks[pos].kind != "NEWLINE" and toks[pos].kind != "EOF":
+        invariant: pos >= start + 1 and pos <= n
+        decreases: n - pos
+        if toks[pos].kind == ":":
+            pos = pos + 1
+            if pos < n and toks[pos].kind == "NEWLINE":
+                pos = pos + 1
+            if pos >= n or toks[pos].kind != "INDENT":
+                return Err(f"expected indented body for def {name}")
+            return parse_def_body(toks, pos, n, name, pcount)
+        pos = pos + 1
+    return Err(f"expected ':' in def {name}")
+
+def parse_def_body(toks: list[lex.Token], start: TokPos, n: TokPos, name: str, pcount: CountVal) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    if toks[start].kind != "INDENT":
+        return Err(f"expected indented body for def {name}")
+    pos: TokPos = start + 1
+    req: CountVal = 0
+    ens: CountVal = 0
+    stmts: CountVal = 0
+    while pos < n and toks[pos].kind != "DEDENT" and toks[pos].kind != "EOF":
+        invariant: pos >= start + 1 and pos <= n and req >= 0 and req <= 1_000_000 and ens >= 0 and ens <= 1_000_000 and stmts >= 0 and stmts <= 1_000_000
+        decreases: n - pos
+        k = toks[pos].kind
+        if k == "NEWLINE":
+            pos = pos + 1
+        elif is_word(toks[pos], "requires") and pos + 1 < n and toks[pos + 1].kind == ":":
+            if req < 1_000_000:
+                req = req + 1
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in def {name}")
+            pos = np
+        elif is_word(toks[pos], "ensures") and pos + 1 < n and toks[pos + 1].kind == ":":
+            if ens < 1_000_000:
+                ens = ens + 1
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in def {name}")
+            pos = np
+        elif is_word(toks[pos], "decreases") and pos + 1 < n and toks[pos + 1].kind == ":":
+            np = skip_to_eol(toks, pos, n)
+            if np <= pos or np > n:
+                return Err(f"parser stalled in def {name}")
+            pos = np
+        elif k == "elif" or k == "else":
+            # Continuation branch of preceding `if` statement (not a separate top-level stmt)
+            next_p = skip_stmt_with_block(toks, pos, n)?
+            if next_p <= pos or next_p > n:
+                return Err(f"parser stalled in def {name}")
+            pos = next_p
+        else:
+            if stmts < 1_000_000:
+                stmts = stmts + 1
+            next_p = skip_stmt_with_block(toks, pos, n)?
+            if next_p <= pos or next_p > n:
+                return Err(f"parser stalled in def {name}")
+            pos = next_p
+    if pos >= n or toks[pos].kind != "DEDENT":
+        return Err(f"unterminated def {name}")
+    pos = pos + 1
+    return Ok(DeclSummary(line=f"DEF {name} params={pcount} req={req} ens={ens} stmts={stmts}", next_pos=pos))
+
+def parse_workflow_decl(toks: list[lex.Token], start: TokPos, n: TokPos) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n or not is_ident_like(toks[pos].kind):
+        return Err("expected workflow name")
+    name = toks[pos].text
+    pos = pos + 1
+    pcount: CountVal = 0
+    if pos < n and toks[pos].kind == "(":
+        pr = parse_param_list(toks, pos, n)?
+        pcount = pr.count
+        if pr.next_pos > n:
+            return Err(f"invalid parameter list in workflow {name}")
+        pos = pr.next_pos
+    pos = skip_to_eol(toks, pos, n)
+    if pos > n:
+        return Err(f"unexpected EOF in workflow {name}")
+    pos = skip_block(toks, pos, n)?
+    return Ok(DeclSummary(line=f"WORKFLOW {name} params={pcount}", next_pos=pos))
+
+def parse_named_block_decl(toks: list[lex.Token], start: TokPos, n: TokPos, tag: str) -> Result[DeclSummary, str]:
+    requires: start < n
+    requires: n <= len(toks)
+    pos: TokPos = start + 1
+    if pos >= n or not is_ident_like(toks[pos].kind):
+        return Err(f"expected name after {tag}")
+    name = toks[pos].text
+    pos = skip_to_eol(toks, pos + 1, n)
+    if pos > n:
+        return Err(f"unexpected EOF in {tag} {name}")
+    pos = skip_block(toks, pos, n)?
+    return Ok(DeclSummary(line=f"{tag} {name}", next_pos=pos))
+
+def parse_source(src_text: str) -> Result[list[str], str]:
+    toks = lex.lex_source(src_text)?
+    n_raw = len(toks)
+    if n_raw > 1_000_000:
+        return Err("token stream exceeds 1,000,000 tokens")
+    n: TokPos = n_raw
+    wf_ok = run_workflow ParsePipeline(n > 0)
+    if not wf_ok:
+        return Ok([])
+
+    out: list[str] = []
+    pos: TokPos = 0
+    while pos < n:
+        invariant: pos >= 0 and pos <= n
+        decreases: n - pos
+        pos0 = pos
+        pos = skip_newlines(toks, pos, n)
+        if pos < pos0 or pos > n:
+            return Err("parser progress error skipping newlines")
+        if pos >= n:
+            return Ok(out)
+        k = toks[pos].kind
+        w = toks[pos].text
+        if k == "EOF":
+            return Ok(out)
+        elif k == "import":
+            ds = parse_import_decl(toks, pos, n)?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in import")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "type":
+            ds = parse_type_decl(toks, pos, n)?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in type")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "entity":
+            ds = parse_entity_decl(toks, pos, n)?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in entity")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "def":
+            ds = parse_def_decl(toks, pos, n)?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in def")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "workflow":
+            ds = parse_workflow_decl(toks, pos, n)?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in workflow")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "machine":
+            ds = parse_named_block_decl(toks, pos, n, "MACHINE")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in machine")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "monitor":
+            ds = parse_named_block_decl(toks, pos, n, "MONITOR")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in monitor")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "port":
+            ds = parse_named_block_decl(toks, pos, n, "PORT")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in port")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "system":
+            ds = parse_named_block_decl(toks, pos, n, "SYSTEM")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in system")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "property":
+            ds = parse_named_block_decl(toks, pos, n, "PROPERTY")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in property")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "progress":
+            if pos + 1 >= n or not is_ident_like(toks[pos + 1].kind):
+                return Err("expected name after progress")
+            pname = toks[pos + 1].text
+            np = skip_to_eol(toks, pos + 2, n)
+            if np <= pos or np > n:
+                return Err("parser progress error in progress")
+            out = out.append(f"PROGRESS {pname}")
+            pos = np
+        elif k == "IDENT" and w == "model":
+            ds = parse_named_block_decl(toks, pos, n, "MODEL")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in model")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        elif k == "IDENT" and w == "protocol":
+            ds = parse_named_block_decl(toks, pos, n, "PROTOCOL")?
+            if ds.next_pos <= pos or ds.next_pos > n:
+                return Err("parser progress error in protocol")
+            out = out.append(ds.line)
+            pos = ds.next_pos
+        else:
+            return Err(f"unexpected top-level token {k} ({w}) at line {toks[pos].line}")
+    return Ok(out)
+
+def print_parse_file(path: str) -> int:
+    match fs.read_text(path):
+        Err(e) ->
+            print(f"ERR:{e}")
+            return 1
+        Ok(src) ->
+            match parse_source(src):
+                Err(e) ->
+                    print(f"ERR:{e}")
+                    return 1
+                Ok(lines) ->
+                    n = len(lines)
+                    if n > 1_000_000:
+                        print("ERR:too many declarations")
+                        return 1
+                    i: TokPos = 0
+                    while i < n:
+                        invariant: i >= 0 and i <= n
+                        decreases: n - i
+                        print(lines[i])
+                        i = i + 1
+                    return 0
+
+def self_test() -> int:
+    sample = "import std.fs as fs\ntype Small = int[0..10]\nentity Box:\n    v: Small\n    invariant: v >= 0\ndef inc(x: Small) -> int:\n    requires: x < 10\n    return x + 1\n"
+    match parse_source(sample):
+        Err(e) ->
+            print(f"FAIL self_test: {e}")
+            return 1
+        Ok(lines) ->
+            if len(lines) != 4:
+                print(f"FAIL expected 4 decls, got {len(lines)}")
+                return 1
+            if lines[0] != "IMPORT std.fs as fs":
+                print(f"FAIL line 0: {lines[0]}")
+                return 1
+            if lines[1] != "TYPE Small":
+                print(f"FAIL line 1: {lines[1]}")
+                return 1
+            if lines[2] != "ENTITY Box fields=1 rels=0 invs=1":
+                print(f"FAIL line 2: {lines[2]}")
+                return 1
+            if lines[3] != "DEF inc params=1 req=1 ens=0 stmts=1":
+                print(f"FAIL line 3: {lines[3]}")
+                return 1
+            print("selfhost_parser self_test PASS")
+            return 0
+
+def main() -> int:
+    args = cli.args()
+    if len(args) >= 2 and args[1] == "parse":
+        if len(args) < 3:
+            print("ERR:usage: parse <file>")
+            return 1
+        return print_parse_file(args[2])
+    if len(args) >= 2 and args[1] == "parse-many":
+        if len(args) < 3:
+            print("ERR:usage: parse-many <files...>")
+            return 1
+        total = len(args)
+        if total > 10_000:
+            print("ERR:too many files")
+            return 1
+        k: int[2..10_000] = 2
+        while k < total:
+            invariant: k >= 2 and k <= total
+            decreases: total - k
+            path = args[k]
+            print(f"===FILE:{path}===")
+            rc = print_parse_file(path)
+            if rc != 0:
+                return rc
+            k = k + 1
+        return 0
+    return self_test()

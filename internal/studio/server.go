@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
@@ -74,7 +75,7 @@ type evalResult struct {
 
 func evaluateSourceSnapshot(file, src string) evalResult {
 	res := evalResult{source: src}
-	prog, err := parser.Parse(file, src)
+	prog, err := loader.LoadSourceConfined(file, src, filepath.Dir(file))
 	if err != nil {
 		res.model = StudioModelJSON{ParseError: err.Error()}
 		return res
