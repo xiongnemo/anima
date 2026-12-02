@@ -195,6 +195,7 @@ func TestSelfhostParserVerificationAndDifferentialParity(t *testing.T) {
 		{"entity_missing_body", "entity Empty:\n"},
 		{"type_missing_eq", "type Bad int\n"},
 		{"unclosed_params", "def broken(x: int:\n    return x\n"},
+		{"bad_multiline_type", "type Bad =\n    | 123\n"},
 	}
 	for i, tc := range badInputs {
 		bp := filepath.Join(tmp, tc.name+".anm")
