@@ -253,6 +253,138 @@ system DeadSys:
 	tc.notify("exit", nil)
 }
 
+func TestLSPReviewEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	utilPath := filepath.Join(dir, "util.anm")
+	utilURI := PathToURI(utilPath)
+	utilSrc := `def add_one(x: int[0..100]) -> int[1..101]:
+    return x + 1
+`
+	if err := os.WriteFile(utilPath, []byte(utilSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mainPath := filepath.Join(dir, "main.anm")
+	mainURI := PathToURI(mainPath)
+	mainSrc := `import "./util.anm" as u
+
+entity A:
+    val: int[0..10]
+
+entity B:
+    val: str
+
+model A:
+    scope A = 2
+
+def main() -> int:
+    x = u.add_one(1) + 1
+    return x
+`
+
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tc.call("initialize", InitializeParams{RootURI: PathToURI(dir)})
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: mainURI, LanguageID: "anima", Version: 1, Text: mainSrc},
+	})
+	_ = tc.readDiagnostics()
+
+	// BUG_0007: Both `entity A` and `model A` appear in documentSymbol outline.
+	symResp := tc.call("textDocument/documentSymbol", DocumentSymbolParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+	})
+	symJSON, _ := json.Marshal(symResp.Result)
+	if strings.Count(string(symJSON), `"name":"A"`) < 2 {
+		t.Fatalf("expected both entity A and model A in outline, got: %s", string(symJSON))
+	}
+
+	// BUG_0004: Later position on line with earlier `u.add_one(1) + ` offers local symbols, not `u.` members.
+	compLater := tc.call("textDocument/completion", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 12, Character: 23},
+	})
+	compLaterJSON, _ := json.Marshal(compLater.Result)
+	if !strings.Contains(string(compLaterJSON), `"label":"main"`) {
+		t.Fatalf("expected local completion at later position on line, got: %s", string(compLaterJSON))
+	}
+
+	// BUG_0001: Typing incomplete `u.` preserves imports and still suggests `add_one`.
+	incompleteSrc := strings.Replace(mainSrc, "x = u.add_one(1) + 1", "x = u.", 1)
+	tc.notify("textDocument/didChange", DidChangeTextDocumentParams{
+		TextDocument:   VersionedTextDocumentIdentifier{URI: mainURI, Version: 2},
+		ContentChanges: []TextDocumentContentChangeEvent{{Text: incompleteSrc}},
+	})
+	_ = tc.readDiagnostics()
+	compDot := tc.call("textDocument/completion", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 12, Character: 10},
+	})
+	compDotJSON, _ := json.Marshal(compDot.Result)
+	if !strings.Contains(string(compDotJSON), `"label":"add_one"`) {
+		t.Fatalf("expected add_one completion after incomplete u., got: %s", string(compDotJSON))
+	}
+
+	// BUG_0005: `import std.` completes module suffix `bytes` (not `std.bytes`).
+	stdIncomplete := "import std.\n"
+	tc.notify("textDocument/didChange", DidChangeTextDocumentParams{
+		TextDocument:   VersionedTextDocumentIdentifier{URI: mainURI, Version: 3},
+		ContentChanges: []TextDocumentContentChangeEvent{{Text: stdIncomplete}},
+	})
+	_ = tc.readDiagnostics()
+	compStd := tc.call("textDocument/completion", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 0, Character: 11},
+	})
+	compStdJSON, _ := json.Marshal(compStd.Result)
+	if !strings.Contains(string(compStdJSON), `"label":"bytes"`) || strings.Contains(string(compStdJSON), `"label":"std.bytes"`) {
+		t.Fatalf("expected suffix 'bytes' after import std., got: %s", string(compStdJSON))
+	}
+
+	// BUG_0003: Unsaved edit in open util.anm updates cross-file definition line.
+	tc.notify("textDocument/didChange", DidChangeTextDocumentParams{
+		TextDocument:   VersionedTextDocumentIdentifier{URI: mainURI, Version: 4},
+		ContentChanges: []TextDocumentContentChangeEvent{{Text: mainSrc}},
+	})
+	_ = tc.readDiagnostics()
+	movedUtil := "\n\n\ndef add_one(x: int[0..100]) -> int[1..101]:\n    return x + 1\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: utilURI, LanguageID: "anima", Version: 1, Text: movedUtil},
+	})
+	_ = tc.readDiagnostics()
+	defResp := tc.call("textDocument/definition", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 12, Character: 12},
+	})
+	defJSON, _ := json.Marshal(defResp.Result)
+	if !strings.Contains(string(defJSON), `"line":3`) {
+		t.Fatalf("expected definition at unsaved line 3, got: %s", string(defJSON))
+	}
+
+	// BUG_0002: Saving a breaking edit to util.anm rechecks open importer main.anm.
+	brokenUtil := "def renamed(x: int[0..100]) -> int[1..101]:\n    return x + 1\n"
+	if err := os.WriteFile(utilPath, []byte(brokenUtil), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tc.notify("textDocument/didSave", DidSaveTextDocumentParams{
+		TextDocument: TextDocumentIdentifier{URI: utilURI},
+		Text:         &brokenUtil,
+	})
+	// First publishDiagnostics is for util.anm, second is rechecked main.anm!
+	d1 := tc.readDiagnostics()
+	d2 := tc.readDiagnostics()
+	var mainDiags PublishDiagnosticsParams
+	if d1.URI == mainURI {
+		mainDiags = d1
+	} else {
+		mainDiags = d2
+	}
+	if mainDiags.URI != mainURI || len(mainDiags.Diagnostics) == 0 {
+		t.Fatalf("expected rechecked main.anm to report error after util.anm save, got d1=%+v d2=%+v", d1, d2)
+	}
+}
+
 func TestURIConversion(t *testing.T) {
 	if got := URIToPath("file:///C:/Users/nemo/test.anm"); got != "C:/Users/nemo/test.anm" && got != `C:\Users\nemo\test.anm` {
 		t.Fatalf("unexpected Windows URI conversion: %q", got)

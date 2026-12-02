@@ -335,13 +335,24 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 				}}
 			}
 		}
-		// Check entity field member hover across entities
-		for _, sym := range snap.Symbols {
+		// Check entity field member hover across entities deterministically
+		var fieldMatches []string
+		for _, name := range snap.SymbolOrder {
+			sym := snap.Symbols[name]
 			if sym.MemberDocs != nil {
 				if m, ok := sym.MemberDocs[word]; ok {
-					return &Hover{Contents: MarkupContent{Kind: "markdown", Value: m.Doc}}
+					fieldMatches = append(fieldMatches, m.Doc)
 				}
 			}
+		}
+		if len(fieldMatches) == 1 {
+			return &Hover{Contents: MarkupContent{Kind: "markdown", Value: fieldMatches[0]}}
+		}
+		if len(fieldMatches) > 1 {
+			return &Hover{Contents: MarkupContent{
+				Kind:  "markdown",
+				Value: "**Ambiguous field (multiple entities):**\n\n" + strings.Join(fieldMatches, "\n\n"),
+			}}
 		}
 	}
 
@@ -426,9 +437,8 @@ func (s *Server) handleDocumentSymbol(p DocumentSymbolParams) []DocumentSymbol {
 	if snap == nil {
 		return []DocumentSymbol{}
 	}
-	out := make([]DocumentSymbol, 0, len(snap.SymbolOrder))
-	for _, name := range snap.SymbolOrder {
-		sym := snap.Symbols[name]
+	out := make([]DocumentSymbol, 0, len(snap.Outline))
+	for _, sym := range snap.Outline {
 		rng := spanToRange(sym.Span, snap.Lines)
 		ds := DocumentSymbol{
 			Name:           sym.Name,
@@ -458,7 +468,7 @@ func (s *Server) handleCompletion(p TextDocumentPositionParams) CompletionList {
 		return CompletionList{Items: []CompletionItem{}}
 	}
 
-	// Detect dot-completion: `prefix.` before cursor
+	// Detect immediate dot-completion right before cursor: `<alias>.` or `<alias>.<identPrefix>`
 	if p.Position.Line >= 0 && p.Position.Line < len(snap.Lines) {
 		line := snap.Lines[p.Position.Line]
 		c := p.Position.Character
@@ -466,12 +476,31 @@ func (s *Server) handleCompletion(p TextDocumentPositionParams) CompletionList {
 			c = len(line)
 		}
 		prefixText := line[:c]
-		if dot := strings.LastIndexByte(prefixText, '.'); dot > 0 {
+		// Walk backward over any partial identifier being typed after the dot.
+		identStart := len(prefixText)
+		for identStart > 0 && isIdentChar(prefixText[identStart-1]) {
+			identStart--
+		}
+		if identStart > 0 && prefixText[identStart-1] == '.' {
+			dot := identStart - 1
 			qStart := dot
 			for qStart > 0 && isIdentChar(prefixText[qStart-1]) {
 				qStart--
 			}
 			alias := prefixText[qStart:dot]
+			if alias == "std" {
+				items := make([]CompletionItem, 0, len(stdlib.Modules))
+				for _, mod := range stdlib.Modules {
+					suffix := strings.TrimPrefix(mod.Path, "std.")
+					items = append(items, CompletionItem{
+						Label:         suffix,
+						Kind:          CompletionKindModule,
+						Detail:        mod.Description,
+						Documentation: mod.VerificationGuarantee,
+					})
+				}
+				return CompletionList{Items: items}
+			}
 			if imp, ok := snap.Imports[alias]; ok {
 				if imp.IsLocal && imp.TargetFS != "" {
 					if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {

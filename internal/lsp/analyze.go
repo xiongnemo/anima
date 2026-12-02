@@ -358,10 +358,11 @@ func collectDistDiagnostics(snap *docSnapshot, rep *dist.Report) {
 func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath string) {
 	baseDir := filepath.Dir(filePath)
 	addSym := func(e symbolEntry) {
+		snap.Outline = append(snap.Outline, e)
 		if _, exists := snap.Symbols[e.Name]; !exists {
 			snap.SymbolOrder = append(snap.SymbolOrder, e.Name)
+			snap.Symbols[e.Name] = e
 		}
-		snap.Symbols[e.Name] = e
 	}
 
 	for _, d := range prog.Decls {
