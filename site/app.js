@@ -162,6 +162,7 @@
   // 5. Reference search filter & TOC active highlight
   const searchInput = document.querySelector('[data-ref-search]');
   const tocLinks = Array.from(document.querySelectorAll('.toc-list a'));
+  const tocMap = new Map(tocLinks.map((a) => [a.getAttribute('href').slice(1), a]));
   const emptyNotice = document.querySelector('[data-search-empty]');
 
   if (searchInput && sections.length > 0) {
@@ -179,6 +180,10 @@
         const text = sectionSearchText.get(sec) || '';
         const match = !q || text.includes(q);
         sec.style.display = match ? '' : 'none';
+        const link = tocMap.get(sec.id);
+        if (link && link.parentElement) {
+          link.parentElement.style.display = match ? '' : 'none';
+        }
         if (match) shown++;
       });
       if (emptyNotice) {
@@ -188,13 +193,12 @@
   }
 
   if (tocLinks.length > 0 && 'IntersectionObserver' in window) {
-    const map = new Map(tocLinks.map((a) => [a.getAttribute('href').slice(1), a]));
     const obs = new IntersectionObserver(
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
             tocLinks.forEach((a) => a.classList.remove('active'));
-            const link = map.get(entry.target.id);
+            const link = tocMap.get(entry.target.id);
             if (link) link.classList.add('active');
           }
         });
