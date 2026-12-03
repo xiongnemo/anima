@@ -1244,6 +1244,12 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
                     crash = True
                 elif opt == "partition":
                     partition = True
+                elif opt == "async" or opt == "reorder":
+                    fifo = fifo
+                else:
+                    if da.err == "":
+                        da.err = f"unknown network option: {opt}"
+                    return 0
                 p = safe_add(p, 1)
                 if tk_kind(toks, p, hi) == ",":
                     p = safe_add(p, 1)
