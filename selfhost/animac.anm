@@ -1,15 +1,25 @@
-# selfhost/animac.anm — Self-Hosted Anima Compiler Driver
-# Pipeline: lexer -> parser_ast -> loader -> sema -> cgen -> C11 source output.
+# selfhost/animac.anm — Self-Hosted, Self-Verifying Anima Compiler Driver
+# Full Pipeline: lexer -> parser_ast -> loader -> sema -> 5 formal verification kernels
+#   (SPARK/SMT, FSP/LTS, Petri/WF-Net, Alloy/Rel, Distributed) -> cgen -> C11 source output.
 #
 # Usage:
 #   animac emit-c <input.anm> <output.c> <runtime_header.h>
 #   animac check <input.anm>
+#   animac verify <input.anm>
+#   animac verify-and-emit-c <input.anm> <output.c> <runtime_header.h>
 
 import std.cli as cli
 import std.fs as fs
+import "./lexer.anm" as lex
+import "./parser_ast.anm" as par
 import "./loader.anm" as loader
 import "./sema.anm" as sema
 import "./cgen.anm" as cgen
+import "./spark.anm" as spark
+import "./petri.anm" as petri
+import "./lts.anm" as lts
+import "./rel.anm" as rel
+import "./dist.anm" as dist
 
 def cmd_check(path: str) -> Result[int, str]:
     a = loader.load_file(path)?
@@ -19,6 +29,49 @@ def cmd_check(path: str) -> Result[int, str]:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
     print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
+    return Ok(0)
+
+def cmd_verify(path: str) -> Result[int, str]:
+    a = loader.load_file(path)?
+    info = sema.check_program(a)
+    if len(info.errors) > 0:
+        for e in info.errors:
+            print(f"error: {e.msg}")
+        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+    src = fs.read_text(path)?
+    toks = lex.lex_source(src)?
+    root_a = par.parse_tokens(toks)?
+
+    sr = spark.verify_program(a)
+    lr = lts.verify_program(root_a, toks)
+    pr = petri.verify_program(root_a, toks)
+    rr = rel.verify_program(root_a, toks)
+    dr = dist.verify_program(root_a, toks)
+
+    print(f"=== Anima Self-Hosted Formal Verification: {path} ===")
+    print(f"[1/5] SPARK + AnimaSMT: {sr.proved} proved, {sr.failed} failed, {sr.unknown} unknown")
+    print(f"[2/5] FSP/LTS: {len(lr.systems)} system(s), ok={lr.ok}")
+    print(f"[3/5] Petri/WF-Net: {len(pr.workflows)} workflow(s), ok={pr.ok}")
+    print(f"[4/5] Alloy/Relational: {len(rr.models)} model(s), {rr.proved} proved, {rr.failed} failed")
+    print(f"[5/5] Distributed Protocol: {len(dr.protocols)} protocol(s), {dr.proved} proved, {dr.failed} failed, {dr.unknown} unknown")
+
+    all_ok = (sr.failed == 0 and sr.unknown == 0) and lr.ok and pr.ok and rr.ok and dr.ok
+    if not all_ok:
+        for vc in sr.vcs:
+            if vc.status != "PROVED":
+                print(f"  SPARK {vc.status} [{vc.name}]: {vc.reason}")
+        for sys_r in lr.systems:
+            for e in sys_r.errors:
+                print(f"  LTS [{sys_r.name}]: {e}")
+        for wf_r in pr.workflows:
+            for e in wf_r.errors:
+                print(f"  PETRI [{wf_r.name}]: {e}")
+        for e in rr.errors:
+            print(f"  REL: {e}")
+        for e in dr.errors:
+            print(f"  DIST: {e}")
+        return Err("self-hosted formal verification failed")
+    print("[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")
     return Ok(0)
 
 def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
@@ -33,10 +86,18 @@ def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, st
     _w = fs.write_atomic(out_path, c_src)?
     return Ok(0)
 
+def cmd_verify_and_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
+    _v = cmd_verify(in_path)?
+    return cmd_emit_c(in_path, out_path, runtime_path)
+
 def main() -> Result[int, str]:
     args = cli.args()
     if len(args) >= 5 and args[1] == "emit-c":
         return cmd_emit_c(args[2], args[3], args[4])
+    if len(args) >= 5 and args[1] == "verify-and-emit-c":
+        return cmd_verify_and_emit_c(args[2], args[3], args[4])
     if len(args) >= 3 and args[1] == "check":
         return cmd_check(args[2])
-    return Err("usage: animac emit-c <input.anm> <output.c> <runtime.h> | animac check <input.anm>")
+    if len(args) >= 3 and args[1] == "verify":
+        return cmd_verify(args[2])
+    return Err("usage: animac emit-c <in.anm> <out.c> <runtime.h> | verify-and-emit-c <in.anm> <out.c> <runtime.h> | check <in.anm> | verify <in.anm>")
