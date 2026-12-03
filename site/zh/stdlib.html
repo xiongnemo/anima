@@ -60,15 +60,15 @@
       <section id="overview" class="section-block">
         <h2>总览与调用约定</h2>
         <p>所有标准库模块按 <code>std.*</code> 名称导入（可用 <code>as</code> 起别名）。标准函数按位置顺序传参，需要超时控制时将命名参数 <code>timeout_ms=</code> 写在最后；下表标注 <code>?</code> 的参数可省略。</p>
-<pre><code class="language-anima">import std.concurrent as conc
-import std.socket as sock
-import std.requests as req
-import std.json as json
-import std.bytes as bytes
-import std.crypto as crypto
-import std.fs as fs
-import std.cli as cli
-import std.time as time</code></pre>
+<pre><code class="language-anima">import std.concurrent as conc  # 经过验证的并发（互斥锁、通道、任务）
+import std.socket as sock  # TCP/UDP 套接字
+import std.requests as req  # HTTP 客户端
+import std.json as json  # JSON 编解码到实体
+import std.bytes as bytes  # 字节缓冲区与大小端工具
+import std.crypto as crypto  # 哈希与 HMAC
+import std.fs as fs  # 文件系统访问
+import std.cli as cli  # 命令行参数
+import std.time as time  # 时钟与休眠</code></pre>
         <div class="callout">
           <strong>编译期证明义务：</strong>资源上限参数（<code>workers</code>、<code>queue_cap</code>、<code>cap</code>、<code>permits</code>、<code>port</code>、<code>max_bytes</code>、<code>timeout_ms</code>、<code>ms</code> 以及 <code>ByteView</code> 偏移/位宽）均由 SPARK 验证核静态证明在合法范围内。所有权句柄（<code>ThreadPool</code>、<code>TcpListener</code>、<code>TcpStream</code>、<code>UdpSocket</code>、<code>File</code>、<code>Session</code>、<code>Future</code>）均受单所有权检查，必须在每条路径上正确关闭或消费。
         </div>
@@ -85,9 +85,9 @@ import std.time as time</code></pre>
             <tr><td>Option / Result</td><td><code>filter_ok</code>、<code>unwrap_or</code>、<code>and_then</code></td><td>无 panic 的安全错误/空值链式处理。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">def total_positive(xs: list[int[0..100]]) -&gt; int:
-    requires: len(xs) &lt;= 1000
-    return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()</code></pre>
+<pre><code class="language-anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # 计算正数翻倍后的总和
+    requires: len(xs) &lt;= 1000  # 前置条件：长度有界从而总和有界
+    return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()  # 管道：保留 x &gt; 0，逐个乘 2，再求和</code></pre>
       </section>
 
       <section id="concurrent" class="section-block">
@@ -152,19 +152,19 @@ import std.time as time</code></pre>
             <tr><td><code>ip</code></td><td><code>bytes.ByteView</code></td><td>IPv4 套接字为 4 字节原始地址，IPv6 为 16 字节。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">import std.socket as sock
-import std.bytes as bytes
+<pre><code class="language-anima">import std.socket as sock  # 套接字模块
+import std.bytes as bytes  # 字节工具
 
-match sock.bind_udp("127.0.0.1", 0):
-    Ok(s) -&gt;
-        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):
-            Ok(sent) -&gt;
-                match s.recv_from(1500, timeout_ms=500):
-                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())
-                    Err(e) -&gt; print(e)
-            Err(e) -&gt; print(e)
-        s.close()
-    Err(e) -&gt; print(e)</code></pre>
+match sock.bind_udp("127.0.0.1", 0):  # 在任意空闲端口绑定 UDP 套接字，返回 Result
+    Ok(s) -&gt;  # 绑定成功：s 是套接字
+        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # 向 3478 端口发送 4 字节（两个大端 u16）
+            Ok(sent) -&gt;  # 数据报已发送
+                match s.recv_from(1500, timeout_ms=500):  # 最多等待 500 毫秒，接收不超过 1500 字节的回复
+                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # 收到回复：打印发送方与十六进制载荷
+                    Err(e) -&gt; print(e)  # 超时或接收错误
+            Err(e) -&gt; print(e)  # 发送失败
+        s.close()  # 始终关闭套接字（所有权规则要求）
+    Err(e) -&gt; print(e)  # 绑定失败</code></pre>
       </section>
 
       <section id="requests" class="section-block">
@@ -200,16 +200,16 @@ match sock.bind_udp("127.0.0.1", 0):
             <tr><td><code>json.decode[Entity]</code></td><td><code>text</code></td><td>在边界校验每个字段类型、每个 <code>int[lo..hi]</code> 精化范围、每个 <code>rel</code> 多重性边界与实体 <code>invariant</code>。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">import std.json as json
+<pre><code class="language-anima">import std.json as json  # JSON 模块
 
-entity Order:
-    id: str
-    qty: int[1..1000]
-    invariant: qty &gt;= 1
+entity Order:  # 解码目标实体
+    id: str  # 字符串字段
+    qty: int[1..1000]  # 细化整数字段
+    invariant: qty &gt;= 1  # 解码时会强制检查的不变式
 
-match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):
-    Ok(o) -&gt; print(json.encode(o))
-    Err(e) -&gt; print(e)</code></pre>
+match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # 把 JSON 直接解码为经过验证的 Order
+    Ok(o) -&gt; print(json.encode(o))  # 成功：重新编码输出
+    Err(e) -&gt; print(e)  # JSON 无效或违反不变式</code></pre>
       </section>
 
       <section id="bytes" class="section-block">

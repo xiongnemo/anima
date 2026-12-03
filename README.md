@@ -5,26 +5,26 @@ Anima is a general-purpose language in which the model of a program and the prog
 The verifier is written in Go with no external solver, and the whole toolchain is one static binary.
 
 ```
-type Money = int[0..1_000_000]
+type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
 
-entity Account:
-    balance: Money
-    escrow:  Money
-    invariant: balance + escrow <= 1_000_000
+entity Account:  # UML entity (class) holding an account's money
+    balance: Money  # spendable balance
+    escrow:  Money  # money reserved in escrow
+    invariant: balance + escrow <= 1_000_000  # class invariant: the total never exceeds the cap
 
-def lock_funds(mut acc: Account, amt: int[1..10_000]) -> bool:
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance >= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -> bool:  # move amt from balance to escrow; mut = may modify acc
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: total money is conserved
+    if acc.balance >= amt:  # only lock if there is enough balance
+        acc.balance = acc.balance - amt  # take the money out of the balance
+        acc.escrow = acc.escrow + amt  # put it into escrow
+        return True  # report success
+    return False  # not enough balance: change nothing
 
-def main() -> int:
-    acc = Account(balance=500, escrow=0)
-    ok = lock_funds(mut acc, 120)
-    print(ok, acc.balance, acc.escrow)
-    return 0
+def main() -> int:  # program entry point
+    acc = Account(balance=500, escrow=0)  # construct an Account with named fields
+    ok = lock_funds(mut acc, 120)  # call the verified function, passing acc mutably
+    print(ok, acc.balance, acc.escrow)  # prints: True 380 120
+    return 0  # exit status 0 means success
 ```
 
 `anima check` proves the ranges, the invariant, the `ensures` and that no operation overflows; the program prints `True 380 120` on both backends. Write `acc.escrow + amt + 1` instead and the check fails with a counterexample (`acc.balance=1, acc.escrow=999999, amt=1`).

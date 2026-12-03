@@ -17,27 +17,27 @@ Handles (sockets, files, thread pools) are checked by the same kernel: see [owne
 From `examples/single_lane_bridge.anm`:
 
 ```
-property OneWaySafety:
-    state Empty:
-        on red_enter -> RedBusy
-        on blue_enter -> BlueBusy
-    state RedBusy:
-        on red_exit -> Empty
-    state BlueBusy:
-        on blue_exit -> Empty
+property OneWaySafety:  # safety property: the allowed order of bridge events
+    state Empty:  # bridge is empty
+        on red_enter -> RedBusy  # a red car may enter
+        on blue_enter -> BlueBusy  # or a blue car may enter
+    state RedBusy:  # a red car is on the bridge
+        on red_exit -> Empty  # only red may leave next
+    state BlueBusy:  # a blue car is on the bridge
+        on blue_exit -> Empty  # only blue may leave next
 
-progress RedProgress = {red_enter}
+progress RedProgress = {red_enter}  # progress: red_enter must keep happening (no starvation)
 
-system SingleLaneBridge:
-    compose:
-        red: RedCar
-        blue: BlueCar
-        ctrl: BridgeController
-    check:
-        deadlock_free
-        satisfies OneWaySafety
-        satisfies RedProgress
-        ltl: always (red_enter -> eventually red_exit)
+system SingleLaneBridge:  # compose processes and model-check them
+    compose:  # the processes running in parallel
+        red: RedCar  # red car process
+        blue: BlueCar  # blue car process
+        ctrl: BridgeController  # the bridge controller monitor
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable deadlock
+        satisfies OneWaySafety  # every trace obeys OneWaySafety
+        satisfies RedProgress  # red cars are never starved
+        ltl: always (red_enter -> eventually red_exit)  # LTL: every red car that enters eventually exits
 ```
 
 A `workflow` takes part in a composition through its `sync` operations (`sync VaultMutex.acquire` in `examples/escrow_service.anm`). Its process is the workflow as it runs:

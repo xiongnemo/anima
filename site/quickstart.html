@@ -120,9 +120,9 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
         <p>Create a file named <code>hello.anm</code>. Every executable Anima program starts at <code>def main() -&gt; int:</code> and uses 4-space indentation.</p>
-<pre><code class="language-anima">def main() -&gt; int:
-    print("Hello, Anima!")
-    return 0</code></pre>
+<pre><code class="language-anima">def main() -&gt; int:  # program entry point; returns the exit status
+    print("Hello, Anima!")  # print a line to stdout
+    return 0  # exit status 0 means success</code></pre>
 
         <p>Verify, run on the deterministic VM, or compile to a native C11 binary:</p>
 <pre><code># 0. Or scaffold a starter project (main.anm + main_test.anm) in one command:
@@ -143,18 +143,18 @@ anima build -o hello hello.anm
 ./hello</code></pre>
 
         <p>Passing CLI arguments and formatting strings with <code>f"..."</code> (save as <code>greet.anm</code>):</p>
-<pre><code class="language-anima">import std.cli as cli
+<pre><code class="language-anima">import std.cli as cli  # import the command-line module as `cli`
 
-def greet(name: str) -&gt; str:
-    return f"Hello, {name}!"
+def greet(name: str) -&gt; str:  # a pure function that builds a greeting
+    return f"Hello, {name}!"  # f-string: {name} is replaced by the argument
 
-def main() -&gt; int:
-    argv = cli.args()
-    if len(argv) &gt; 1:
-        print(greet(argv[1]))
-    else:
-        print(greet("Anima"))
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    argv = cli.args()  # read the command-line arguments (argv[0] is the program)
+    if len(argv) &gt; 1:  # was at least one extra argument passed?
+        print(greet(argv[1]))  # greet the first user-supplied argument
+    else:  # otherwise fall back to a default
+        print(greet("Anima"))  # greet "Anima"
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima run greet.anm -- World
 # Output: Hello, World!</code></pre>
 
@@ -166,26 +166,26 @@ def main() -&gt; int:
       <section id="contracts" class="section-block">
         <h2>3. Contracts &amp; Refinement Types (SPARK Kernel)</h2>
         <p>In Anima, numeric ranges (<code>int[lo..hi]</code>), entity invariants, preconditions (<code>requires</code>), and postconditions (<code>ensures</code> with <code>old(...)</code>) are proved statically by the built-in SMT solver—not deferred to runtime panics.</p>
-<pre><code class="language-anima">type Money = int[0..1_000_000]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
 
-entity Account:
-    balance: Money
-    escrow:  Money
-    invariant: balance + escrow &lt;= 1_000_000
+entity Account:  # UML entity (class) holding an account's money
+    balance: Money  # spendable balance
+    escrow:  Money  # money reserved in escrow
+    invariant: balance + escrow &lt;= 1_000_000  # class invariant: the total never exceeds the cap
 
-def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt from balance to escrow; mut = may modify acc
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: total money is conserved
+    if acc.balance &gt;= amt:  # only lock if there is enough balance
+        acc.balance = acc.balance - amt  # take the money out of the balance
+        acc.escrow = acc.escrow + amt  # put it into escrow
+        return True  # report success
+    return False  # not enough balance: change nothing
 
-def main() -&gt; int:
-    acc = Account(balance=500, escrow=0)
-    ok = lock_funds(mut acc, 200)
-    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    acc = Account(balance=500, escrow=0)  # construct an Account with named fields
+    ok = lock_funds(mut acc, 200)  # call the verified function, passing acc mutably
+    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")  # print the result with an f-string
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check --explain account.anm
 # [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
 # [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
@@ -198,22 +198,22 @@ anima run account.anm
       <section id="pipelines" class="section-block">
         <h2>4. Error Handling, Pattern Matching &amp; Pipelines</h2>
         <p>Anima combines a procedural core with algebraic types (<code>Result[T, E]</code>, <code>Option[T]</code>), exhaustive <code>match</code>, and total-terminating <code>|&gt;</code> pipelines whose element and length bounds propagate through SPARK.</p>
-<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:
-    if b == 0:
-        return Err("division by zero")
-    return Ok(a / b)
+<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # division that cannot crash: returns Ok or Err
+    if b == 0:  # guard against dividing by zero
+        return Err("division by zero")  # return the error case
+    return Ok(a / b)  # return the quotient wrapped in Ok
 
-def total_positive(xs: list[int[0..100]]) -&gt; int:
-    requires: len(xs) &lt;= 100
-    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()
+def total_positive(xs: list[int[0..100]]) -&gt; int:  # sum of doubled positive values
+    requires: len(xs) &lt;= 100  # precondition: at most 100 elements (keeps the sum bounded)
+    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()  # pipeline: keep x &gt; 0, double each, add them up
 
-def main() -&gt; int:
-    nums: list[int[0..100]] = [0, 5, 10, 25]
-    total = total_positive(nums)
-    match safe_div(100, 4):
-        Ok(q) -&gt; print(f"total={total} q={q}")
-        Err(msg) -&gt; print(f"error: {msg}")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    nums: list[int[0..100]] = [0, 5, 10, 25]  # a list whose elements are refined to 0..100
+    total = total_positive(nums)  # call the pipeline function
+    match safe_div(100, 4):  # pattern-match on the Result (must be exhaustive)
+        Ok(q) -&gt; print(f"total={total} q={q}")  # success branch: q is the quotient
+        Err(msg) -&gt; print(f"error: {msg}")  # error branch: msg is the error text
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima run pipelines.anm
 # total=80 q=25</code></pre>
       </section>
@@ -221,36 +221,36 @@ def main() -&gt; int:
       <section id="concurrency" class="section-block">
         <h2>5. Concurrency &amp; State Machines (FSP / LTS Kernel)</h2>
         <p>Model concurrent components as <code>machine</code> processes, state safety rules with <code>property</code>, and compose them in a <code>system</code> block to prove deadlock freedom, safety, fair progress, and temporal properties (<code>ltl: always</code>).</p>
-<pre><code class="language-anima">machine Worker:
-    state Idle:
-        on acquire -&gt; Busy
-    state Busy:
-        on release -&gt; Idle
+<pre><code class="language-anima">machine Worker:  # FSP/LTS process: a worker
+    state Idle:  # initial state: not holding the lock
+        on acquire -&gt; Busy  # event acquire moves it to Busy
+    state Busy:  # holding the lock
+        on release -&gt; Idle  # event release returns to Idle
 
-machine Lock:
-    state Free:
-        on acquire -&gt; Held
-    state Held:
-        on release -&gt; Free
+machine Lock:  # FSP/LTS process: the lock itself
+    state Free:  # initial state: the lock is free
+        on acquire -&gt; Held  # acquire takes the lock
+    state Held:  # the lock is held
+        on release -&gt; Free  # release frees it
 
-property MutualExclusion:
-    state Unlocked:
-        on acquire -&gt; Locked
-    state Locked:
-        on release -&gt; Unlocked
+property MutualExclusion:  # safety property: the allowed order of events
+    state Unlocked:  # nobody holds the lock
+        on acquire -&gt; Locked  # an acquire must come first
+    state Locked:  # someone holds the lock
+        on release -&gt; Unlocked  # a release must follow before the next acquire
 
-system SafeLock:
-    compose:
-        w: Worker
-        l: Lock
-    check:
-        deadlock_free
-        satisfies MutualExclusion
-        ltl: always (acquire -&gt; eventually release)
+system SafeLock:  # compose processes and model-check them together
+    compose:  # the processes running in parallel
+        w: Worker  # instance w of Worker
+        l: Lock  # instance l of Lock
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable state where everything is stuck
+        satisfies MutualExclusion  # every trace obeys MutualExclusion
+        ltl: always (acquire -&gt; eventually release)  # LTL liveness: every acquire is eventually released
 
-def main() -&gt; int:
-    print("SafeLock verified!")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    print("SafeLock verified!")  # only reached once everything above is proved
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check safelock.anm
 # [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
 #       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
@@ -259,39 +259,39 @@ def main() -&gt; int:
       <section id="workflows" class="section-block">
         <h2>6. Sound Workflows (Petri / WF-Net Kernel)</h2>
         <p>Multi-step business or orchestration logic can be declared as a <code>workflow</code>. The Petri/WF-Net kernel proves boundedness, 1-safety, proper completion, and zero dead transitions before you execute it with <code>run_workflow</code>.</p>
-<pre><code class="language-anima">type Money = int[0..100_000]
+<pre><code class="language-anima">type Money = int[0..100_000]  # refinement type for amounts
 
-entity Order:
-    amount: Money
-    paid: bool
-    shipped: bool
+entity Order:  # UML entity for an order
+    amount: Money  # order total
+    paid: bool  # has it been charged?
+    shipped: bool  # has it been shipped?
 
-workflow ProcessOrder(mut ord: Order) -&gt; bool:
-    verify: sound, 1_safe
+workflow ProcessOrder(mut ord: Order) -&gt; bool:  # Petri/WF-Net workflow that processes one order
+    verify: sound, 1_safe  # prove: always completes, at most one token per place
 
-    start -&gt; validate:
-        ok = ord.amount &gt; 0
+    start -&gt; validate:  # entry step
+        ok = ord.amount &gt; 0  # decide whether the order is valid
 
-    choice after validate:
-        when ok     -&gt; charge
-        when not ok -&gt; reject
+    choice after validate:  # exclusive branch after validate
+        when ok     -&gt; charge  # valid: go to charge
+        when not ok -&gt; reject  # invalid: go to reject
 
-    step charge:
-        ord.paid = True
+    step charge:  # a regular step
+        ord.paid = True  # mark the order as paid
 
-    step ship after charge -&gt; done:
-        ord.shipped = True
-        return True
+    step ship after charge -&gt; done:  # runs after charge, then reaches done
+        ord.shipped = True  # mark the order as shipped
+        return True  # workflow result
 
-    step reject -&gt; done:
-        ord.paid = False
-        return False
+    step reject -&gt; done:  # the rejection path also ends at done
+        ord.paid = False  # make sure it is not marked paid
+        return False  # workflow result
 
-def main() -&gt; int:
-    ord = Order(amount=420, paid=False, shipped=False)
-    ok = run_workflow ProcessOrder(mut ord)
-    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    ord = Order(amount=420, paid=False, shipped=False)  # construct an order
+    ok = run_workflow ProcessOrder(mut ord)  # run the verified workflow, passing ord mutably
+    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")  # print the outcome
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima run order.anm
 # order_ok=True paid=True shipped=True</code></pre>
       </section>
@@ -410,50 +410,50 @@ anima run tcp.anm
       <section id="models-protocols" class="section-block">
         <h2>8. Alloy Relational Models &amp; Distributed Protocols</h2>
         <p>For structural invariants (trees, RBAC, ownership graphs) use a <code>model</code> block (compiled to CNF and solved by Anima's CDCL SAT solver). For network protocols under packet drops, reordering, duplication, or crashes, use a <code>protocol</code> block.</p>
-<pre><code class="language-anima">entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
+<pre><code class="language-anima">entity Dir:  # UML entity used by the Alloy model
+    name: str  # directory name
+    rel subdirs -&gt; 0..* Dir  # association: a Dir has zero or more child Dirs
 
-model FileSystem:
-    scope Dir = 3
-    fact Acyclic: acyclic(Dir.subdirs)
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
-    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+model FileSystem:  # Alloy-style bounded relational model
+    scope Dir = 3  # check every instance with up to 3 Dirs
+    fact Acyclic: acyclic(Dir.subdirs)  # fact (assumed): no cycles through subdirs
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # fact: each Dir has at most one parent (~ = transpose)
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # assertion (checked): no Dir is its own descendant (^ = closure)
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child
 
-protocol PingPong:
-    role Client(1):
-        state phase: int[0..2] = 0
-    role Server(1):
-        state seen: int[0..1] = 0
+protocol PingPong:  # distributed protocol for the bounded model checker
+    role Client(1):  # exactly one Client node
+        state phase: int[0..2] = 0  # client progress: 0 idle, 1 waiting, 2 done
+    role Server(1):  # exactly one Server node
+        state seen: int[0..1] = 0  # 1 once the server has seen a Ping
 
-    message Ping(v: int[0..0])
-    message Pong(v: int[0..0])
+    message Ping(v: int[0..0])  # message type Ping
+    message Pong(v: int[0..0])  # message type Pong
 
-    network: async, drop
-    max_inflight: 2
-    bound: 6
+    network: async, drop  # asynchronous network that may drop messages
+    max_inflight: 2  # at most 2 messages in flight
+    bound: 6  # explore executions up to 6 steps
 
-    action Client.send_ping(self):
-        when self.phase == 0
-        self.phase = 1
-        send Server[0]: Ping(v=0)
+    action Client.send_ping(self):  # client action: send a Ping
+        when self.phase == 0  # enabled only while idle
+        self.phase = 1  # move to waiting
+        send Server[0]: Ping(v=0)  # put a Ping on the network
 
-    action Server.handle_ping(self) on recv Ping(v):
-        self.seen = 1
-        send Client[0]: Pong(v=0)
+    action Server.handle_ping(self) on recv Ping(v):  # server action: triggered by receiving a Ping
+        self.seen = 1  # remember that we saw it
+        send Client[0]: Pong(v=0)  # reply with a Pong
 
-    action Client.handle_pong(self) on recv Pong(v):
-        when self.phase == 1
-        self.phase = 2
+    action Client.handle_pong(self) on recv Pong(v):  # client action: triggered by receiving a Pong
+        when self.phase == 1  # only meaningful while waiting
+        self.phase = 2  # finished
 
-    invariant PongRequiresServerSeen:
-        forall c in Client, s in Server:
-            (c.phase == 2) =&gt; (s.seen == 1)
+    invariant PongRequiresServerSeen:  # safety invariant over all reachable states
+        forall c in Client, s in Server:  # for every client/server pair
+            (c.phase == 2) =&gt; (s.seen == 1)  # a finished client implies the server saw a Ping
 
-def main() -&gt; int:
-    print("Alloy model &amp; distributed protocol verified!")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    print("Alloy model &amp; distributed protocol verified!")  # only runs after both kernels pass
+    return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check models.anm
 # [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
 # [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
@@ -465,21 +465,21 @@ def main() -&gt; int:
         <h2>9. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
 <pre><code class="language-anima"># math_utils.anm
-def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:
-    requires: lo &lt;= hi
-    ensures: result &gt;= lo and result &lt;= hi
-    if x &lt; lo:
-        return lo
-    if x &gt; hi:
-        return hi
-    return x</code></pre>
+def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # clamp x into [lo, hi]; parameters are refined integers
+    requires: lo &lt;= hi  # precondition: the range is non-empty
+    ensures: result &gt;= lo and result &lt;= hi  # postcondition: the result lies in the range
+    if x &lt; lo:  # below the range?
+        return lo  # return the lower bound
+    if x &gt; hi:  # above the range?
+        return hi  # return the upper bound
+    return x  # already inside the range</code></pre>
 <pre><code class="language-anima"># main.anm
-import "./math_utils.anm" as math
+import "./math_utils.anm" as math  # import a local file; its definitions are reached via `math.`
 
-def main() -&gt; int:
-    v = math.clamp(150, 0, 100)
-    print(f"clamped={v}")
-    return 0</code></pre>
+def main() -&gt; int:  # program entry point
+    v = math.clamp(150, 0, 100)  # call the imported function (150 is clamped to 100)
+    print(f"clamped={v}")  # print the clamped value
+    return 0  # exit status 0 means success</code></pre>
 
         <p>Inspect UML diagrams, launch the embedded Web Studio, or emit structured JSON diagnostics for CI and AI tooling:</p>
 <pre><code># Export Mermaid UML (class, state, activity, sequence diagrams):

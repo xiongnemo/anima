@@ -120,9 +120,9 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
         <p>新建文件 <code>hello.anm</code>。Anima 程序采用 4 空格缩进，可执行入口为 <code>def main() -&gt; int:</code>。</p>
-<pre><code class="language-anima">def main() -&gt; int:
-    print("Hello, Anima!")
-    return 0</code></pre>
+<pre><code class="language-anima">def main() -&gt; int:  # 程序入口，返回进程退出码
+    print("Hello, Anima!")  # 向标准输出打印一行
+    return 0  # 退出码 0 表示成功</code></pre>
 
         <p>分别执行形式化验证、字节码 VM 运行、格式化/测试与原生 C11 编译：</p>
 <pre><code># 0. 或一键初始化带测试的最小工程（生成 main.anm + main_test.anm）：
@@ -143,18 +143,18 @@ anima build -o hello hello.anm
 ./hello</code></pre>
 
         <p>读取命令行参数与 <code>f"..."</code> 字符串插值（保存为 <code>greet.anm</code>）：</p>
-<pre><code class="language-anima">import std.cli as cli
+<pre><code class="language-anima">import std.cli as cli  # 导入命令行模块并命名为 cli
 
-def greet(name: str) -&gt; str:
-    return f"Hello, {name}!"
+def greet(name: str) -&gt; str:  # 纯函数：拼出问候语
+    return f"Hello, {name}!"  # f-string：{name} 会被替换成参数值
 
-def main() -&gt; int:
-    argv = cli.args()
-    if len(argv) &gt; 1:
-        print(greet(argv[1]))
-    else:
-        print(greet("Anima"))
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    argv = cli.args()  # 读取命令行参数（argv[0] 是程序本身）
+    if len(argv) &gt; 1:  # 是否额外传入了至少一个参数？
+        print(greet(argv[1]))  # 问候用户传入的第一个参数
+    else:  # 否则使用默认名字
+        print(greet("Anima"))  # 问候 "Anima"
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima run greet.anm -- World
 # 输出：Hello, World!</code></pre>
 
@@ -166,26 +166,26 @@ def main() -&gt; int:
       <section id="contracts" class="section-block">
         <h2>3. 契约与精化类型（SPARK 验证核）</h2>
         <p>整数区间类型（<code>int[lo..hi]</code>）、实体不变量（<code>invariant</code>）、前置条件（<code>requires</code>）与后置条件（<code>ensures</code> 配合 <code>old(...)</code>）都会在运行前由内置 SMT 求解器静态证明，而不是留到运行时崩溃。</p>
-<pre><code class="language-anima">type Money = int[0..1_000_000]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
 
-entity Account:
-    balance: Money
-    escrow:  Money
-    invariant: balance + escrow &lt;= 1_000_000
+entity Account:  # UML 实体（类）：保存账户资金
+    balance: Money  # 可用余额
+    escrow:  Money  # 托管中冻结的资金
+    invariant: balance + escrow &lt;= 1_000_000  # 类不变式：总额永远不超过上限
 
-def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从余额转入托管；mut 表示可以修改 acc
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：资金总额守恒
+    if acc.balance &gt;= amt:  # 余额足够时才冻结
+        acc.balance = acc.balance - amt  # 从余额中扣除
+        acc.escrow = acc.escrow + amt  # 存入托管
+        return True  # 返回成功
+    return False  # 余额不足：不做任何修改
 
-def main() -&gt; int:
-    acc = Account(balance=500, escrow=0)
-    ok = lock_funds(mut acc, 200)
-    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    acc = Account(balance=500, escrow=0)  # 用具名字段构造一个 Account
+    ok = lock_funds(mut acc, 200)  # 调用已验证函数，以可变方式传入 acc
+    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")  # 用 f-string 打印结果
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check --explain account.anm
 # [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
 # [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
@@ -198,22 +198,22 @@ anima run account.anm
       <section id="pipelines" class="section-block">
         <h2>4. Result、模式匹配与数据管道</h2>
         <p>Anima 在过程式内核上提供代数数据类型（<code>Result[T, E]</code>、<code>Option[T]</code>）、穷尽 <code>match</code> 与必然终止的 <code>|&gt;</code> 管道，列表长度和元素区间界会沿管道自动传播给 SPARK 证明。</p>
-<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:
-    if b == 0:
-        return Err("division by zero")
-    return Ok(a / b)
+<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # 不会崩溃的除法：返回 Ok 或 Err
+    if b == 0:  # 防止除以零
+        return Err("division by zero")  # 返回错误分支
+    return Ok(a / b)  # 用 Ok 包装商并返回
 
-def total_positive(xs: list[int[0..100]]) -&gt; int:
-    requires: len(xs) &lt;= 100
-    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()
+def total_positive(xs: list[int[0..100]]) -&gt; int:  # 计算正数翻倍后的总和
+    requires: len(xs) &lt;= 100  # 前置条件：最多 100 个元素（保证总和有界）
+    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()  # 管道：保留 x &gt; 0，逐个乘 2，再求和
 
-def main() -&gt; int:
-    nums: list[int[0..100]] = [0, 5, 10, 25]
-    total = total_positive(nums)
-    match safe_div(100, 4):
-        Ok(q) -&gt; print(f"total={total} q={q}")
-        Err(msg) -&gt; print(f"error: {msg}")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    nums: list[int[0..100]] = [0, 5, 10, 25]  # 元素被细化为 0..100 的列表
+    total = total_positive(nums)  # 调用管道函数
+    match safe_div(100, 4):  # 对 Result 进行模式匹配（必须穷尽）
+        Ok(q) -&gt; print(f"total={total} q={q}")  # 成功分支：q 是商
+        Err(msg) -&gt; print(f"error: {msg}")  # 错误分支：msg 是错误信息
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima run pipelines.anm
 # total=80 q=25</code></pre>
       </section>
@@ -221,36 +221,36 @@ def main() -&gt; int:
       <section id="concurrency" class="section-block">
         <h2>5. 并发与状态机（FSP / LTS 验证核）</h2>
         <p>用 <code>machine</code> 描述并发参与者、用 <code>property</code> 声明安全规约，并在 <code>system</code> 中并行组合，静态验证无死锁、安全性、公平活性（Tarjan SCC）与时序性质（<code>ltl: always</code>）。</p>
-<pre><code class="language-anima">machine Worker:
-    state Idle:
-        on acquire -&gt; Busy
-    state Busy:
-        on release -&gt; Idle
+<pre><code class="language-anima">machine Worker:  # FSP/LTS 进程：工作者
+    state Idle:  # 初始状态：未持有锁
+        on acquire -&gt; Busy  # 事件 acquire 进入 Busy
+    state Busy:  # 正在持有锁
+        on release -&gt; Idle  # 事件 release 回到 Idle
 
-machine Lock:
-    state Free:
-        on acquire -&gt; Held
-    state Held:
-        on release -&gt; Free
+machine Lock:  # FSP/LTS 进程：锁本身
+    state Free:  # 初始状态：锁空闲
+        on acquire -&gt; Held  # acquire 获取锁
+    state Held:  # 锁已被持有
+        on release -&gt; Free  # release 释放锁
 
-property MutualExclusion:
-    state Unlocked:
-        on acquire -&gt; Locked
-    state Locked:
-        on release -&gt; Unlocked
+property MutualExclusion:  # 安全属性：允许的事件顺序
+    state Unlocked:  # 无人持锁
+        on acquire -&gt; Locked  # 必须先 acquire
+    state Locked:  # 有人持锁
+        on release -&gt; Unlocked  # 下一次 acquire 之前必须先 release
 
-system SafeLock:
-    compose:
-        w: Worker
-        l: Lock
-    check:
-        deadlock_free
-        satisfies MutualExclusion
-        ltl: always (acquire -&gt; eventually release)
+system SafeLock:  # 组合多个进程并一起做模型检查
+    compose:  # 并行运行的进程
+        w: Worker  # Worker 的实例 w
+        l: Lock  # Lock 的实例 l
+    check:  # LTS 验证核必须证明的内容
+        deadlock_free  # 不存在所有进程都卡住的可达状态
+        satisfies MutualExclusion  # 每条轨迹都满足 MutualExclusion
+        ltl: always (acquire -&gt; eventually release)  # LTL 活性：每次 acquire 最终都会 release
 
-def main() -&gt; int:
-    print("SafeLock verified!")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    print("SafeLock verified!")  # 只有上面全部证明通过才会执行到这里
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check safelock.anm
 # [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
 #       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
@@ -259,39 +259,39 @@ def main() -&gt; int:
       <section id="workflows" class="section-block">
         <h2>6. 完备工作流（Petri / WF-Net 验证核）</h2>
         <p>多步骤业务编排可以直接声明为 <code>workflow</code>。Petri / WF-Net 核会在运行前证明有界性、1-安全性、必然完结与无死变迁，然后用 <code>run_workflow</code> 直接执行。</p>
-<pre><code class="language-anima">type Money = int[0..100_000]
+<pre><code class="language-anima">type Money = int[0..100_000]  # 金额的细化类型
 
-entity Order:
-    amount: Money
-    paid: bool
-    shipped: bool
+entity Order:  # 订单的 UML 实体
+    amount: Money  # 订单金额
+    paid: bool  # 是否已扣款？
+    shipped: bool  # 是否已发货？
 
-workflow ProcessOrder(mut ord: Order) -&gt; bool:
-    verify: sound, 1_safe
+workflow ProcessOrder(mut ord: Order) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
+    verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
 
-    start -&gt; validate:
-        ok = ord.amount &gt; 0
+    start -&gt; validate:  # 入口步骤
+        ok = ord.amount &gt; 0  # 判断订单是否有效
 
-    choice after validate:
-        when ok     -&gt; charge
-        when not ok -&gt; reject
+    choice after validate:  # validate 之后的互斥分支
+        when ok     -&gt; charge  # 有效：进入 charge
+        when not ok -&gt; reject  # 无效：进入 reject
 
-    step charge:
-        ord.paid = True
+    step charge:  # 普通步骤
+        ord.paid = True  # 标记为已付款
 
-    step ship after charge -&gt; done:
-        ord.shipped = True
-        return True
+    step ship after charge -&gt; done:  # 在 charge 之后执行，然后到达 done
+        ord.shipped = True  # 标记为已发货
+        return True  # 工作流的返回值
 
-    step reject -&gt; done:
-        ord.paid = False
-        return False
+    step reject -&gt; done:  # 拒绝路径同样到达 done
+        ord.paid = False  # 确保不会标记为已付款
+        return False  # 工作流的返回值
 
-def main() -&gt; int:
-    ord = Order(amount=420, paid=False, shipped=False)
-    ok = run_workflow ProcessOrder(mut ord)
-    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    ord = Order(amount=420, paid=False, shipped=False)  # 构造一个订单
+    ok = run_workflow ProcessOrder(mut ord)  # 运行已验证的工作流，以可变方式传入 ord
+    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")  # 打印结果
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima run order.anm
 # order_ok=True paid=True shipped=True</code></pre>
       </section>
@@ -410,50 +410,50 @@ anima run tcp.anm
       <section id="models-protocols" class="section-block">
         <h2>8. Alloy 关系模型与分布式协议</h2>
         <p>需要验证结构化关系不变量（树结构、RBAC、所有权图）时使用 <code>model</code>（编译为 CNF 交由内置 CDCL SAT 求解器）；需要验证丢包、重排、重复、节点崩溃等故障下的分布式协议时使用 <code>protocol</code>。</p>
-<pre><code class="language-anima">entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
+<pre><code class="language-anima">entity Dir:  # Alloy 模型使用的 UML 实体
+    name: str  # 目录名
+    rel subdirs -&gt; 0..* Dir  # 关联：一个 Dir 有零个或多个子 Dir
 
-model FileSystem:
-    scope Dir = 3
-    fact Acyclic: acyclic(Dir.subdirs)
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
-    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+model FileSystem:  # Alloy 风格的有界关系模型
+    scope Dir = 3  # 检查所有最多含 3 个 Dir 的实例
+    fact Acyclic: acyclic(Dir.subdirs)  # 事实（假设成立）：subdirs 不成环
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # 事实：每个 Dir 至多一个父目录（~ 表示转置）
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # 断言（需检查）：没有 Dir 是自己的后代（^ 表示传递闭包）
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同的 Dir 不会共享子目录
 
-protocol PingPong:
-    role Client(1):
-        state phase: int[0..2] = 0
-    role Server(1):
-        state seen: int[0..1] = 0
+protocol PingPong:  # 交给有界模型检查器的分布式协议
+    role Client(1):  # 恰好一个 Client 节点
+        state phase: int[0..2] = 0  # 客户端进度：0 空闲、1 等待、2 完成
+    role Server(1):  # 恰好一个 Server 节点
+        state seen: int[0..1] = 0  # 服务端收到 Ping 后置为 1
 
-    message Ping(v: int[0..0])
-    message Pong(v: int[0..0])
+    message Ping(v: int[0..0])  # 消息类型 Ping
+    message Pong(v: int[0..0])  # 消息类型 Pong
 
-    network: async, drop
-    max_inflight: 2
-    bound: 6
+    network: async, drop  # 异步网络，可能丢包
+    max_inflight: 2  # 同时在途的消息最多 2 条
+    bound: 6  # 探索最多 6 步的执行
 
-    action Client.send_ping(self):
-        when self.phase == 0
-        self.phase = 1
-        send Server[0]: Ping(v=0)
+    action Client.send_ping(self):  # 客户端动作：发送 Ping
+        when self.phase == 0  # 仅在空闲时可触发
+        self.phase = 1  # 进入等待
+        send Server[0]: Ping(v=0)  # 向网络发出一个 Ping
 
-    action Server.handle_ping(self) on recv Ping(v):
-        self.seen = 1
-        send Client[0]: Pong(v=0)
+    action Server.handle_ping(self) on recv Ping(v):  # 服务端动作：收到 Ping 时触发
+        self.seen = 1  # 记录已经收到
+        send Client[0]: Pong(v=0)  # 回复 Pong
 
-    action Client.handle_pong(self) on recv Pong(v):
-        when self.phase == 1
-        self.phase = 2
+    action Client.handle_pong(self) on recv Pong(v):  # 客户端动作：收到 Pong 时触发
+        when self.phase == 1  # 仅在等待状态有效
+        self.phase = 2  # 完成
 
-    invariant PongRequiresServerSeen:
-        forall c in Client, s in Server:
-            (c.phase == 2) =&gt; (s.seen == 1)
+    invariant PongRequiresServerSeen:  # 对所有可达状态成立的安全不变式
+        forall c in Client, s in Server:  # 对每一对客户端/服务端
+            (c.phase == 2) =&gt; (s.seen == 1)  # 客户端完成意味着服务端确实收到过 Ping
 
-def main() -&gt; int:
-    print("Alloy model &amp; distributed protocol verified!")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    print("Alloy model &amp; distributed protocol verified!")  # 两个验证核都通过后才会运行
+    return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check models.anm
 # [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
 # [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
@@ -465,21 +465,21 @@ def main() -&gt; int:
         <h2>9. 多文件模块、UML 视图与 Web Studio</h2>
         <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
 <pre><code class="language-anima"># math_utils.anm
-def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:
-    requires: lo &lt;= hi
-    ensures: result &gt;= lo and result &lt;= hi
-    if x &lt; lo:
-        return lo
-    if x &gt; hi:
-        return hi
-    return x</code></pre>
+def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # 把 x 限制在 [lo, hi] 内；参数都是细化整数
+    requires: lo &lt;= hi  # 前置条件：区间非空
+    ensures: result &gt;= lo and result &lt;= hi  # 后置条件：结果落在区间内
+    if x &lt; lo:  # 低于下限？
+        return lo  # 返回下限
+    if x &gt; hi:  # 高于上限？
+        return hi  # 返回上限
+    return x  # 已在区间内</code></pre>
 <pre><code class="language-anima"># main.anm
-import "./math_utils.anm" as math
+import "./math_utils.anm" as math  # 导入本地文件，通过 math. 访问其中定义
 
-def main() -&gt; int:
-    v = math.clamp(150, 0, 100)
-    print(f"clamped={v}")
-    return 0</code></pre>
+def main() -&gt; int:  # 程序入口
+    v = math.clamp(150, 0, 100)  # 调用导入的函数（150 会被限制为 100）
+    print(f"clamped={v}")  # 打印限制后的值
+    return 0  # 退出码 0 表示成功</code></pre>
 
         <p>导出 UML 图表、启动内置 Web Studio，或输出面向 CI / AI 工具链的结构化 JSON 诊断与反例重放：</p>
 <pre><code># 导出 Mermaid UML（类图 / 状态图 / 活动图 / 时序图）：

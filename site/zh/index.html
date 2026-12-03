@@ -62,123 +62,123 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">type Money = int[0..1_000_000]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
 
-entity Account:
-    balance: Money
-    escrow:  Money
-    invariant: balance + escrow &lt;= 1_000_000
+entity Account:  # UML 实体（类）：保存账户资金
+    balance: Money  # 可用余额
+    escrow:  Money  # 托管中冻结的资金
+    invariant: balance + escrow &lt;= 1_000_000  # 类不变式：总额永远不超过上限
 
-def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False</code></pre>
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从余额转入托管；mut 表示可以修改 acc
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：资金总额守恒
+    if acc.balance &gt;= amt:  # 余额足够时才冻结
+        acc.balance = acc.balance - amt  # 从余额中扣除
+        acc.escrow = acc.escrow + amt  # 存入托管
+        return True  # 返回成功
+    return False  # 余额不足：不做任何修改</code></pre>
             <div class="code-caption">
               SPARK 最弱前置条件验证器调用内置 SMT 求解器，静态证明范围、溢出、实体不变式与 <code>ensures</code>。
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">property OneWaySafety:
-    state Empty:
-        on red_enter  -&gt; RedBusy
-        on blue_enter -&gt; BlueBusy
-    state RedBusy:
-        on red_exit -&gt; Empty
-    state BlueBusy:
-        on blue_exit -&gt; Empty
+<pre><code class="language-anima">property OneWaySafety:  # 安全属性：允许的过桥事件顺序
+    state Empty:  # 桥上无车
+        on red_enter  -&gt; RedBusy  # 红车可以进入
+        on blue_enter -&gt; BlueBusy  # 或蓝车可以进入
+    state RedBusy:  # 桥上有红车
+        on red_exit -&gt; Empty  # 接下来只能红车离开
+    state BlueBusy:  # 桥上有蓝车
+        on blue_exit -&gt; Empty  # 接下来只能蓝车离开
 
-progress RedProgress = {red_enter}
+progress RedProgress = {red_enter}  # 进展属性：red_enter 必须能持续发生（不会饿死）
 
-system SingleLaneBridge:
-    compose:
-        red:  RedCar
-        blue: BlueCar
-        ctrl: BridgeController
-    check:
-        deadlock_free
-        satisfies OneWaySafety
-        satisfies RedProgress
-        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+system SingleLaneBridge:  # 组合进程并进行模型检查
+    compose:  # 并行运行的进程
+        red:  RedCar  # 红车进程
+        blue: BlueCar  # 蓝车进程
+        ctrl: BridgeController  # 桥控制器监视器
+    check:  # LTS 验证核必须证明的内容
+        deadlock_free  # 不存在可达的死锁
+        satisfies OneWaySafety  # 每条轨迹都满足 OneWaySafety
+        satisfies RedProgress  # 红车永远不会饿死
+        ltl: always (red_enter -&gt; eventually red_exit)  # LTL：每辆进入的红车最终都会离开</code></pre>
             <div class="code-caption">
               FSP/LTSA 风格并行组合检查：无死锁、安全性属性、公平进展性（Tarjan SCC）与有界 FLTL。
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:
-    verify: sound, 1_safe
-    pool verifier_slot: int[0..2] = 2
+<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
+    verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
+    pool verifier_slot: int[0..2] = 2  # 有 2 个槽位的资源池，用完必须归还
 
-    start -&gt; check_and_lock:
-        ok = lock_funds(mut acc, amt)
+    start -&gt; check_and_lock:  # 入口步骤
+        ok = lock_funds(mut acc, amt)  # 调用经 SPARK 验证的函数冻结资金
 
-    choice after check_and_lock:
-        when ok     -&gt; parallel_settle
-        when not ok -&gt; reject_tx
+    choice after check_and_lock:  # check_and_lock 之后的互斥分支
+        when ok     -&gt; parallel_settle  # 资金已冻结：并行结算
+        when not ok -&gt; reject_tx  # 资金不足：拒绝
 
-    fork parallel_settle:
-        branch commit_vault:
-            sync VaultMutex.acquire
-            sync VaultMutex.release
-        branch risk_audit:
-            acquire verifier_slot
-            call AuditLog.open_log()
-            call AuditLog.write_entry(amt, True)
-            call AuditLog.close_log()
-            release verifier_slot
-    join settle_done</code></pre>
+    fork parallel_settle:  # 拆分为并发执行的分支
+        branch commit_vault:  # 分支 1：获取并释放金库锁
+            sync VaultMutex.acquire  # 与 VaultMutex 监视器的 acquire 同步
+            sync VaultMutex.release  # 与其 release 同步
+        branch risk_audit:  # 分支 2：风控审计
+            acquire verifier_slot  # 从资源池取一个槽位
+            call AuditLog.open_log()  # 端口调用必须遵守 AuditLog 的类型状态
+            call AuditLog.write_entry(amt, True)  # 记录这笔交易
+            call AuditLog.close_log()  # 关闭日志
+            release verifier_slot  # 归还槽位（泄漏会被拒绝）
+    join settle_done  # 等待两个分支都完成</code></pre>
             <div class="code-caption">
               编译为 Workflow Net（Petri 网），证明有界性、1-安全性与 van der Aalst 健全性（Soundness）。
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">entity File:
-    name: str
+<pre><code class="language-anima">entity File:  # UML 实体：文件
+    name: str  # 文件名
 
-entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
-    rel files   -&gt; 0..* File
+entity Dir:  # UML 实体：目录
+    name: str  # 目录名
+    rel subdirs -&gt; 0..* Dir  # 关联：零个或多个子目录
+    rel files   -&gt; 0..* File  # 关联：零个或多个文件
 
-model FileSystem:
-    scope Dir = 4
-    scope File = 4
-    fact AcyclicDirs: acyclic(Dir.subdirs)
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
-    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+model FileSystem:  # Alloy 风格的有界关系模型
+    scope Dir = 4  # 每个实例最多 4 个目录
+    scope File = 4  # 每个实例最多 4 个文件
+    fact AcyclicDirs: acyclic(Dir.subdirs)  # 事实：目录图中没有环
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # 事实：每个目录至多一个父目录（~ 表示转置）
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs  # 事实：存在唯一根目录可到达所有目录（* 表示自反传递闭包）
 
-    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs
-    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))</code></pre>
+    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs  # 断言：没有目录是自己的后代（^ 表示传递闭包）
+    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同目录不会共享子目录</code></pre>
             <div class="code-caption">
               Alloy/Kodkod 风格有界关系分析，编译为 CNF 后由内置 CDCL SAT 求解器直接求解。
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">protocol TwoPhaseCommit:
-    role Coordinator(1):
-        state phase: int[0..2] = 0
-        state yes_mask: int[0..3] = 0
-    role Participant(2):
-        state phase: int[0..3] = 0
+<pre><code class="language-anima">protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
+    role Coordinator(1):  # 恰好一个协调者节点
+        state phase: int[0..2] = 0  # 0 收集投票、1 已提交、2 已中止
+        state yes_mask: int[0..3] = 0  # 已投赞成票的参与者位掩码
+    role Participant(2):  # 两个参与者节点
+        state phase: int[0..3] = 0  # 0 初始、1 已投票、2 已提交、3 已中止
 
-    message Prepare(r: int[0..0])
-    message VoteYes(from_id: int[0..1])
-    message Commit(r: int[0..0])
-    message Abort(r: int[0..0])
+    message Prepare(r: int[0..0])  # 消息：请求参与者准备
+    message VoteYes(from_id: int[0..1])  # 消息：参与者投赞成票
+    message Commit(r: int[0..0])  # 消息：决定提交
+    message Abort(r: int[0..0])  # 消息：决定中止
 
-    network: async, drop, duplicate, reorder, crash
-    max_inflight: 4
-    bound: 8
+    network: async, drop, duplicate, reorder, crash  # 对抗性网络：可能丢包、重复、乱序、崩溃
+    max_inflight: 4  # 同时在途的消息最多 4 条
+    bound: 8  # 探索最多 8 步的执行
 
-    invariant Atomicity:
-        forall p1 in Participant, p2 in Participant:
-            not (p1.phase == 2 and p2.phase == 3)</code></pre>
+    invariant Atomicity:  # 对所有可达状态成立的安全不变式
+        forall p1 in Participant, p2 in Participant:  # 对每一对参与者
+            not (p1.phase == 2 and p2.phase == 3)  # 不可能一个已提交而另一个已中止</code></pre>
             <div class="code-caption">
               在异步、丢包、重复、乱序、节点崩溃与网络分区模型下做显式状态 BFS，并生成最短 Mermaid 反例时序图。
             </div>
