@@ -141,7 +141,7 @@ monitor Game:
 
     state YouMove:
         on you when r < 21 -> ItMoves
-        on you_win -> Over
+        on you_win when r < 21 -> Over  # a win needs a free cell
         on draw when r == 21 -> Over
     state ItMoves:
         invariant: r < 21  # entered only by `you when r < 21`
