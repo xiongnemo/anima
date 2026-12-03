@@ -17,6 +17,7 @@ import std.concurrent as conc
 import std.cli as cli
 import std.time as time
 
+# Refined integer types for wire fields, ports, timeouts and test indices.
 type U16 = int[0..65535]
 type U32 = int[0..4294967295]
 type Port = int[1..65535]
@@ -24,15 +25,18 @@ type Wait = int[1..10000]
 type Change = int[0..6]
 type End = int[0..3]
 
+# Sum types for addresses, server answers, and the RFC 5780 classification.
 type Addr = At(ip: U32, port: Port) | Nowhere
-type Answer = Heard(mapped: Addr, other: Addr, source: Addr) | Refused(code: int[0..799]) | Silence | Broken(why: str)
+type Answer = Heard(mapped: Addr, other: Addr, source: Addr) | Refused(code: int[0..799]) | Silence | Broken(why: str)  # each variant carries its own payload; `match` must handle all four
 type Mapping = Direct | OneMapping | MappingPerAddress | MappingPerPort | MappingUntold
 type Filtering = PassAll | PassAddress | PassPort | FilteringUntold
 type Finding = Blocked | Failed(why: str) | Found(mapped: Addr, mapping: Mapping, filtering: Filtering)
 
+# Format a 32-bit IPv4 address as dotted decimal.
 def ip_text(ip: U32) -> str:
-    return f"{ip >> 24}.{ip >> 16 & 255}.{ip >> 8 & 255}.{ip & 255}"
+    return f"{ip >> 24}.{ip >> 16 & 255}.{ip >> 8 & 255}.{ip & 255}"  # expressions (shifts, masks) inside f-string interpolations
 
+# Format an Addr for printing.
 def shown(a: Addr) -> str:
     match a:
         At(ip, port) -> return f"{ip_text(ip)}:{port}"
@@ -40,6 +44,7 @@ def shown(a: Addr) -> str:
 
 # ---- the client ----
 
+# Build a Binding Request with a 96-bit transaction id and optional CHANGE-REQUEST.
 def request(id: bytes.ByteView, change: Change) -> bytes.ByteView:
     kind = bytes.u16_be(0x0001)
     if change == 0:
@@ -47,6 +52,7 @@ def request(id: bytes.ByteView, change: Change) -> bytes.ByteView:
     ask = bytes.u16_be(0x0003).concat(bytes.u16_be(4)).concat(bytes.u32_be(change))
     return kind.concat(bytes.u16_be(8)).concat(id).concat(ask)
 
+# Decode a (XOR-)MAPPED-ADDRESS attribute value into an Addr.
 def address(v: bytes.ByteView, xored: bool) -> Addr:
     if v.len() != 8 or v.read_u8(1) != 1:
         return Nowhere
@@ -59,6 +65,7 @@ def address(v: bytes.ByteView, xored: bool) -> Addr:
         return Nowhere
     return At(ip, port)
 
+# Decode a datagram into an Answer, or None if it is not a reply to `id`.
 def answer(msg: bytes.ByteView, id: bytes.ByteView, source: Addr) -> Option[Answer]:
     if msg.len() < 20 or msg.len() > 65535:
         return None
@@ -104,6 +111,7 @@ def answer(msg: bytes.ByteView, id: bytes.ByteView, source: Addr) -> Option[Answ
         return Some(Heard(plain, other, source))
     return None
 
+# Send one request and wait up to `wait` ms for the matching answer.
 def ask(s: sock.UdpSocket, host: str, port: Port, change: Change, wait: Wait) -> Answer:
     id = bytes.u32_be(0x2112A442).concat(bytes.random(12))
     msg = request(id, change)
@@ -135,11 +143,13 @@ def ask(s: sock.UdpSocket, host: str, port: Port, change: Change, wait: Wait) ->
             patience = patience * 2
     return Silence
 
+# `ask`, addressed by an Addr instead of host and port.
 def probe(s: sock.UdpSocket, to: Addr, change: Change, wait: Wait) -> Answer:
     match to:
         At(ip, port) -> return ask(s, ip_text(ip), port, change, wait)
         Nowhere -> return Broken("nowhere to ask")
 
+# Accessors for the three addresses carried by a Heard answer.
 def mapped_of(a: Answer) -> Addr:
     match a:
         Heard(mapped, other, source) -> return mapped
@@ -212,12 +222,15 @@ def ours(s: sock.UdpSocket, a: Answer) -> bool:
                 Err(e) -> return False
         Nowhere -> return False
 
+# Turn a non-Heard answer into the Finding to report.
 def failure(a: Answer) -> Finding:
     match a:
         Broken(why) -> return Failed(why)
         Refused(code) -> return Failed(f"the server answered with error {code}")
         _ -> return Blocked
 
+# Safety property: all filtering tests (change_both / change_port) happen before any
+# mapping test, because a mapping test would open the very filter being measured.
 property FilterFirst:
     state Filtering:
         on change_both -> Filtering
@@ -228,6 +241,8 @@ property FilterFirst:
         on other_address -> Mapping
         on other_port -> Mapping
 
+# Petri/WF-Net for the full RFC 5780 discovery: proved sound and 1-safe, and its
+# event order is checked against FilterFirst in `system Discovery`.
 workflow Discover(s: sock.UdpSocket, host: str, port: Port, wait: Wait) -> Finding:
     verify: sound, 1_safe
 
@@ -302,12 +317,14 @@ workflow Discover(s: sock.UdpSocket, host: str, port: Port, wait: Wait) -> Findi
     step report -> done:
         return Found(mapped_of(first), mapping, filtering)
 
+# Compose the workflow with the FilterFirst property and model-check it.
 system Discovery:
     compose:
         client: Discover
     check:
         satisfies FilterFirst
 
+# Bind a client socket, run the Discover workflow, and always close the socket.
 def discover(home: str, host: str, port: Port, wait: Wait) -> Finding:
     match sock.bind_udp(home, 0):
         Err(e) -> return Failed(e)
@@ -326,6 +343,7 @@ entity Scene:
     filtering: int[0..2]
     manner: int[0..3]
 
+# A server's two IPs and two ports, plus how long to wait for each datagram.
 entity Stand:
     ip: U32
     ip2: U32
@@ -333,14 +351,17 @@ entity Stand:
     port2: Port
     pause: int[1..1000]
 
+# A decoded Binding Request.
 entity Request:
     id: bytes.ByteView
     modern: bool
     change: Change
     unknown: bytes.ByteView
 
+# What the server does with one datagram: nothing, drop it, or send a reply.
 type Turn = Quiet | Dropped | Say(out: End, data: bytes.ByteView, host: str, port: Port)
 
+# Decode a datagram into a Request, or None if it is not a valid Binding Request.
 def request_of(msg: bytes.ByteView) -> Option[Request]:
     if msg.len() < 20 or msg.len() > 1500:
         return None
@@ -367,6 +388,7 @@ def request_of(msg: bytes.ByteView) -> Option[Request]:
         return None
     return Some(Request(msg.slice(4, 20), msg.read_u32_be(4) == 0x2112A442, change, unknown))
 
+# The (ip, port) of one of the server's four endpoints.
 def endpoint(st: Stand, e: End) -> Addr:
     ip: U32 = st.ip
     port: Port = st.port
@@ -376,6 +398,7 @@ def endpoint(st: Stand, e: End) -> Addr:
         port = st.port2
     return At(ip, port)
 
+# Encode an address attribute, XORed with the magic cookie when requested.
 def attribute(kind: U16, a: Addr, xored: bool) -> bytes.ByteView:
     match a:
         At(ip, port) ->
@@ -385,10 +408,12 @@ def attribute(kind: U16, a: Addr, xored: bool) -> bytes.ByteView:
             return head.concat(bytes.u16_be(port)).concat(bytes.u32_be(ip))
         Nowhere -> return bytes.from_hex("")
 
+# Frame a STUN message: type, body length (proved to fit in a u16), id, body.
 def message(kind: U16, id: bytes.ByteView, body: bytes.ByteView) -> bytes.ByteView:
-    requires: body.len() <= 65535
+    requires: body.len() <= 65535  # precondition: the length field is 16 bits
     return bytes.u16_be(kind).concat(bytes.u16_be(body.len())).concat(id).concat(body)
 
+# Build the server's reply to one request, honouring CHANGE-REQUEST.
 def reply(q: Request, at: End, seen: Addr, st: Stand, manner: int[0..3], host: str, port: Port) -> Turn:
     unknown = q.unknown
     if q.change != 0 and manner >= 2:
@@ -444,6 +469,7 @@ def passes(sc: Scene, told: int[0..15], out: End) -> bool:
         return told >> out / 2 * 2 & 3 != 0
     return told >> out & 1 != 0
 
+# Receive one datagram on endpoint `at` and decide the Turn for it.
 def hear(s: sock.UdpSocket, at: End, st: Stand, sc: Scene) -> Turn:
     match s.recv_from(1500, timeout_ms=st.pause):
         Err(e) -> return Quiet
@@ -454,6 +480,7 @@ def hear(s: sock.UdpSocket, at: End, st: Stand, sc: Scene) -> Turn:
                 None -> return Dropped
                 Some(q) -> return reply(q, at, seen_as(sc, at, At(d.ip.read_u32_be(0), d.port)), st, sc.manner, d.host, d.port)
 
+# Send one datagram; returns False on error instead of failing.
 def say(s: sock.UdpSocket, data: bytes.ByteView, host: str, port: Port) -> bool:
     match s.send_to(data, host, port):
         Ok(n) -> return True
@@ -544,6 +571,7 @@ def stand(sc: Scene, ip: U32, ip2: U32, port: U16, port2: U16, pause: int[1..100
 
 # ---- the two tried against each other, and each alone ----
 
+# Map a Finding to its RFC 3489 NAT class name.
 def classic(f: Finding) -> str:
     match f:
         Blocked -> return "UDP blocked"
@@ -563,6 +591,7 @@ def classic(f: Finding) -> str:
                 return "restricted cone NAT"
             return "port restricted cone NAT"
 
+# Human-readable names for the RFC 5780 mapping and filtering behaviours.
 def mapping_text(m: Mapping) -> str:
     match m:
         Direct -> return "none"
@@ -578,6 +607,7 @@ def filtering_text(f: Filtering) -> str:
         PassPort -> return "address and port-dependent"
         FilteringUntold -> return "not told"
 
+# One-line summary of a Finding.
 def summary(f: Finding) -> str:
     match f:
         Blocked -> return "UDP blocked"
@@ -606,6 +636,7 @@ def scene(pool: conc.ThreadPool, name: str, sc: Scene, want: str) -> int[0..1]:
     print(f"FAIL {name}: {got}, not {want}")
     return 1
 
+# Run the client against its own server behind 15 simulated NATs and compare each result.
 def self_test() -> int:
     pool = conc.ThreadPool(1, 1)
     full = "mapping endpoint-independent"
@@ -674,12 +705,14 @@ def ip_of(text: str) -> Option[U32]:
         return None
     return Some((ip & 0xFFFFFF) << 8 | part)
 
+# Print the command-line usage.
 def usage() -> int:
     print("usage: stun                              the client against a server of its own, in 15 scenes")
     print("       stun client HOST [PORT]           what the NAT in front of this host does")
     print("       stun server IP IP2 [PORT PORT2]   a server at two addresses of this host")
     return 2
 
+# `stun client HOST [PORT]`: discover and print this host's NAT behaviour.
 def client(host: str, port: Port) -> int:
     found = discover("0.0.0.0", host, port, 500)
     match found:
@@ -696,12 +729,14 @@ def client(host: str, port: Port) -> int:
             print(f"RFC 3489:       {classic(found)}")
             return 0
 
+# `stun server IP IP2 [PORT PORT2]`: serve on two addresses of this host.
 def server(ip: U32, ip2: U32, port: Port, port2: Port) -> int:
     where = conc.Channel[U16](cap=1)
     why = stand(Scene(False, False, 0, 0, 0), ip, ip2, port, port2, 5, where, conc.Mutex(False))
     print(why)
     return 1
 
+# Read an optional port argument, falling back to a default.
 def port_of(args: list[str], at: int[1..5], or_else: Port) -> Option[Port]:
     if at >= len(args):
         return Some(or_else)
@@ -712,6 +747,7 @@ def port_of(args: list[str], at: int[1..5], or_else: Port) -> Option[Port]:
             return None
         None -> return None
 
+# Dispatch on the first argument; with none, run the self-test.
 def main() -> int:
     args = cli.args()
     if len(args) < 2:
