@@ -17,6 +17,7 @@
       <nav class="nav-links">
         <a href="#quickstart">Quick Start</a>
         <a href="#kernels">Kernels</a>
+        <a href="#bootstrap">Bootstrap</a>
         <a href="#examples">Examples</a>
         <a href="./reference.html">Language Reference</a>
         <a href="./stdlib.html">Standard Library</a>
@@ -44,6 +45,7 @@
           </div>
           <div class="hero-pills">
             <span>Bytecode VM + Native C11</span>
+            <span>Self-Hosted &amp; Self-Verified</span>
             <span>Windows · Linux · macOS</span>
             <span>Built-in LSP &amp; Web Studio</span>
           </div>
@@ -271,7 +273,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <div class="container">
         <h2 class="section-title">Five Verification Kernels, Zero External Solvers</h2>
         <p class="section-sub">
-          Every kernel is written in pure Go and compiled into one static binary. <code>anima run</code> and <code>anima build</code> refuse any program that fails verification.
+          Every kernel is built in with zero external solver dependencies—implemented in both the Go host compiler and the self-hosted Anima compiler. <code>anima run</code> and <code>anima build</code> refuse any program that fails verification.
         </p>
 
         <div class="cards-grid">
@@ -309,6 +311,90 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       </div>
     </section>
 
+    <section id="bootstrap" class="band">
+      <div class="container">
+        <h2 class="section-title">Self-Verifying Bootstrap (Stage 0 &rarr; Stage 3 Fixed Point)</h2>
+        <p class="section-sub">
+          Anima compiles and formally verifies itself without Go. All 13 self-hosted modules (frontend, C11 backend, and all five verification kernels) pass SPARK + AnimaSMT + Petri self-verification with <strong>12,922 proved, 0 failed, 0 unknown</strong> and reach a byte-for-byte fixed point in CI.
+        </p>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">STAGE 0 &rarr; STAGE 1</div>
+            <h3>Bootstrap from Go</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              The Go host compiler verifies all 13 <code>selfhost/*.anm</code> modules and builds <code>animac-stage1</code> via shared <code>anima_runtime.h</code>.
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STAGE 1 &rarr; STAGE 2</div>
+            <h3>First Self-Compilation</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage1</code> compiles <code>selfhost/animac.anm</code> into <code>stage2.c</code> and links native <code>animac-stage2</code> with no Go runtime.
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STAGE 2 &rarr; STAGE 3</div>
+            <h3>Byte-for-Byte Fixed Point</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage2</code> compiles itself into <code>stage3.c</code>. CI asserts <code>SHA-256(stage2.c) == SHA-256(stage3.c)</code> (~4.2 MB, exact match).
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">GO-FREE VERIFY &amp; PARITY</div>
+            <h3>5-Kernel Self-Verification</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage2 verify</code> proves &amp; rejects positive/negative models across all 5 kernels and runs all 15 examples with 100% Go parity.
+            </p>
+          </div>
+        </div>
+
+        <div class="cards-grid" style="margin-top: 22px;">
+          <div class="card">
+            <span class="tag">FRONTEND · PR #89–#90</span>
+            <h3>Lexer, Arena AST, Loader &amp; Sema</h3>
+            <p><code>lexer.anm</code>, <code>ast.anm</code>, <code>parser_ast.anm</code>, <code>loader.anm</code>, and <code>sema.anm</code> use flat index arenas so every loop bound and slice access is proved statically by SPARK.</p>
+          </div>
+          <div class="card">
+            <span class="tag">BACKEND · PR #91</span>
+            <h3>C11 Codegen &amp; Compiler Driver</h3>
+            <p><code>cgen.anm</code> and <code>animac.anm</code> emit C11 targeting the shared <code>anima_runtime.h</code>, providing <code>check</code>, <code>verify</code>, <code>emit-c</code>, and <code>verify-and-emit-c</code>.</p>
+          </div>
+          <div class="card">
+            <span class="tag">5 KERNELS · PR #92–#94</span>
+            <h3>Self-Hosted Formal Verifiers</h3>
+            <p><code>sat.anm</code> + <code>smt.anm</code> (2-watched-literals CDCL + Octagon/LIA), <code>spark.anm</code>, <code>petri.anm</code>, <code>lts.anm</code>, <code>rel.anm</code> (Alloy), and <code>dist.anm</code> (Protocol BMC)—100% differential parity against Go.</p>
+          </div>
+        </div>
+
+        <div class="code-card" data-tabs style="margin-top: 22px;">
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="boot-cli">Self-Hosted CLI (Go-Free)</button>
+            <button class="tab-btn" type="button" data-tab-btn="boot-ci">Reproduce Fixed-Point Bootstrap</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="boot-cli">
+<pre><code># Build Stage 1 self-hosted compiler from Go host:
+anima build -o animac-stage1 selfhost/animac.anm
+
+# Stage 1 -&gt; Stage 2 (self-compile without Go):
+./animac-stage1 emit-c selfhost/animac.anm stage2.c internal/native/anima_runtime.h
+cc -O2 -std=c11 stage2.c -lgc -lpthread -lm -lssl -lcrypto -o animac-stage2
+
+# Verify &amp; compile any program using only the self-hosted binary:
+./animac-stage2 verify examples/alloy_filesystem.anm
+./animac-stage2 verify-and-emit-c examples/escrow_service.anm escrow.c internal/native/anima_runtime.h</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="boot-ci">
+<pre><code># Run the exact Stage 0 -&gt; 1 -&gt; 2 -&gt; 3 fixed-point, 5-kernel self-verify,
+# and 15-example runtime parity suite executed in GitHub Actions CI:
+go test -v -timeout 35m -run TestSelfHostBootstrapFixedPointAndParity ./tests</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="examples" class="band">
       <div class="container">
         <h2 class="section-title">Verified Systems &amp; Self-Hosted Components</h2>
@@ -333,9 +419,9 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
             <p>Authoritative RFC 1035 DNS (proved compression termination), RFC 1350 TFTP (Sorcerer's Apprentice prevented), STUN NAT detector, and thread-pooled HTTP server.</p>
           </div>
           <div class="card">
-            <span class="tag">SELF-HOSTED</span>
-            <h3>Lexer, CDCL SAT &amp; Parser in Anima</h3>
-            <p><code>selfhost/lexer.anm</code>, <code>selfhost/sat.anm</code>, and <code>selfhost/parser.anm</code> (multi-file <code>import</code>) are self-verified by SPARK and tested token/AST/SAT-for-SAT against Go.</p>
+            <span class="tag">FULL SELF-HOST</span>
+            <h3>13-Module Self-Verifying Compiler</h3>
+            <p><code>selfhost/animac.anm</code> (lexer, parser, loader, sema, C11 codegen, and all 5 formal kernels) is self-verified by SPARK (12,922 VCs, 0 failed) and reaches a Stage 2 == Stage 3 fixed point in CI.</p>
           </div>
         </div>
 
