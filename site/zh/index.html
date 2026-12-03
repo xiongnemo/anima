@@ -17,6 +17,7 @@
       <nav class="nav-links">
         <a href="#quickstart">快速开始</a>
         <a href="#kernels">验证核</a>
+        <a href="#bootstrap">自举</a>
         <a href="#examples">示例</a>
         <a href="./reference.html">语言参考</a>
         <a href="./stdlib.html">标准库</a>
@@ -45,6 +46,7 @@
           </div>
           <div class="hero-pills">
             <span>字节码 VM + 原生 C11</span>
+            <span>完全自举与自验证</span>
             <span>Windows · Linux · macOS</span>
             <span>内置 LSP 与 Web Studio</span>
           </div>
@@ -272,7 +274,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <div class="container">
         <h2 class="section-title">五大内置验证核，零外部求解器依赖</h2>
         <p class="section-sub">
-          全部验证核均由纯 Go 实现并编入单个静态二进制。凡未通过验证的程序，<code>anima run</code> 与 <code>anima build</code> 一律拒绝执行。
+          五大验证核零外部求解器依赖，同时提供 Go 宿主实现与 Anima 自举自验证实现。凡未通过验证的程序，<code>anima run</code> 与 <code>anima build</code> 一律拒绝执行。
         </p>
 
         <div class="cards-grid">
@@ -310,6 +312,90 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       </div>
     </section>
 
+    <section id="bootstrap" class="band">
+      <div class="container">
+        <h2 class="section-title">完整自验证自举（Stage 0 &rarr; Stage 3 不动点）</h2>
+        <p class="section-sub">
+          Anima 已可完全脱离 Go 独立编译并形式化验证自身。全部 13 个自举模块（前端、C11 后端与五大形式化验证核）均通过 SPARK + AnimaSMT + Petri 自验证（<strong>12,922 proved, 0 failed, 0 unknown</strong>），并在 CI 中达成逐字节不动点。
+        </p>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">STAGE 0 &rarr; STAGE 1</div>
+            <h3>由 Go 宿主引导构建</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              Go 版编译器对全部 13 个 <code>selfhost/*.anm</code> 模块完成形式化验证，并复用共享 <code>anima_runtime.h</code> 编译出 <code>animac-stage1</code>。
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STAGE 1 &rarr; STAGE 2</div>
+            <h3>首次无 Go 自编译</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage1</code> 将 <code>selfhost/animac.anm</code> 编译为 <code>stage2.c</code>，链接为完全不含 Go 运行时的原生二进制 <code>animac-stage2</code>。
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">STAGE 2 &rarr; STAGE 3</div>
+            <h3>逐字节不动点收敛</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage2</code> 再次编译自身产出 <code>stage3.c</code>。CI 断言 <code>SHA-256(stage2.c) == SHA-256(stage3.c)</code>（约 4.2 MB 逐字节一致）。
+            </p>
+          </div>
+          <div class="step-card">
+            <div class="step-num">无 GO 自验证与对拍</div>
+            <h3>五大验证核独立自证</h3>
+            <p style="margin: 6px 0 0; color: var(--text-muted); font-size: 0.88rem;">
+              <code>animac-stage2 verify</code> 在五大验证核的正反例上独立证明与拒收，且编译运行的全部 15 个示例与 Go 后端 100% 逐字节对拍。
+            </p>
+          </div>
+        </div>
+
+        <div class="cards-grid" style="margin-top: 22px;">
+          <div class="card">
+            <span class="tag">编译器前端 · PR #89–#90</span>
+            <h3>词法器、Arena AST、加载器与语义分析</h3>
+            <p><code>lexer.anm</code>、<code>ast.anm</code>、<code>parser_ast.anm</code>、<code>loader.anm</code> 与 <code>sema.anm</code> 采用平铺索引 Arena，所有循环边界与切片访问均由 SPARK 静态证明。</p>
+          </div>
+          <div class="card">
+            <span class="tag">代码生成与驱动 · PR #91</span>
+            <h3>C11 后端与自举编译器入口</h3>
+            <p><code>cgen.anm</code> 与 <code>animac.anm</code> 直接生成面向共享 <code>anima_runtime.h</code> 的 C11 代码，提供 <code>check</code>、<code>verify</code>、<code>emit-c</code> 与 <code>verify-and-emit-c</code> 命令。</p>
+          </div>
+          <div class="card">
+            <span class="tag">五大验证核 · PR #92–#94</span>
+            <h3>全套自举形式化验证核</h3>
+            <p><code>sat.anm</code> + <code>smt.anm</code>（2-Watched-Literals CDCL + Octagon/LIA）、<code>spark.anm</code>、<code>petri.anm</code>、<code>lts.anm</code>、<code>rel.anm</code>（Alloy）与 <code>dist.anm</code>（分布式 BMC），全部与 Go 实现 100% 对拍。</p>
+          </div>
+        </div>
+
+        <div class="code-card" data-tabs style="margin-top: 22px;">
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="boot-cli">无 Go 自举编译与验证</button>
+            <button class="tab-btn" type="button" data-tab-btn="boot-ci">一键复现不动点 CI</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="boot-cli">
+<pre><code># 1. 由 Go 宿主编译出 Stage 1 自举编译器：
+anima build -o animac-stage1 selfhost/animac.anm
+
+# 2. Stage 1 -&gt; Stage 2（完全脱离 Go 自编译）：
+./animac-stage1 emit-c selfhost/animac.anm stage2.c internal/native/anima_runtime.h
+cc -O2 -std=c11 stage2.c -lgc -lpthread -lm -lssl -lcrypto -o animac-stage2
+
+# 3. 仅用自举二进制执行五大验证核与 C11 代码生成：
+./animac-stage2 verify examples/alloy_filesystem.anm
+./animac-stage2 verify-and-emit-c examples/escrow_service.anm escrow.c internal/native/anima_runtime.h</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="boot-ci">
+<pre><code># 运行与 GitHub Actions CI 完全一致的 Stage 0 -&gt; 1 -&gt; 2 -&gt; 3 逐字节不动点、
+# 五核无 Go 自验证以及全部 15 个示例运行对拍测试：
+go test -v -timeout 35m -run TestSelfHostBootstrapFixedPointAndParity ./tests</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="examples" class="band">
       <div class="container">
         <h2 class="section-title">标杆验证系统与自举组件</h2>
@@ -334,9 +420,9 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
             <p>RFC 1035 权威 DNS（证明压缩指针必终止）、RFC 1350 TFTP（杜绝 Sorcerer's Apprentice）、STUN NAT 探测客户端与线程池 HTTP 服务器。</p>
           </div>
           <div class="card">
-            <span class="tag">部分自举</span>
-            <h3>Anima 自写词法器、SAT 与解析器</h3>
-            <p><code>selfhost/lexer.anm</code>、<code>selfhost/sat.anm</code> 与多文件 <code>import</code> 的 <code>selfhost/parser.anm</code> 全部通过 SPARK 自验证，并与 Go 实现逐 token/AST/SAT 100% 对拍。</p>
+            <span class="tag">完整自举</span>
+            <h3>13 模块自验证编译器</h3>
+            <p><code>selfhost/animac.anm</code>（词法/解析/加载/语义/C11 后端及全部五大验证核）通过 12,922 条 SPARK 证明条件（0 失败），并在 CI 中达成 Stage 2 == Stage 3 逐字节不动点。</p>
           </div>
         </div>
 
