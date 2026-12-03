@@ -75,6 +75,18 @@ func TestFmtCheckAndWrite(t *testing.T) {
 	if code := cmdFmt([]string{"--check", p}); code == 0 {
 		t.Fatalf("expected --check to fail on unformatted file")
 	}
+	// --check --stdout must still exit non-zero on unformatted files and leave file unchanged.
+	if code := cmdFmt([]string{"--check", "--stdout", p}); code == 0 {
+		t.Fatalf("expected --check --stdout to fail on unformatted file")
+	}
+	// -w=false must not rewrite the file on disk.
+	if code := cmdFmt([]string{"-w=false", p}); code != 0 {
+		t.Fatalf("expected -w=false to succeed, got %d", code)
+	}
+	stillMessy, _ := os.ReadFile(p)
+	if string(stillMessy) != messy {
+		t.Fatalf("-w=false unexpectedly modified %s", p)
+	}
 	if code := cmdFmt([]string{p}); code != 0 {
 		t.Fatalf("cmdFmt write failed with code %d", code)
 	}

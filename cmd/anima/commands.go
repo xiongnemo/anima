@@ -99,7 +99,7 @@ func cmdFmt(args []string) int {
 	fsFlags := flag.NewFlagSet("fmt", flag.ContinueOnError)
 	checkOnly := fsFlags.Bool("check", false, "exit with non-zero status if any file is not formatted")
 	toStdout := fsFlags.Bool("stdout", false, "write formatted output to stdout instead of modifying files")
-	_ = fsFlags.Bool("w", true, "write formatted result back to source files (default)")
+	writeBack := fsFlags.Bool("w", true, "write formatted result back to source files (default)")
 	if err := fsFlags.Parse(args); err != nil {
 		return 1
 	}
@@ -160,17 +160,23 @@ func cmdFmt(args []string) int {
 		}
 		if *toStdout {
 			fmt.Print(formatted)
-			continue
 		}
 		if formatted == orig {
 			continue
 		}
 		if *checkOnly {
-			fmt.Println(f)
+			if !*toStdout {
+				fmt.Println(f)
+			} else {
+				fmt.Fprintln(os.Stderr, f)
+			}
 			unformatted++
 			continue
 		}
-		if err := os.WriteFile(f, []byte(formatted), 0644); err != nil {
+		if *toStdout || !*writeBack {
+			continue
+		}
+		if err := writeFileAtomic(f, []byte(formatted)); err != nil {
 			fmt.Fprintf(os.Stderr, "fmt: write %s: %v\n", f, err)
 			hadErr = true
 			continue
@@ -333,6 +339,44 @@ func cmdTest(args []string) int {
 	}
 	fmt.Printf("\nPASS: %d passed, 0 failed (%s)\n", totalPassed, elapsedAll)
 	return 0
+}
+
+// writeFileAtomic replaces path via a same-directory temp file and rename so a
+// failed write never truncates or partially rewrites the original source.
+func writeFileAtomic(path string, data []byte) error {
+	mode := os.FileMode(0644)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".fmt-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 func checkTestResult(val vm.Value, rerr error, isMain bool) (bool, string) {
