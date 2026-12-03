@@ -1,0 +1,395 @@
+# Interactive Blackjack (21): bet, hit or stand against the dealer, and know
+# from three independent proofs that no chip and no card is ever invented.
+#
+#   anima run examples/blackjack.anm
+#   anima build -o blackjack examples/blackjack.anm && ./blackjack
+#
+# SPARK proves the chips are conserved (player + house + pot is always 2000 and
+# the house can always pay the bet), the shoe is never read past its 52 cards,
+# hand totals stay bounded and every loop ends; FSP/LTS proves the order of
+# play (bet, deal, the player's turn, the dealer's turn, settle) and that every
+# hand that is bet is settled; Petri/WF-Net proves the round workflow always
+# completes and hands the staked chips back to the settlement.
+import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
+
+type Rank = int[1..13]  # 1 = ace, 11..13 = jack, queen, king
+type Seed = int[0..2147483647]  # state of the shuffling generator
+type Cards = int[0..11]  # cards in one hand: 11 cards always reach 21
+type Hard = int[0..110]  # hard total of one hand: at most 11 cards of 10
+
+# UML class for the table: the chips, the shoe and both hands. All 2000 chips
+# are on the table at every moment: with the player, with the house, or in the
+# pot of the hand being played.
+entity Game:
+    player: int[0..2000]
+    house: int[0..2000]
+    pot: int[0..2000]  # the bet of the hand in play, 0 between hands
+    cards: list[Rank]  # one deck, dealt from index `top` up
+    top: int[0..52]  # cards dealt since the last shuffle
+    seed: Seed
+    p_hard: Hard  # the player's hand: hard total (aces as 1), aces, cards
+    p_aces: Cards
+    p_n: Cards
+    p_shown: str
+    d_hard: Hard  # the dealer's hand
+    d_aces: Cards
+    d_n: Cards
+    d_shown: str
+    invariant: player + house + pot == 2000  # no chip is ever created or lost
+    invariant: 2 * house >= 3 * pot  # the house can always pay a blackjack (3 to 2)
+    invariant: len(cards) == 52  # shuffling and dealing never add or drop a card
+    invariant: p_hard <= 10 * p_n and p_aces <= p_n and d_hard <= 10 * d_n and d_aces <= d_n
+
+# The next state of a linear congruential generator (the constants of C's
+# rand). Deterministic, so a game replays from its seed.
+def next_seed(x: Seed) -> Seed:
+    v = (x * 1103515245 + 12345) % 2147483648
+    if v < 0 or v > 2147483647:  # never true; states the range for SPARK
+        return 0
+    return v
+
+# A position in 0..n-1 from a generator state.
+def pick(s: Seed, n: int[1..52]) -> int[0..51]:
+    ensures: result < n
+    j = s % n
+    if j < 0 or j >= n:  # never true; states the range for SPARK
+        return 0
+    return j
+
+# Fisher-Yates shuffle in place: every index read or written is proved inside
+# the 52 cards, and swapping keeps exactly the same cards.
+def shuffle(mut g: Game):
+    ensures: g.top == 0 and g.pot == old(g.pot) and g.player == old(g.player)
+    s = g.seed
+    i = 51
+    while i > 0:
+        invariant: i >= 0 and i <= 51 and s >= 0 and s <= 2147483647
+        decreases: i
+        s = next_seed(s)
+        j = pick(s, i + 1)
+        t = g.cards[i]
+        g.cards[i] = g.cards[j]
+        g.cards[j] = t
+        i = i - 1
+    g.seed = s
+    g.top = 0
+
+def rank_name(r: Rank) -> str:
+    if r == 1:
+        return "A"
+    if r == 11:
+        return "J"
+    if r == 12:
+        return "Q"
+    if r == 13:
+        return "K"
+    return f"{r}"
+
+# Blackjack value of a rank: faces count 10, an ace counts 1 here.
+def value(r: Rank) -> int[1..10]:
+    if r >= 10:
+        return 10
+    return r
+
+# The best total: one ace counts 11 when that does not bust the hand.
+def total(hard: Hard, aces: Cards) -> int[0..120]:
+    ensures: result >= hard
+    if aces > 0 and hard <= 11:
+        return hard + 10
+    return hard
+
+# Deal the top card to the player. The precondition is what every caller must
+# prove: the shoe still has a card and the hand has room for one more.
+def deal_player(mut g: Game):
+    requires: g.top < 52 and g.p_n < 11
+    ensures: g.top == old(g.top) + 1 and g.p_n == old(g.p_n) + 1 and g.d_n == old(g.d_n)
+    ensures: g.pot == old(g.pot) and g.player == old(g.player)
+    r = g.cards[g.top]  # proved inside the deck
+    g.top = g.top + 1
+    if r == 1:
+        g.p_aces = g.p_aces + 1
+    g.p_hard = g.p_hard + value(r)
+    g.p_n = g.p_n + 1
+    g.p_shown = f"{g.p_shown} {rank_name(r)}"
+
+# Deal the top card to the dealer.
+def deal_dealer(mut g: Game):
+    requires: g.top < 52 and g.d_n < 11
+    ensures: g.top == old(g.top) + 1 and g.d_n == old(g.d_n) + 1 and g.p_n == old(g.p_n)
+    ensures: g.pot == old(g.pot) and g.player == old(g.player)
+    r = g.cards[g.top]
+    g.top = g.top + 1
+    if r == 1:
+        g.d_aces = g.d_aces + 1
+    g.d_hard = g.d_hard + value(r)
+    g.d_n = g.d_n + 1
+    g.d_shown = f"{g.d_shown} {rank_name(r)}"
+
+# Settle the pot. Every branch moves chips between the three places only, so
+# the conservation invariant is proved for each outcome.
+# outcome: 0 = lose, 1 = push, 2 = win, 3 = blackjack (paid 3 to 2).
+def settle(mut g: Game, outcome: int[0..3]) -> int[0..5000]:
+    ensures: g.pot == 0
+    p = g.pot
+    if outcome == 0:
+        g.house = g.house + p
+        g.pot = 0
+        return 0
+    if outcome == 1:
+        g.player = g.player + p
+        g.pot = 0
+        return p
+    extra = p
+    if outcome == 3:
+        half = p / 2
+        if half < 0 or 2 * half > p:  # never true; states what / gives for SPARK
+            half = 0
+        extra = p + half
+    g.house = g.house - extra  # proved >= 0 by 2 * house >= 3 * pot
+    g.player = g.player + p + extra
+    g.pot = 0
+    return p + extra
+
+# FSP/LTS model of one hand. The player may hit while the hand can take a
+# card; `bust` and `reveal` lead to the settlement; the counters bound every
+# loop, so every hand ends.
+monitor Table:
+    pn: control int[0..11] = 2  # player's cards
+    dn: control int[0..11] = 2  # dealer's cards
+
+    state Betting:
+        on bet -> Staked
+    state Staked:
+        on deal -> PlayerTurn:
+            pn = 2
+            dn = 2
+    state PlayerTurn:
+        on hit when pn < 11 -> PlayerTurn:
+            pn = pn + 1
+        on stand -> DealerTurn
+        on bust -> Settling
+    state DealerTurn:  # only reachable after the player stands
+        on draw when dn < 11 -> DealerTurn:
+            dn = dn + 1
+        on reveal -> Settling
+    state Settling:
+        on settle -> Betting:
+            pn = 2
+            dn = 2
+
+# Safety property: the only legal order of a hand. A dealer card before the
+# player stands, a second bet, or a settlement before the deal violates it.
+property HandOrder:
+    state Open:
+        on bet -> Bet
+    state Bet:
+        on deal -> Player
+    state Player:
+        on hit -> Player
+        on stand -> Dealer
+        on bust -> Done
+    state Dealer:
+        on draw -> Dealer
+        on reveal -> Done
+    state Done:
+        on settle -> Open
+
+# Petri/WF-Net for one round. The stake is a pool with one token: the escrow
+# branch takes it when the bet is placed and must give it back at the
+# settlement; the Petri kernel rejects any path that leaks it or deadlocks.
+workflow Round(mut g: Game, wager: int[1..2000]) -> int:
+    verify: sound, 1_safe
+    pool stake: int[0..1] = 1
+
+    start -> check:  # can the player cover it, and can the house pay it?
+        ok = wager <= g.player and 2 * g.house >= 3 * wager and g.pot == 0
+
+    choice after check:
+        when ok -> hand
+        when not ok -> refuse
+
+    fork hand:
+        branch escrow:  # the chips, synchronised with the Table monitor
+            acquire stake
+            sync Table.bet
+            sync Table.deal
+            sync Table.settle
+            release stake
+        branch dealer:  # meanwhile the dealer looks at the shoe
+            step cut
+    join played
+
+    step play after played -> done:  # the real hand, SPARK-checked like any function
+        return play(mut g, wager)
+    step refuse -> done:
+        return -1
+
+# Read hit or stand. End of input stands, so a closed stdin still ends the hand.
+def wants_card() -> bool:
+    k = 0
+    while k < 100:
+        invariant: k >= 0 and k <= 100
+        decreases: 100 - k
+        match io.prompt("  (h)it or (s)tand? "):
+            Ok(line) ->
+                if line == "h" or line == "hit":
+                    return True
+                if line == "s" or line == "stand" or line == "":
+                    return False
+                print("  type h or s")
+            Err(e) ->
+                if e == "end of input":
+                    return False
+                print(f"  {e}")
+        k = k + 1
+    return False
+
+# Play one hand for `wager` chips. The shoe is reshuffled when more than 28
+# cards are gone; at most 11 player cards and 11 dealer cards follow, so
+# every deal's precondition is proved. Returns the chips paid to the player.
+def play(mut g: Game, wager: int[1..2000]) -> int:
+    if wager > g.player or 2 * g.house < 3 * wager or g.pot != 0:
+        return -1
+    g.player = g.player - wager
+    g.pot = wager  # the stake leaves the player before any card is seen
+    if g.top > 28:
+        print("  (shuffling)")
+        shuffle(mut g)
+    g.p_hard = 0
+    g.p_aces = 0
+    g.p_n = 0
+    g.p_shown = ""
+    g.d_hard = 0
+    g.d_aces = 0
+    g.d_n = 0
+    g.d_shown = ""
+    deal_player(mut g)
+    deal_dealer(mut g)
+    deal_player(mut g)
+    deal_dealer(mut g)
+    print(f"  dealer shows {rank_name(g.cards[g.top - 1])} [?]")
+    natural = total(g.p_hard, g.p_aces) == 21
+    dealer_natural = total(g.d_hard, g.d_aces) == 21
+    stood: int[0..1] = 0  # 1 once the player stands (a natural stands at once)
+    if natural or dealer_natural:
+        stood = 1
+    while stood == 0 and total(g.p_hard, g.p_aces) < 21 and g.p_n < 11:
+        invariant: g.top <= 30 + g.p_n and g.p_n >= 2 and g.p_n <= 11 and g.d_n == 2
+        invariant: len(g.cards) == 52 and g.player + g.house + g.pot == 2000 and 2 * g.house >= 3 * g.pot  # the entity invariants, restated for the loop
+        invariant: g.p_hard <= 10 * g.p_n and g.p_aces <= g.p_n and g.d_hard <= 10 * g.d_n and g.d_aces <= g.d_n
+        decreases: 23 - 2 * g.p_n - stood  # a hit takes 2 off, standing 1
+        print(f"  you:{g.p_shown} = {total(g.p_hard, g.p_aces)}")
+        if wants_card():
+            deal_player(mut g)
+        else:
+            stood = 1
+    mine = total(g.p_hard, g.p_aces)
+    print(f"  you:{g.p_shown} = {mine}")
+    if mine > 21:
+        print("  bust")
+        return settle(mut g, 0)
+    if not natural:
+        while total(g.d_hard, g.d_aces) < 17 and g.d_n < 11:  # the dealer stands on 17
+            invariant: g.top <= 28 + g.p_n + g.d_n and g.d_n >= 2 and g.d_n <= 11 and g.p_n <= 11
+            invariant: len(g.cards) == 52 and g.player + g.house + g.pot == 2000 and 2 * g.house >= 3 * g.pot
+            invariant: g.p_hard <= 10 * g.p_n and g.p_aces <= g.p_n and g.d_hard <= 10 * g.d_n and g.d_aces <= g.d_n
+            decreases: 11 - g.d_n
+            deal_dealer(mut g)
+    theirs = total(g.d_hard, g.d_aces)
+    print(f"  dealer:{g.d_shown} = {theirs}")
+    if natural and dealer_natural:
+        print("  both blackjack: push")
+        return settle(mut g, 1)
+    if natural:
+        print("  blackjack!")
+        return settle(mut g, 3)
+    if dealer_natural:
+        print("  dealer blackjack")
+        return settle(mut g, 0)
+    if theirs > 21 or mine > theirs:
+        print("  you win")
+        return settle(mut g, 2)
+    if mine == theirs:
+        print("  push")
+        return settle(mut g, 1)
+    print("  dealer wins")
+    return settle(mut g, 0)
+
+# The people at the table: the player chooses hit, stand or bust, the dealer
+# draws and reveals. They may try any move; the Table monitor decides which
+# ones are legal right now. The state is named `done` because the seats may
+# stop at any moment: the round workflow is what must finish.
+machine Seats:
+    state done:
+        on Table.hit -> done
+        on Table.stand -> done
+        on Table.bust -> done
+        on Table.draw -> done
+        on Table.reveal -> done
+
+# Compose the round workflow, the table and the seats, and model-check them.
+system Casino:
+    compose:
+        round: Round
+        table: Table
+        seats: Seats
+    check:
+        deadlock_free
+        satisfies HandOrder
+        ltl: always (bet -> eventually settle)  # every bet is settled
+
+# Parse `bet N` or a bare `N` into a wager; 0 for anything else.
+def parse_bet(line: str) -> int[0..2000]:
+    i = 1
+    while i <= 2000:
+        invariant: i >= 1 and i <= 2001
+        decreases: 2001 - i
+        if line == f"bet {i}" or line == f"{i}":
+            return i
+        i = i + 1
+    return 0
+
+def main() -> int:
+    deck: list[Rank] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+    g = Game(player=500, house=1500, pot=0, cards=deck, top=0, seed=2026, p_hard=0, p_aces=0, p_n=0, p_shown="", d_hard=0, d_aces=0, d_n=0, d_shown="")
+    shuffle(mut g)
+    print("Verified Blackjack. You have 500 chips, the house 1500. Commands: bet N (or just N), chips, help, quit")
+    hands: int[0..10_000] = 0
+    running = True
+    while running and hands < 10_000:
+        invariant: hands >= 0 and hands <= 10_000
+        invariant: len(g.cards) == 52 and g.player + g.house + g.pot == 2000 and 2 * g.house >= 3 * g.pot
+        invariant: g.p_hard <= 10 * g.p_n and g.p_aces <= g.p_n and g.d_hard <= 10 * g.d_n and g.d_aces <= g.d_n
+        decreases: 10_000 - hands
+        match io.prompt(f"[{g.player} chips] > "):
+            Ok(line) ->
+                w = parse_bet(line)
+                if w > 0:
+                    paid = run_workflow Round(mut g, w)
+                    if paid < 0:
+                        print(f"  you can bet 1..{g.player}, and the house must be able to pay 3:2")
+                    if g.player == 0:
+                        print("  out of chips")
+                        running = False
+                    if g.house == 0:
+                        print("  you broke the bank!")
+                        running = False
+                elif line == "chips":
+                    print(f"  you {g.player}, house {g.house}")
+                elif line == "help":
+                    print("  bet N | N   bet N chips and play a hand (h = hit, s = stand)")
+                    print("  chips       show both stacks")
+                    print("  quit        leave")
+                elif line == "quit":
+                    running = False
+                elif line != "":
+                    print(f"  unknown command: {line} (try help)")
+            Err(e) ->
+                if e == "end of input":
+                    print(f"\nbye ({e})")
+                    running = False
+                else:
+                    print(f"  {e}")  # a NUL byte or an overlong line: skip it
+        hands = hands + 1
+    print(f"you leave with {g.player} chips")
+    return 0

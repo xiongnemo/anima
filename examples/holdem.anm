@@ -1,0 +1,541 @@
+# Interactive heads-up Texas Hold'em against the computer: check, bet, call
+# or fold over four streets, and know from three independent proofs that no
+# chip is ever created, lost or left unmatched in the pot.
+#
+#   anima run examples/holdem.anm
+#   anima build -o holdem examples/holdem.anm && ./holdem
+#
+# SPARK proves the chips are conserved (you + computer + pot is always 2000),
+# the pot always holds exactly what each side put in, both sides have put in
+# the same amount whenever a street ends (so an all-in never leaves an
+# uncalled bet: the heads-up side pot is always right), every card read is
+# inside the deck and every loop ends; FSP/LTS proves the streets run in order
+# (preflop, flop, turn, river, showdown), a fold ends the hand at once and
+# every hand is awarded; Petri/WF-Net proves the hand workflow always
+# completes and returns the dealer button.
+import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
+
+type Card = int[0..51]  # rank = card % 13 (0 = deuce .. 12 = ace), suit = card / 13
+type Rank = int[0..12]
+type Seed = int[0..2147483647]
+type Chips = int[0..2000]
+
+# UML class for the table. Every chip is with you, with the computer, or in
+# the pot, and the pot is exactly what the two of you put in this hand.
+entity Table:
+    you: Chips
+    bot: Chips
+    pot: Chips
+    in_you: Chips  # what you put in the pot this hand
+    in_bot: Chips  # what the computer put in
+    cards: list[Card]  # one deck, shuffled before every hand
+    seed: Seed
+    invariant: you + bot + pot == 2000  # no chip is ever created or lost
+    invariant: pot == in_you + in_bot  # the pot holds what was put in, nothing else
+    invariant: len(cards) == 52
+
+def next_seed(x: Seed) -> Seed:
+    v = (x * 1103515245 + 12345) % 2147483648
+    if v < 0 or v > 2147483647:  # never true; states the range for SPARK
+        return 0
+    return v
+
+def pick(s: Seed, n: int[1..52]) -> int[0..51]:
+    ensures: result < n
+    j = s % n
+    if j < 0 or j >= n:  # never true; states the range for SPARK
+        return 0
+    return j
+
+# Fisher-Yates shuffle in place; the chips are untouched.
+def shuffle(mut t: Table):
+    ensures: t.you == old(t.you) and t.bot == old(t.bot) and t.in_you == old(t.in_you) and t.in_bot == old(t.in_bot)
+    s = t.seed
+    i = 51
+    while i > 0:
+        invariant: i >= 0 and i <= 51 and s >= 0 and s <= 2147483647
+        decreases: i
+        s = next_seed(s)
+        j = pick(s, i + 1)
+        c = t.cards[i]
+        t.cards[i] = t.cards[j]
+        t.cards[j] = c
+        i = i - 1
+    t.seed = s
+
+def rank_of(c: Card) -> Rank:
+    r = c % 13
+    if r < 0 or r > 12:  # never true; states the range for SPARK
+        return 0
+    return r
+
+def suit_of(c: Card) -> int[0..3]:
+    s = c / 13
+    if s < 0 or s > 3:  # never true; states the range for SPARK
+        return 0
+    return s
+
+def card_name(c: Card) -> str:
+    ranks = ["2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K", "A"]
+    suits = ["c", "d", "h", "s"]  # clubs, diamonds, hearts, spades
+    return f"{ranks[rank_of(c)]}{suits[suit_of(c)]}"
+
+# Move `amt` chips from you (who == 0) or the computer (who == 1) into the
+# pot. The precondition is what every caller proves: the stack covers it.
+def put(mut t: Table, who: int[0..1], amt: Chips):
+    requires: (who == 0 and amt <= t.you) or (who == 1 and amt <= t.bot)
+    ensures: t.pot == old(t.pot) + amt
+    ensures: who != 0 or (t.you == old(t.you) - amt and t.bot == old(t.bot) and t.in_you == old(t.in_you) + amt and t.in_bot == old(t.in_bot))
+    ensures: who != 1 or (t.bot == old(t.bot) - amt and t.you == old(t.you) and t.in_bot == old(t.in_bot) + amt and t.in_you == old(t.in_you))
+    if who == 0:
+        t.you = t.you - amt
+        t.in_you = t.in_you + amt
+    else:
+        t.bot = t.bot - amt
+        t.in_bot = t.in_bot + amt
+    t.pot = t.pot + amt
+
+# Give the pot to you (0), the computer (1), or split it (2). The split is
+# exact because both sides put in the same amount.
+def award(mut t: Table, who: int[0..2]):
+    requires: who != 2 or t.in_you == t.in_bot
+    ensures: t.pot == 0 and t.in_you == 0 and t.in_bot == 0
+    if who == 0:
+        t.you = t.you + t.pot
+    elif who == 1:
+        t.bot = t.bot + t.pot
+    else:
+        t.you = t.you + t.in_you
+        t.bot = t.bot + t.in_bot
+    t.pot = 0
+    t.in_you = 0
+    t.in_bot = 0
+
+# The k-th highest rank (k = 0 is the highest) among the ranks counted in rc,
+# skipping a and b, as rank + 1; 0 when there are not that many.
+def kth(rc: list[int[0..7]], a: int[-1..12], b: int[-1..12], k: int[0..4]) -> int[0..13]:
+    requires: len(rc) == 13
+    seen = 0
+    r = 12
+    while r >= 0:
+        invariant: r >= -1 and r <= 12 and seen >= 0 and seen <= 12 - r
+        decreases: r + 1
+        if r != a and r != b and rc[r] > 0:
+            if seen == k:
+                return r + 1
+            seen = seen + 1
+        r = r - 1
+    return 0
+
+# The highest rank held at least `need` times, other than `skip`; -1 if none.
+def highest(rc: list[int[0..7]], need: int[1..4], skip: int[-1..12]) -> int[-1..12]:
+    requires: len(rc) == 13
+    r = 12
+    while r >= 0:
+        invariant: r >= -1 and r <= 12
+        decreases: r + 1
+        if r != skip and rc[r] >= need:
+            return r
+        r = r - 1
+    return -1
+
+# The top rank of a five-card straight among the ranks in rc (the ace also
+# plays low, under the deuce); -1 if there is none.
+def straight_high(rc: list[int[0..7]]) -> int[-1..12]:
+    requires: len(rc) == 13
+    h = 12
+    while h >= 3:
+        invariant: h >= 2 and h <= 12
+        decreases: h
+        low = 12  # for the five-high straight the ace is the lowest card
+        if h >= 4:
+            low = h - 4
+        if rc[h] > 0 and rc[h - 1] > 0 and rc[h - 2] > 0 and rc[h - 3] > 0 and rc[low] > 0:
+            return h
+        h = h - 1
+    return -1
+
+# The value of the best five-card hand among 1 to 7 cards, as one number:
+# category * 15^5 followed by five tie-break ranks (each one base-15 digit,
+# rank + 1). A higher number is a better hand, an equal one a split pot.
+#   8 straight flush, 7 four of a kind, 6 full house, 5 flush, 4 straight,
+#   3 three of a kind, 2 two pair, 1 pair, 0 high card
+def score(hand: list[Card]) -> int[0..7_000_000]:
+    rc: list[int[0..7]] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    sc: list[int[0..7]] = [0, 0, 0, 0]
+    i = 0
+    while i < len(hand):
+        invariant: i >= 0 and i <= len(hand) and len(rc) == 13 and len(sc) == 4
+        decreases: len(hand) - i
+        r = rank_of(hand[i])
+        u = suit_of(hand[i])
+        vr = rc[r]
+        if vr < 7:
+            rc[r] = vr + 1
+        vs = sc[u]
+        if vs < 7:
+            sc[u] = vs + 1
+        i = i + 1
+    f = -1  # a suit with five cards or more
+    s = 0
+    while s < 4:
+        invariant: s >= 0 and s <= 4 and f >= -1 and f <= 3
+        decreases: 4 - s
+        if sc[s] >= 5:
+            f = s
+        s = s + 1
+    fl: list[int[0..7]] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]  # ranks in that suit
+    if f >= 0:
+        i = 0
+        while i < len(hand):
+            invariant: i >= 0 and i <= len(hand) and len(fl) == 13
+            decreases: len(hand) - i
+            r = rank_of(hand[i])
+            vf = fl[r]
+            if suit_of(hand[i]) == f and vf < 7:
+                fl[r] = vf + 1
+            i = i + 1
+        sf = straight_high(fl)
+        if sf >= 0:
+            return 8 * 759375 + (sf + 1) * 50625
+    q = highest(rc, 4, -1)
+    if q >= 0:
+        return 7 * 759375 + (q + 1) * 50625 + kth(rc, q, -1, 0) * 3375
+    t = highest(rc, 3, -1)
+    if t >= 0:
+        p = highest(rc, 2, t)
+        if p >= 0:
+            return 6 * 759375 + (t + 1) * 50625 + (p + 1) * 3375
+    if f >= 0:
+        return 5 * 759375 + kth(fl, -1, -1, 0) * 50625 + kth(fl, -1, -1, 1) * 3375 + kth(fl, -1, -1, 2) * 225 + kth(fl, -1, -1, 3) * 15 + kth(fl, -1, -1, 4)
+    st = straight_high(rc)
+    if st >= 0:
+        return 4 * 759375 + (st + 1) * 50625
+    if t >= 0:
+        return 3 * 759375 + (t + 1) * 50625 + kth(rc, t, -1, 0) * 3375 + kth(rc, t, -1, 1) * 225
+    p1 = highest(rc, 2, -1)
+    if p1 >= 0:
+        p2 = highest(rc, 2, p1)
+        if p2 >= 0:
+            return 2 * 759375 + (p1 + 1) * 50625 + (p2 + 1) * 3375 + kth(rc, p1, p2, 0) * 225
+        return 759375 + (p1 + 1) * 50625 + kth(rc, p1, -1, 0) * 3375 + kth(rc, p1, -1, 1) * 225 + kth(rc, p1, -1, 2) * 15
+    return kth(rc, -1, -1, 0) * 50625 + kth(rc, -1, -1, 1) * 3375 + kth(rc, -1, -1, 2) * 225 + kth(rc, -1, -1, 3) * 15 + kth(rc, -1, -1, 4)
+
+def category_name(v: int[0..7_000_000]) -> str:
+    names = ["high card", "a pair", "two pair", "three of a kind", "a straight", "a flush", "a full house", "four of a kind", "a straight flush"]
+    k = v / 759375
+    if k < 0 or k > 8:  # never true; states the range for SPARK
+        return "?"
+    return names[k]
+
+# The cards one side can use on a street: two hole cards and the first
+# `shown` of the five board cards. The deck positions are fixed: hole cards
+# 0..3, board 4..8, so no card is ever dealt twice.
+def visible(t: Table, who: int[0..1], shown: int[0..5]) -> list[Card]:
+    a = t.cards[who]
+    b = t.cards[who + 2]
+    if shown == 0:
+        return [a, b]
+    if shown == 3:
+        return [a, b, t.cards[4], t.cards[5], t.cards[6]]
+    if shown == 4:
+        return [a, b, t.cards[4], t.cards[5], t.cards[6], t.cards[7]]
+    return [a, b, t.cards[4], t.cards[5], t.cards[6], t.cards[7], t.cards[8]]
+
+def show_cards(t: Table, from_: int[0..8], n: int[0..5]) -> str:
+    out = ""
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if from_ + i <= 51:
+            out = f"{out} {card_name(t.cards[from_ + i])}"
+        i = i + 1
+    return out
+
+# FSP/LTS model of a hand. On each street the two sides act (`check`, `bet`,
+# `call`), at most `acts` times, then the next street is dealt; a `fold` ends
+# the hand on any street, the river ends in a showdown, and `award` pays out.
+monitor Dealer:
+    acts: control int[0..3] = 0
+
+    state Idle:
+        on ante -> Preflop:
+            acts = 0
+    state Preflop:
+        on act when acts < 3 -> Preflop:
+            acts = acts + 1
+        on fold -> Paying
+        on flop -> Flop:
+            acts = 0
+    state Flop:
+        on act when acts < 3 -> Flop:
+            acts = acts + 1
+        on fold -> Paying
+        on turn -> Turn:
+            acts = 0
+    state Turn:
+        on act when acts < 3 -> Turn:
+            acts = acts + 1
+        on fold -> Paying
+        on river -> River:
+            acts = 0
+    state River:
+        on act when acts < 3 -> River:
+            acts = acts + 1
+        on fold -> Paying
+        on showdown -> Paying
+    state Paying:
+        on award -> Idle:
+            acts = 0
+
+# Safety property: the board is dealt in order, nothing is dealt after a fold,
+# and every hand is paid exactly once.
+property StreetOrder:
+    state Open:
+        on ante -> Pre
+    state Pre:
+        on act -> Pre
+        on flop -> OnFlop
+        on fold -> Done
+    state OnFlop:
+        on act -> OnFlop
+        on turn -> OnTurn
+        on fold -> Done
+    state OnTurn:
+        on act -> OnTurn
+        on river -> OnRiver
+        on fold -> Done
+    state OnRiver:
+        on act -> OnRiver
+        on showdown -> Done
+        on fold -> Done
+    state Done:
+        on award -> Open
+
+# The two players may try any action at any time; `Dealer` decides which are
+# legal now. Named `done`: the players may stop whenever no hand is running.
+machine Players:
+    state done:
+        on Dealer.act -> done
+        on Dealer.fold -> done
+        on Dealer.flop -> done
+        on Dealer.turn -> done
+        on Dealer.river -> done
+        on Dealer.showdown -> done
+
+# Petri/WF-Net for one hand. The dealer button is a pool with one token: the
+# chips branch takes it at the ante and must hand it back after the award.
+workflow Hand(mut t: Table) -> int:
+    verify: sound, 1_safe
+    pool button: int[0..1] = 1
+
+    start -> seat:  # both sides must be able to ante
+        ok = t.you > 0 and t.bot > 0 and t.pot == 0
+
+    choice after seat:
+        when ok -> deal
+        when not ok -> refuse
+
+    fork deal:
+        branch chips:
+            acquire button
+            sync Dealer.ante
+            sync Dealer.award
+            release button
+        branch cards:
+            step shuffle_deck
+    join dealt
+
+    step play after dealt -> done:
+        return play(mut t)
+    step refuse -> done:
+        return -1
+
+system Poker:
+    compose:
+        hand: Hand
+        dealer: Dealer
+        players: Players
+    check:
+        deadlock_free
+        satisfies StreetOrder
+        ltl: always (ante -> eventually award)  # every hand is paid out
+
+# Read your action. c = check or call, b = bet, f = fold. End of input folds.
+def ask(can_check: bool) -> int[0..2]:
+    k = 0
+    while k < 100:
+        invariant: k >= 0 and k <= 100
+        decreases: 100 - k
+        q = "  (c)all or (f)old? "
+        if can_check:
+            q = "  (c)heck, (b)et or (f)old? "
+        match io.prompt(q):
+            Ok(line) ->
+                if line == "c" or line == "check" or line == "call":
+                    return 0
+                if can_check and (line == "b" or line == "bet"):
+                    return 1
+                if line == "f" or line == "fold":
+                    return 2
+                if can_check:
+                    print("  type c, b or f")
+                else:
+                    print("  type c or f")
+            Err(e) ->
+                if e == "end of input":
+                    return 2
+                print(f"  {e}")
+        k = k + 1
+    return 2
+
+# The computer's decisions, from the value of its best hand so far.
+def bot_bets(v: int[0..7_000_000], street: int[0..3], seed: Seed) -> bool:
+    if v >= 2 * 759375:
+        return True  # two pair or better
+    if street == 0 and v >= 759375 + 9 * 50625:
+        return True  # a pair of tens or better before the flop
+    return seed % 7 == 0  # an occasional bluff
+
+def bot_calls(v: int[0..7_000_000], street: int[0..3]) -> bool:
+    if v >= 759375:
+        return True  # any pair
+    return street == 0 and v >= 11 * 50625  # a king or an ace before the flop
+
+# One betting street with a fixed bet `size`. The bet is capped by both
+# stacks, so it can always be called in full and nothing is left unmatched.
+# Returns 0 if the street ends with both sides even, 1 if you folded, 2 if
+# the computer folded; after a fold the pot is already awarded, so both
+# sides are even (at zero) on every return.
+def street(mut t: Table, n: int[0..3], size: int[1..200]) -> int[0..2]:
+    requires: t.in_you == t.in_bot
+    ensures: t.in_you == t.in_bot
+    shown = 0
+    if n == 1:
+        shown = 3
+    elif n == 2:
+        shown = 4
+    elif n == 3:
+        shown = 5
+    amt = size
+    if amt > t.you:
+        amt = t.you
+    if amt > t.bot:
+        amt = t.bot
+    mine = score(visible(t, 0, shown))
+    theirs = score(visible(t, 1, shown))
+    print(f"  you hold{show_cards(t, 0, 1)}{show_cards(t, 2, 1)}  board:{show_cards(t, 4, shown)}  ({category_name(mine)})  pot {t.pot}")
+    if amt == 0:
+        return 0  # someone is all in: no more betting, the cards are dealt out
+    a = ask(True)
+    if a == 2:
+        award(mut t, 1)  # you folded: the computer takes the pot
+        return 1
+    if a == 1:
+        put(mut t, 0, amt)
+        print(f"  you bet {amt}")
+        if bot_calls(theirs, n):
+            put(mut t, 1, amt)
+            print("  computer calls")
+            return 0
+        print("  computer folds")
+        award(mut t, 0)  # the computer folded: you take the pot
+        return 2
+    print("  you check")
+    if bot_bets(theirs, n, t.seed):
+        put(mut t, 1, amt)
+        print(f"  computer bets {amt}")
+        if ask(False) == 2:
+            award(mut t, 1)  # you folded: the computer takes the pot
+            return 1
+        put(mut t, 0, amt)
+        print("  you call")
+        return 0
+    print("  computer checks")
+    return 0
+
+# Play one hand: both ante, four streets, then the showdown. Returns 0 if you
+# won, 1 if the computer won, 2 for a split, -1 if the hand could not start.
+def play(mut t: Table) -> int:
+    if t.you == 0 or t.bot == 0 or t.pot != 0 or t.in_you != 0 or t.in_bot != 0:
+        return -1
+    shuffle(mut t)
+    ante = 10
+    if ante > t.you:
+        ante = t.you
+    if ante > t.bot:
+        ante = t.bot
+    put(mut t, 0, ante)
+    put(mut t, 1, ante)
+    n = 0
+    while n <= 3:
+        invariant: n >= 0 and n <= 4
+        invariant: t.in_you == t.in_bot
+        invariant: t.you + t.bot + t.pot == 2000 and t.pot == t.in_you + t.in_bot and len(t.cards) == 52
+        decreases: 4 - n
+        size = 20
+        if n >= 2:
+            size = 40  # fixed limit: the bet doubles on the turn and river
+        r = street(mut t, n, size)
+        if r == 1:
+            print("  you fold")
+            return 1
+        if r == 2:
+            return 0
+        n = n + 1
+    mine = score(visible(t, 0, 5))
+    theirs = score(visible(t, 1, 5))
+    print(f"  computer shows{show_cards(t, 1, 1)}{show_cards(t, 3, 1)} ({category_name(theirs)})")
+    if mine > theirs:
+        print(f"  you win {t.pot} with {category_name(mine)}")
+        award(mut t, 0)
+        return 0
+    if theirs > mine:
+        print(f"  computer wins {t.pot}")
+        award(mut t, 1)
+        return 1
+    print("  split pot")
+    award(mut t, 2)
+    return 2
+
+def main() -> int:
+    deck: list[Card] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51]
+    t = Table(you=1000, bot=1000, pot=0, in_you=0, in_bot=0, cards=deck, seed=2026)
+    print("Verified heads-up Hold'em, fixed limit (ante 10, bets 20/20/40/40). You and the computer have 1000 chips each.")
+    print("Commands: deal (or just Enter), chips, help, quit")
+    hands = 0
+    running = True
+    while running and hands < 10_000:
+        invariant: hands >= 0 and hands <= 10_000
+        invariant: t.you + t.bot + t.pot == 2000 and t.pot == t.in_you + t.in_bot and len(t.cards) == 52
+        decreases: 10_000 - hands
+        hands = hands + 1
+        match io.prompt(f"[you {t.you} | computer {t.bot}] > "):
+            Ok(line) ->
+                if line == "" or line == "deal" or line == "d":
+                    run_workflow Hand(mut t)
+                    if t.you == 0:
+                        print("You are out of chips.")
+                        running = False
+                    elif t.bot == 0:
+                        print("You took every chip!")
+                        running = False
+                elif line == "chips":
+                    print(f"  you {t.you}, computer {t.bot}")
+                elif line == "help":
+                    print("  deal | Enter   play a hand: (c)heck/call, (b)et, (f)old on each street")
+                    print("  chips          show both stacks")
+                    print("  quit           leave")
+                elif line == "quit":
+                    running = False
+                else:
+                    print(f"  unknown command: {line} (try help)")
+            Err(e) ->
+                if e == "end of input":
+                    print(f"\nbye ({e})")
+                    running = False
+                else:
+                    print(f"  {e}")  # a NUL byte or an overlong line: skip it
+    print(f"you leave with {t.you} chips")
+    return 0

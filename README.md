@@ -103,6 +103,9 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | `examples/p2p_chat.anm` | [docs/example/p2p_chat.md](docs/example/p2p_chat.md) | a leaderless P2P chat node: vector-clock causal delivery, dynamic UDP mesh discovery, per-node HTTP + RFC 6455 WebSocket UI (verified SHA-1/Base64 & framing), model-checked causal ordering and sound event workflow |
 | `examples/elevator.anm` | [docs/example/elevator.md](docs/example/elevator.md) | an interactive elevator over `std.io`: SPARK keeps the car in the shaft and the motor off while the doors are open, an LTS interlock with liveness, a sound request workflow holding the motor |
 | `examples/txn_kv.anm` | [docs/example/txn_kv.md](docs/example/txn_kv.md) | an interactive transactional KV REPL over `std.io`: SPARK bounds and empties staged writes, LTS keeps `commit`/`rollback` inside `begin`, a sound commit workflow returns the WAL slot and the store lock; the path to transactions in Mini Redis |
+| `examples/blackjack.anm` | [docs/example/blackjack.md](docs/example/blackjack.md) | interactive Blackjack over `std.io`: SPARK conserves the 2000 chips and the 52 cards and keeps the house able to pay 3:2, an LTS hand order with every bet settled, a sound round workflow returning the stake |
+| `examples/holdem.anm` | [docs/example/holdem.md](docs/example/holdem.md) | interactive heads-up fixed-limit Texas Hold'em over `std.io`: SPARK conserves the chips and keeps the pot equal to both contributions (no uncalled bet after an all-in), an LTS street order with every hand paid, a sound hand workflow returning the button |
+| `examples/connect4.anm` | [docs/example/connect4.md](docs/example/connect4.md) | interactive Connect Four over `std.io`: SPARK proves board bounds, gravity and a single winner, LTS proves strict alternation and that every game ends within 42 moves, a sound move workflow returning the column lock |
 
 ## Status
 
