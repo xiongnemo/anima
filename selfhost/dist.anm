@@ -202,7 +202,7 @@ def parse_int_text(s: str) -> int:
     acc: int = 0
     i: int[0..64] = start
     while i < n:
-        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 10_000_000_000_000_000
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 8_500_000_000_000_000_000
         decreases: n - i
         ch = bv.read_u8(i)
         if ch == 95:
@@ -217,7 +217,7 @@ def parse_int_text(s: str) -> int:
                 d = ch - 55
             if d < 0 or d >= base:
                 return -1
-            if acc > 500_000_000_000_000:
+            if acc > 500_000_000_000_000_000:
                 return -1
             if base == 16:
                 acc = acc * 16 + d
@@ -336,7 +336,7 @@ def parse_signed_int(toks: list[lex.Token], pos: int, hi: int) -> DParseRes:
     if v < 0:
         return DParseRes(id=0, pos=pos, ok=False)
     if neg:
-        if v > 1_000_000_000_000_000:
+        if v > 8_000_000_000_000_000_000:
             return DParseRes(id=0, pos=pos, ok=False)
         v = 0 - v
     return DParseRes(id=v, pos=safe_add(p, 1), ok=True)
@@ -1197,6 +1197,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
                         if tk_kind(toks, p, hi) == ":":
                             p = safe_add(p, 1)
                         tr = parse_proto_type(da.aliases, toks, p, hi)
+                        if not tr.ok:
+                            if da.err == "":
+                                da.err = f"invalid state field type for {rname}.{fname}"
+                            return 0
                         p = tr.pos
                         iexpr = -1
                         if tk_kind(toks, p, hi) == "=":
