@@ -1143,6 +1143,7 @@ entity ModelEnc:
     tc_mats: list[RelMat]
     rtc_idx: map[str, int]
     rtc_mats: list[RelMat]
+    err: str
 
 def enc_get_exist(enc: ModelEnc, ent: str) -> list[int]:
     if ent in enc.exist_idx:
@@ -1405,6 +1406,10 @@ def enc_eval_expr(mut enc: ModelEnc, ra: RelAst, eid: int, env: list[AtomBind], 
 
 def enc_eval_builtin_pred(mut enc: ModelEnc, pred: str, ent: str, rname: str) -> int:
     key = f"{ent}.{rname}"
+    if not (key in enc.rel_idx):
+        if enc.err == "":
+            enc.err = f"unknown relation {key} in {pred}"
+        return -1
     mat = enc_get_rel_mat(enc, key)
     ssrc = mat.rows
     stgt = mat.cols
@@ -1766,6 +1771,7 @@ def new_empty_enc() -> ModelEnc:
         tc_mats=[],
         rtc_idx={},
         rtc_mats=[],
+        err="",
     )
 
 def init_model_encoder(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: RelModelDecl, mut enc: ModelEnc) -> int:
@@ -1978,7 +1984,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
     else:
         _ = cnf_add(mut enc0.cb, any_atom)
         sr0 = solve_cnf_builder(enc0.cb)
-        if enc0.cb.overflowed:
+        if enc0.err != "":
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=False,
+                explain=enc0.err,
+                witness="",
+            ))
+        elif enc0.cb.overflowed:
             checks = checks.append(RelCheckResult(
                 name=f"{m.name}.satisfiable",
                 kind="satisfiable",
@@ -2022,7 +2036,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [cnf_neg(lit)])
                 sr = solve_cnf_builder(enc.cb)
-                if enc.cb.overflowed:
+                if enc.err != "":
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=False,
+                        explain=enc.err,
+                        witness="",
+                    ))
+                elif enc.cb.overflowed:
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
                         kind="assert",
@@ -2062,7 +2084,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [lit])
                 sr = solve_cnf_builder(enc.cb)
-                if enc.cb.overflowed:
+                if enc.err != "":
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=False,
+                        explain=enc.err,
+                        witness="",
+                    ))
+                elif enc.cb.overflowed:
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
                         kind="run",
