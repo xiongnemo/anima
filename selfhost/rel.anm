@@ -1,0 +1,2170 @@
+# selfhost/rel.anm — Self-Hosted Bounded Relational (Alloy/Kodkod-style) Verification Kernel
+# Matches Go's internal/verify/rel/rel.go using selfhost/smt.anm's CDCL SAT solver.
+
+import std.bytes as bytes
+import "./lexer.anm" as lex
+import "./ast.anm" as ast
+import "./smt.anm" as smt
+
+type RelFuel = int[0..128]
+type TokIdx = int[0..1_000_000]
+
+# ---------------------------------------------------------------------------
+# Data Types: Flat Relational Model AST Arena
+# ---------------------------------------------------------------------------
+
+entity RelExprNode:
+    kind: str       # "var", "nav", "setop"
+    op: str         # ".", ".~", ".^", ".*", "|", "&", "-"
+    name: str       # var/entity name or nav field name
+    left: int
+    right: int
+
+entity RelFormNode:
+    kind: str       # "quant", "bin", "not", "in", "subset", "empty", "card", "seteq", "pred"
+    op: str         # quant kind, bin op, card kind, pred name
+    name1: str      # quant var / elem var / pred entity
+    name2: str      # quant entity / pred relation
+    neg: bool       # for in/seteq/empty(nonempty)
+    left: int       # sub-formula or left RelExpr
+    right: int      # sub-formula or right RelExpr
+
+entity RelScopeItem:
+    ent: str
+    scope: int
+
+entity RelCheckItem:
+    kind: str       # "fact", "assert", "run"
+    name: str
+    formula: int
+
+entity RelModelDecl:
+    name: str
+    has_scope: bool
+    scope: int
+    scopes_start: int
+    scopes_len: int
+    items_start: int
+    items_len: int
+
+entity RelAst:
+    exprs: list[RelExprNode]
+    forms: list[RelFormNode]
+    scopes: list[RelScopeItem]
+    items: list[RelCheckItem]
+    models: list[RelModelDecl]
+    err: str
+
+# ---------------------------------------------------------------------------
+# Report Types
+# ---------------------------------------------------------------------------
+
+entity RelCheckResult:
+    name: str
+    kind: str       # "satisfiable", "assert", "run"
+    proved: bool
+    explain: str
+    witness: str
+
+entity RelModelReport:
+    name: str
+    scope: int
+    checks: list[RelCheckResult]
+
+entity RelReport:
+    models: list[RelModelReport]
+    proved: int
+    failed: int
+    ok: bool
+    errors: list[str]
+
+# ---------------------------------------------------------------------------
+# Safe Helpers
+# ---------------------------------------------------------------------------
+
+def safe_add(a: int, b: int) -> int:
+    if a > 1_000_000_000 or a < -1_000_000_000:
+        return 0
+    if b > 1_000_000_000 or b < -1_000_000_000:
+        return 0
+    return a + b
+
+def safe_off(base: int, idx: int) -> int:
+    if base < 0 or base > 1_000_000_000 or idx < 0 or idx > 1_000_000_000:
+        return -1
+    return base + idx
+
+def safe_mul(a: int, b: int) -> int:
+    if a <= 0 or a > 1000 or b <= 0 or b > 1000:
+        return 0
+    acc: int = 0
+    i: int[0..1000] = 0
+    while i < b:
+        invariant: i >= 0 and i <= b and acc >= 0 and acc <= 1_000_000
+        decreases: b - i
+        if acc <= 999_000:
+            acc = acc + a
+        i = i + 1
+    return acc
+
+def parse_pos_int(s: str) -> int:
+    bv = bytes.from_str(s)
+    n = bv.len()
+    if n == 0 or n > 64:
+        return -1
+    base: int[2..16] = 10
+    start: int[0..2] = 0
+    if n >= 2 and bv.read_u8(0) == 48:
+        c1 = bv.read_u8(1)
+        if c1 == 120 or c1 == 88:
+            base = 16
+            start = 2
+        elif c1 == 98 or c1 == 66:
+            base = 2
+            start = 2
+        elif c1 == 111 or c1 == 79:
+            base = 8
+            start = 2
+    if start >= n:
+        return -1
+    acc: int = 0
+    i: int[0..64] = start
+    while i < n:
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 10_000_000_000_000_000
+        decreases: n - i
+        ch = bv.read_u8(i)
+        if ch == 95:
+            i = i + 1
+        else:
+            d = -1
+            if ch >= 48 and ch <= 57:
+                d = ch - 48
+            elif ch >= 97 and ch <= 102:
+                d = ch - 87
+            elif ch >= 65 and ch <= 70:
+                d = ch - 55
+            if d < 0 or d >= base:
+                return -1
+            if acc > 500_000_000_000_000:
+                return -1
+            if base == 16:
+                acc = acc * 16 + d
+            elif base == 8:
+                acc = acc * 8 + d
+            elif base == 2:
+                acc = acc * 2 + d
+            else:
+                acc = acc * 10 + d
+            i = i + 1
+    return acc
+
+def str_in_list(xs: list[str], s: str) -> bool:
+    for x in xs:
+        if x == s:
+            return True
+    return False
+
+def add_unique_str(xs: list[str], s: str) -> list[str]:
+    if s == "" or str_in_list(xs, s):
+        return xs
+    return xs.append(s)
+
+# ---------------------------------------------------------------------------
+# Token Navigation Helpers
+# ---------------------------------------------------------------------------
+
+def tk_kind(toks: list[lex.Token], pos: int, hi: int) -> str:
+    if pos < 0 or pos >= hi or pos >= len(toks):
+        return "EOF"
+    return toks[pos].kind
+
+def tk_text(toks: list[lex.Token], pos: int, hi: int) -> str:
+    if pos < 0 or pos >= hi or pos >= len(toks):
+        return ""
+    return toks[pos].text
+
+def tk_is_word(toks: list[lex.Token], pos: int, hi: int, w: str) -> bool:
+    k = tk_kind(toks, pos, hi)
+    t = tk_text(toks, pos, hi)
+    return (k == "IDENT" or k == w) and t == w
+
+def tk_is_ident_like(k: str) -> bool:
+    if k == "IDENT":
+        return True
+    if k == "in" or k == "or" or k == "and" or k == "not" or k == "if" or k == "else":
+        return False
+    if k == "NEWLINE" or k == "INDENT" or k == "DEDENT" or k == "EOF":
+        return False
+    bv = bytes.from_str(k)
+    if bv.len() == 0:
+        return False
+    c0 = bv.read_u8(0)
+    return (c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122) or c0 == 95
+
+def tk_skip_nl(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0 or p > 1_000_000:
+        return p
+    steps: int[0..10_000] = 0
+    while steps < 10_000 and p < hi and p < len(toks) and toks[p].kind == "NEWLINE":
+        invariant: steps >= 0 and steps <= 10_000 and p >= 0 and p <= 1_000_000 + steps
+        decreases: 10_000 - steps
+        p = p + 1
+        steps = steps + 1
+    return p
+
+def tk_skip_eol(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0 or p > 1_000_000:
+        return p
+    steps: int[0..10_000] = 0
+    while steps < 10_000 and p < hi and p < len(toks):
+        invariant: steps >= 0 and steps <= 10_000 and p >= 0 and p <= 1_000_000 + steps
+        decreases: 10_000 - steps
+        k = toks[p].kind
+        if k == "NEWLINE" or k == "DEDENT" or k == "EOF":
+            return tk_skip_nl(toks, p, hi)
+        p = p + 1
+        steps = steps + 1
+    return p
+
+# ---------------------------------------------------------------------------
+# Relational Expression & Formula Parser (matching internal/parser/rel.go)
+# ---------------------------------------------------------------------------
+
+entity ParseRes:
+    id: int
+    pos: int
+    ok: bool
+
+def is_builtin_pred(w: str) -> bool:
+    if w == "acyclic" or w == "irreflexive" or w == "reflexive" or w == "symmetric":
+        return True
+    if w == "antisymmetric" or w == "transitive" or w == "injective" or w == "surjective":
+        return True
+    if w == "functional" or w == "total":
+        return True
+    return False
+
+def is_quant_word(w: str) -> bool:
+    return w == "forall" or w == "all" or w == "exists" or w == "some" or w == "no" or w == "one" or w == "lone"
+
+def parse_rel_nav(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    p = pos
+    base_id = -1
+    if tk_kind(toks, p, hi) == "(":
+        inner = parse_rel_expr(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not inner.ok:
+            return ParseRes(id=-1, pos=pos, ok=False)
+        p = inner.pos
+        if tk_kind(toks, p, hi) != ")":
+            return ParseRes(id=-1, pos=pos, ok=False)
+        p = safe_add(p, 1)
+        base_id = inner.id
+    elif tk_is_ident_like(tk_kind(toks, p, hi)):
+        nm = tk_text(toks, p, hi)
+        p = safe_add(p, 1)
+        base_id = len(ra.exprs)
+        ra.exprs = ra.exprs.append(RelExprNode(kind="var", op="", name=nm, left=-1, right=-1))
+    else:
+        return ParseRes(id=-1, pos=pos, ok=False)
+
+    steps: int[0..64] = 0
+    while steps < 64 and tk_kind(toks, p, hi) == ".":
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        p = safe_add(p, 1)
+        op = "."
+        k2 = tk_kind(toks, p, hi)
+        if k2 == "~":
+            op = ".~"
+            p = safe_add(p, 1)
+        elif k2 == "^":
+            op = ".^"
+            p = safe_add(p, 1)
+        elif k2 == "*":
+            op = ".*"
+            p = safe_add(p, 1)
+        if not tk_is_ident_like(tk_kind(toks, p, hi)):
+            return ParseRes(id=-1, pos=pos, ok=False)
+        fnm = tk_text(toks, p, hi)
+        p = safe_add(p, 1)
+        nid = len(ra.exprs)
+        ra.exprs = ra.exprs.append(RelExprNode(kind="nav", op=op, name=fnm, left=base_id, right=-1))
+        base_id = nid
+        steps = steps + 1
+    return ParseRes(id=base_id, pos=p, ok=True)
+
+def parse_rel_inter(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_nav(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    left = lr.id
+    p = lr.pos
+    steps: int[0..64] = 0
+    while steps < 64 and tk_kind(toks, p, hi) == "&":
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        rr = parse_rel_nav(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.exprs)
+        ra.exprs = ra.exprs.append(RelExprNode(kind="setop", op="&", name="", left=left, right=rr.id))
+        left = nid
+        p = rr.pos
+        steps = steps + 1
+    return ParseRes(id=left, pos=p, ok=True)
+
+def parse_rel_expr(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_inter(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    left = lr.id
+    p = lr.pos
+    steps: int[0..64] = 0
+    while steps < 64 and (tk_kind(toks, p, hi) == "|" or tk_kind(toks, p, hi) == "-"):
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        op = tk_text(toks, p, hi)
+        rr = parse_rel_inter(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.exprs)
+        ra.exprs = ra.exprs.append(RelExprNode(kind="setop", op=op, name="", left=left, right=rr.id))
+        left = nid
+        p = rr.pos
+        steps = steps + 1
+    return ParseRes(id=left, pos=p, ok=True)
+
+def parse_rel_atom(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    p = pos
+    w = tk_text(toks, p, hi)
+
+    # 1. Quantifiers: forall/all/exists/some/no/one/lone x[, y...]: Entity => formula
+    if is_quant_word(w) and tk_is_ident_like(tk_kind(toks, safe_add(p, 1), hi)):
+        k2 = tk_kind(toks, safe_add(p, 2), hi)
+        if k2 == ":" or k2 == ",":
+            qkind = w
+            if qkind == "all":
+                qkind = "forall"
+            elif qkind == "some":
+                qkind = "exists"
+            p = safe_add(p, 1)
+            qvars: list[str] = [tk_text(toks, p, hi)]
+            p = safe_add(p, 1)
+            vc: int[0..16] = 0
+            while vc < 16 and tk_kind(toks, p, hi) == ",":
+                invariant: vc >= 0 and vc <= 16
+                decreases: 16 - vc
+                p = safe_add(p, 1)
+                if not tk_is_ident_like(tk_kind(toks, p, hi)):
+                    return ParseRes(id=-1, pos=pos, ok=False)
+                qvars = qvars.append(tk_text(toks, p, hi))
+                p = safe_add(p, 1)
+                vc = vc + 1
+            if tk_kind(toks, p, hi) != ":":
+                return ParseRes(id=-1, pos=pos, ok=False)
+            p = safe_add(p, 1)
+            if not tk_is_ident_like(tk_kind(toks, p, hi)):
+                return ParseRes(id=-1, pos=pos, ok=False)
+            ent_name = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) != "=>":
+                return ParseRes(id=-1, pos=pos, ok=False)
+            p = safe_add(p, 1)
+            br = parse_rel_formula(mut ra, toks, p, hi, fuel - 1)
+            if not br.ok:
+                return br
+            res_id = br.id
+            nv = len(qvars)
+            if nv > 17:
+                nv = 17
+            qi: int[0..17] = 0
+            while qi < nv:
+                invariant: qi >= 0 and qi <= nv
+                decreases: nv - qi
+                idx = nv - 1 - qi
+                if idx >= 0 and idx < len(qvars):
+                    kk = qkind
+                    if qkind == "no" and idx < nv - 1:
+                        kk = "forall"
+                    nid = len(ra.forms)
+                    ra.forms = ra.forms.append(RelFormNode(kind="quant", op=kk, name1=qvars[idx], name2=ent_name, neg=False, left=res_id, right=-1))
+                    res_id = nid
+                qi = qi + 1
+            return ParseRes(id=res_id, pos=br.pos, ok=True)
+
+    # 2. Parenthesized formula with backtrack if followed by set operator
+    if tk_kind(toks, p, hi) == "(":
+        fr = parse_rel_formula(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if fr.ok and tk_kind(toks, fr.pos, hi) == ")":
+            after_rp = safe_add(fr.pos, 1)
+            ak = tk_kind(toks, after_rp, hi)
+            if not tk_is_word(toks, after_rp, hi, "subset") and ak != "==" and ak != "!=" and ak != "." and ak != "|" and ak != "&" and ak != "-":
+                return ParseRes(id=fr.id, pos=after_rp, ok=True)
+
+    # 3. Builtin relational predicates: acyclic(Entity.rel), etc.
+    if is_builtin_pred(w) and tk_kind(toks, safe_add(p, 1), hi) == "(":
+        p2 = safe_add(p, 2)
+        if tk_is_ident_like(tk_kind(toks, p2, hi)) and tk_kind(toks, safe_add(p2, 1), hi) == "." and tk_is_ident_like(tk_kind(toks, safe_add(p2, 2), hi)) and tk_kind(toks, safe_add(p2, 3), hi) == ")":
+            en = tk_text(toks, p2, hi)
+            rn = tk_text(toks, safe_add(p2, 2), hi)
+            nid = len(ra.forms)
+            ra.forms = ra.forms.append(RelFormNode(kind="pred", op=w, name1=en, name2=rn, neg=False, left=-1, right=-1))
+            return ParseRes(id=nid, pos=safe_add(p2, 4), ok=True)
+
+    # 4. Cardinality predicates: one(S), lone(S), some(S), no(S)
+    if (w == "one" or w == "lone" or w == "some" or w == "no") and tk_kind(toks, safe_add(p, 1), hi) == "(":
+        sr = parse_rel_expr(mut ra, toks, safe_add(p, 2), hi, fuel - 1)
+        if sr.ok and tk_kind(toks, sr.pos, hi) == ")":
+            nid = len(ra.forms)
+            ra.forms = ra.forms.append(RelFormNode(kind="card", op=w, name1="", name2="", neg=False, left=sr.id, right=-1))
+            return ParseRes(id=nid, pos=safe_add(sr.pos, 1), ok=True)
+
+    # 5. empty(S) / nonempty(S)
+    if (w == "empty" or w == "nonempty") and tk_kind(toks, safe_add(p, 1), hi) == "(":
+        sr = parse_rel_expr(mut ra, toks, safe_add(p, 2), hi, fuel - 1)
+        if sr.ok and tk_kind(toks, sr.pos, hi) == ")":
+            nid = len(ra.forms)
+            ra.forms = ra.forms.append(RelFormNode(kind="empty", op=w, name1="", name2="", neg=(w == "nonempty"), left=sr.id, right=-1))
+            return ParseRes(id=nid, pos=safe_add(sr.pos, 1), ok=True)
+
+    # 6. Relational expression followed by ==, !=, in, not in, subset
+    lr = parse_rel_expr(mut ra, toks, p, hi, fuel - 1)
+    if not lr.ok:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    p = lr.pos
+    opk = tk_kind(toks, p, hi)
+    if opk == "==" or opk == "!=":
+        rr = parse_rel_expr(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="seteq", op=opk, name1="", name2="", neg=(opk == "!="), left=lr.id, right=rr.id))
+        return ParseRes(id=nid, pos=rr.pos, ok=True)
+    if opk == "in":
+        rr = parse_rel_expr(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        vname = ""
+        if lr.id >= 0 and lr.id < len(ra.exprs) and ra.exprs[lr.id].kind == "var":
+            vname = ra.exprs[lr.id].name
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="in", op="in", name1=vname, name2="", neg=False, left=lr.id, right=rr.id))
+        return ParseRes(id=nid, pos=rr.pos, ok=True)
+    if opk == "not" and tk_kind(toks, safe_add(p, 1), hi) == "in":
+        rr = parse_rel_expr(mut ra, toks, safe_add(p, 2), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        vname = ""
+        if lr.id >= 0 and lr.id < len(ra.exprs) and ra.exprs[lr.id].kind == "var":
+            vname = ra.exprs[lr.id].name
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="in", op="in", name1=vname, name2="", neg=True, left=lr.id, right=rr.id))
+        return ParseRes(id=nid, pos=rr.pos, ok=True)
+    if tk_is_word(toks, p, hi, "subset"):
+        rr = parse_rel_expr(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="subset", op="subset", name1="", name2="", neg=False, left=lr.id, right=rr.id))
+        return ParseRes(id=nid, pos=rr.pos, ok=True)
+    return ParseRes(id=-1, pos=pos, ok=False)
+
+def parse_rel_not(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    if tk_kind(toks, pos, hi) == "not":
+        ir = parse_rel_not(mut ra, toks, safe_add(pos, 1), hi, fuel - 1)
+        if not ir.ok:
+            return ir
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="not", op="not", name1="", name2="", neg=False, left=ir.id, right=-1))
+        return ParseRes(id=nid, pos=ir.pos, ok=True)
+    return parse_rel_atom(mut ra, toks, pos, hi, fuel - 1)
+
+def parse_rel_and(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_not(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    left = lr.id
+    p = lr.pos
+    steps: int[0..64] = 0
+    while steps < 64 and tk_kind(toks, p, hi) == "and":
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        rr = parse_rel_not(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="bin", op="and", name1="", name2="", neg=False, left=left, right=rr.id))
+        left = nid
+        p = rr.pos
+        steps = steps + 1
+    return ParseRes(id=left, pos=p, ok=True)
+
+def parse_rel_or(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_and(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    left = lr.id
+    p = lr.pos
+    steps: int[0..64] = 0
+    while steps < 64 and tk_kind(toks, p, hi) == "or":
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        rr = parse_rel_and(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="bin", op="or", name1="", name2="", neg=False, left=left, right=rr.id))
+        left = nid
+        p = rr.pos
+        steps = steps + 1
+    return ParseRes(id=left, pos=p, ok=True)
+
+def parse_rel_implies(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_or(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    if tk_kind(toks, lr.pos, hi) == "=>":
+        rr = parse_rel_implies(mut ra, toks, safe_add(lr.pos, 1), hi, fuel - 1)
+        if not rr.ok:
+            return rr
+        nid = len(ra.forms)
+        ra.forms = ra.forms.append(RelFormNode(kind="bin", op="=>", name1="", name2="", neg=False, left=lr.id, right=rr.id))
+        return ParseRes(id=nid, pos=rr.pos, ok=True)
+    return lr
+
+def parse_rel_formula(mut ra: RelAst, toks: list[lex.Token], pos: int, hi: int, fuel: RelFuel) -> ParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return ParseRes(id=-1, pos=pos, ok=False)
+    lr = parse_rel_implies(mut ra, toks, pos, hi, fuel - 1)
+    if not lr.ok:
+        return lr
+    left = lr.id
+    p = lr.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_is_word(toks, p, hi, "iff"):
+            rr = parse_rel_implies(mut ra, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rr.ok:
+                return rr
+            nid = len(ra.forms)
+            ra.forms = ra.forms.append(RelFormNode(kind="bin", op="<=>", name1="", name2="", neg=False, left=left, right=rr.id))
+            left = nid
+            p = rr.pos
+        elif tk_kind(toks, p, hi) == "<=" and tk_kind(toks, safe_add(p, 1), hi) == ">":
+            rr = parse_rel_implies(mut ra, toks, safe_add(p, 2), hi, fuel - 1)
+            if not rr.ok:
+                return rr
+            nid = len(ra.forms)
+            ra.forms = ra.forms.append(RelFormNode(kind="bin", op="<=>", name1="", name2="", neg=False, left=left, right=rr.id))
+            left = nid
+            p = rr.pos
+        else:
+            return ParseRes(id=left, pos=p, ok=True)
+        steps = steps + 1
+    return ParseRes(id=left, pos=p, ok=True)
+
+def parse_model_decl(mut ra: RelAst, toks: list[lex.Token], lo: int, hi: int) -> int:
+    p = tk_skip_nl(toks, lo, hi)
+    if not tk_is_word(toks, p, hi, "model"):
+        return 0
+    p = safe_add(p, 1)
+    mname = tk_text(toks, p, hi)
+    p = tk_skip_eol(toks, safe_add(p, 1), hi)
+    if tk_kind(toks, p, hi) == "INDENT":
+        p = safe_add(p, 1)
+    p = tk_skip_nl(toks, p, hi)
+
+    has_scope = False
+    def_scope = 0
+    local_scopes: list[RelScopeItem] = []
+    local_items: list[RelCheckItem] = []
+
+    steps: int[0..1024] = 0
+    while steps < 1024 and p < hi:
+        invariant: steps >= 0 and steps <= 1024
+        decreases: 1024 - steps
+        p = tk_skip_nl(toks, p, hi)
+        k = tk_kind(toks, p, hi)
+        if k == "DEDENT" or k == "EOF":
+            steps = 1024
+        elif tk_is_word(toks, p, hi, "scope"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == "INT":
+                v = parse_pos_int(tk_text(toks, p, hi))
+                if v > 0:
+                    has_scope = True
+                    def_scope = v
+                p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            else:
+                sc_it: int[0..64] = 0
+                while sc_it < 64 and tk_is_ident_like(tk_kind(toks, p, hi)):
+                    invariant: sc_it >= 0 and sc_it <= 64
+                    decreases: 64 - sc_it
+                    en = tk_text(toks, p, hi)
+                    p = safe_add(p, 1)
+                    if tk_kind(toks, p, hi) == "=":
+                        p = safe_add(p, 1)
+                    v = parse_pos_int(tk_text(toks, p, hi))
+                    if v > 0:
+                        local_scopes = local_scopes.append(RelScopeItem(ent=en, scope=v))
+                    p = safe_add(p, 1)
+                    if tk_kind(toks, p, hi) == ",":
+                        p = safe_add(p, 1)
+                        sc_it = sc_it + 1
+                    else:
+                        sc_it = 64
+                p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "fact"):
+            p = safe_add(p, 1)
+            flabel = ""
+            if tk_is_ident_like(tk_kind(toks, p, hi)) and tk_kind(toks, safe_add(p, 1), hi) == ":":
+                flabel = tk_text(toks, p, hi)
+                p = safe_add(p, 2)
+            fr = parse_rel_formula(mut ra, toks, p, hi, 64)
+            if not fr.ok:
+                ra.err = f"model {mname}: failed to parse fact {flabel}"
+                return 0
+            local_items = local_items.append(RelCheckItem(kind="fact", name=flabel, formula=fr.id))
+            p = tk_skip_eol(toks, fr.pos, hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "assert"):
+            p = safe_add(p, 1)
+            aname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            fr = parse_rel_formula(mut ra, toks, p, hi, 64)
+            if not fr.ok:
+                ra.err = f"model {mname}: failed to parse assert {aname}"
+                return 0
+            local_items = local_items.append(RelCheckItem(kind="assert", name=aname, formula=fr.id))
+            p = tk_skip_eol(toks, fr.pos, hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "run"):
+            p = safe_add(p, 1)
+            rname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            fr = parse_rel_formula(mut ra, toks, p, hi, 64)
+            if not fr.ok:
+                ra.err = f"model {mname}: failed to parse run {rname}"
+                return 0
+            local_items = local_items.append(RelCheckItem(kind="run", name=rname, formula=fr.id))
+            p = tk_skip_eol(toks, fr.pos, hi)
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            steps = steps + 1
+
+    sc_st = len(ra.scopes)
+    for sc in local_scopes:
+        ra.scopes = ra.scopes.append(sc)
+    it_st = len(ra.items)
+    for it in local_items:
+        ra.items = ra.items.append(it)
+    ra.models = ra.models.append(RelModelDecl(
+        name=mname,
+        has_scope=has_scope,
+        scope=def_scope,
+        scopes_start=sc_st,
+        scopes_len=len(local_scopes),
+        items_start=it_st,
+        items_len=len(local_items),
+    ))
+    return 1
+
+def parse_rel_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> RelAst:
+    ra = RelAst(exprs=[], forms=[], scopes=[], items=[], models=[], err="")
+    for d in prog.decls:
+        if d.kind == "model":
+            _ = parse_model_decl(mut ra, toks, d.tok_start, d.tok_end)
+            if ra.err != "":
+                return ra
+    return ra
+
+# ---------------------------------------------------------------------------
+# Tseitin CNF Builder + CDCL SAT Wrapper (using selfhost/smt.anm)
+# ---------------------------------------------------------------------------
+
+entity CnfBuilder:
+    num_vars: int
+    clauses: list[smt.RawClause]
+    overflowed: bool
+
+def cnf_new() -> CnfBuilder:
+    return CnfBuilder(num_vars=1, clauses=[smt.RawClause(lits=[smt.RawLit(lit=1)])], overflowed=False)
+
+def cnf_new_var(mut cb: CnfBuilder) -> int:
+    if cb.num_vars < 49_999:
+        cb.num_vars = cb.num_vars + 1
+    else:
+        cb.overflowed = True
+    return cb.num_vars
+
+def cnf_add(mut cb: CnfBuilder, lits: list[int]) -> int:
+    rl: list[smt.RawLit] = []
+    for l in lits:
+        rl = rl.append(smt.RawLit(lit=l))
+    cb.clauses = cb.clauses.append(smt.RawClause(lits=rl))
+    return 0
+
+def cnf_neg(lit: int) -> int:
+    if lit > 1_000_000 or lit < -1_000_000:
+        return 0
+    return 0 - lit
+
+def cnf_mk_and(mut cb: CnfBuilder, lits: list[int]) -> int:
+    rem: list[int] = []
+    for l in lits:
+        if l == -1:
+            return -1
+        if l != 1:
+            rem = rem.append(l)
+    if len(rem) == 0:
+        return 1
+    if len(rem) == 1:
+        return rem[0]
+    g = cnf_new_var(mut cb)
+    neg_g = cnf_neg(g)
+    neg_all: list[int] = [g]
+    for l in rem:
+        _ = cnf_add(mut cb, [neg_g, l])
+        neg_all = neg_all.append(cnf_neg(l))
+    _ = cnf_add(mut cb, neg_all)
+    return g
+
+def cnf_mk_or(mut cb: CnfBuilder, lits: list[int]) -> int:
+    rem: list[int] = []
+    for l in lits:
+        if l == 1:
+            return 1
+        if l != -1:
+            rem = rem.append(l)
+    if len(rem) == 0:
+        return -1
+    if len(rem) == 1:
+        return rem[0]
+    g = cnf_new_var(mut cb)
+    neg_g = cnf_neg(g)
+    pos_all: list[int] = [neg_g]
+    for l in rem:
+        _ = cnf_add(mut cb, [g, cnf_neg(l)])
+        pos_all = pos_all.append(l)
+    _ = cnf_add(mut cb, pos_all)
+    return g
+
+def cnf_mk_and2(mut cb: CnfBuilder, a: int, b: int) -> int:
+    return cnf_mk_and(mut cb, [a, b])
+
+def cnf_mk_or2(mut cb: CnfBuilder, a: int, b: int) -> int:
+    return cnf_mk_or(mut cb, [a, b])
+
+def cnf_mk_implies(mut cb: CnfBuilder, a: int, c: int) -> int:
+    return cnf_mk_or2(mut cb, cnf_neg(a), c)
+
+def cnf_mk_iff(mut cb: CnfBuilder, a: int, c: int) -> int:
+    p1 = cnf_mk_implies(mut cb, a, c)
+    p2 = cnf_mk_implies(mut cb, c, a)
+    return cnf_mk_and2(mut cb, p1, p2)
+
+def cnf_mk_at_least(mut cb: CnfBuilder, lits: list[int], k: int) -> int:
+    n = len(lits)
+    if k <= 0:
+        return 1
+    if k > n:
+        return -1
+    if k == 1:
+        return cnf_mk_or(mut cb, lits)
+    if k == n:
+        return cnf_mk_and(mut cb, lits)
+    kk = k
+    if kk > 16:
+        kk = 16
+    dp: list[int] = [1]
+    j0: int[0..16] = 0
+    while j0 < kk:
+        invariant: j0 >= 0 and j0 <= kk
+        decreases: kk - j0
+        dp = dp.append(-1)
+        j0 = j0 + 1
+    for lit in lits:
+        nxt: list[int] = [1]
+        j: int[1..17] = 1
+        while j <= kk:
+            invariant: j >= 1 and j <= kk + 1
+            decreases: kk + 1 - j
+            d_prev = -1
+            d_cur = -1
+            if j - 1 < len(dp):
+                d_prev = dp[j - 1]
+            if j < len(dp):
+                d_cur = dp[j]
+            and_t = cnf_mk_and2(mut cb, lit, d_prev)
+            or_t = cnf_mk_or2(mut cb, d_cur, and_t)
+            nxt = nxt.append(or_t)
+            j = j + 1
+        dp = nxt
+    if kk < len(dp):
+        return dp[kk]
+    return -1
+
+def cnf_mk_at_most(mut cb: CnfBuilder, lits: list[int], k: int) -> int:
+    if k < 0:
+        return -1
+    n = len(lits)
+    if k >= n:
+        return 1
+    neg: list[int] = []
+    for l in lits:
+        neg = neg.append(cnf_neg(l))
+    need = safe_add(n, 0 - k)
+    return cnf_mk_at_least(mut cb, neg, need)
+
+entity SatSolveOut:
+    sat: bool
+    assigns: list[smt.AssignVal]
+
+def solve_cnf_builder(cb: CnfBuilder) -> SatSolveOut:
+    nv = cb.num_vars
+    if nv < 1:
+        nv = 1
+    if nv > 50_000:
+        nv = 50_000
+    nv_b: smt.VarCount = nv
+    solver = smt.cdcl_new(nv_b)
+    for cl in cb.clauses:
+        if not smt.cdcl_add_clause(mut solver, cl):
+            return SatSolveOut(sat=False, assigns=[])
+    sat = smt.cdcl_solve(mut solver)
+    if not sat:
+        return SatSolveOut(sat=False, assigns=[])
+    return SatSolveOut(sat=True, assigns=solver.assigns)
+
+# ---------------------------------------------------------------------------
+# Entity Relation Info & Multiplicity Bounds
+# ---------------------------------------------------------------------------
+
+entity EntRelInfo:
+    src: str
+    rname: str
+    tgt: str
+    lo: int
+    hi: int
+
+entity BoundsPair:
+    lo: int
+    hi: int
+    ok: bool
+
+def parse_mult_bounds(mult: str) -> BoundsPair:
+    if mult == "" or mult == "*" or mult == "0..*":
+        return BoundsPair(lo=0, hi=-1, ok=True)
+    if mult == "1":
+        return BoundsPair(lo=1, hi=1, ok=True)
+    if mult == "0..1":
+        return BoundsPair(lo=0, hi=1, ok=True)
+    if mult == "1..*":
+        return BoundsPair(lo=1, hi=-1, ok=True)
+    bv = bytes.from_str(mult)
+    n = bv.len()
+    if n > 32:
+        return BoundsPair(lo=0, hi=-1, ok=False)
+    dot_pos = -1
+    i: int[0..32] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and dot_pos >= -1 and dot_pos <= 32
+        decreases: n - i
+        if bv.read_u8(i) == 46 and i + 1 < n and bv.read_u8(i + 1) == 46 and dot_pos < 0:
+            dot_pos = i
+        i = i + 1
+    if dot_pos < 0:
+        v = parse_pos_int(mult)
+        if v < 0:
+            return BoundsPair(lo=0, hi=-1, ok=False)
+        return BoundsPair(lo=v, hi=v, ok=True)
+    lo_s = ""
+    hi_s = ""
+    if dot_pos >= 0 and dot_pos <= n:
+        match bv.slice(0, dot_pos).to_str():
+            Ok(s) -> lo_s = s
+            Err(_) -> return BoundsPair(lo=0, hi=-1, ok=False)
+    if dot_pos + 2 >= 0 and dot_pos + 2 <= n:
+        match bv.slice(dot_pos + 2, n).to_str():
+            Ok(s) -> hi_s = s
+            Err(_) -> return BoundsPair(lo=0, hi=-1, ok=False)
+    lo_v = parse_pos_int(lo_s)
+    if lo_v < 0:
+        return BoundsPair(lo=0, hi=-1, ok=False)
+    if hi_s == "*":
+        return BoundsPair(lo=lo_v, hi=-1, ok=True)
+    hi_v = parse_pos_int(hi_s)
+    if hi_v < 0:
+        return BoundsPair(lo=0, hi=-1, ok=False)
+    return BoundsPair(lo=lo_v, hi=hi_v, ok=True)
+
+def collect_all_ent_rels(prog: ast.ProgramArena) -> list[EntRelInfo]:
+    out: list[EntRelInfo] = []
+    for d in prog.decls:
+        if d.kind == "entity":
+            nr = d.rels_len
+            if nr < 0:
+                nr = 0
+            if nr > 256:
+                nr = 256
+            ri: int[0..256] = 0
+            while ri < nr:
+                invariant: ri >= 0 and ri <= nr
+                decreases: nr - ri
+                idx = safe_off(d.rels_start, ri)
+                if idx >= 0 and idx < len(prog.fields):
+                    f = prog.fields[idx]
+                    bp = parse_mult_bounds(f.mult)
+                    if bp.ok and f.target != "":
+                        out = out.append(EntRelInfo(src=d.name, rname=f.name, tgt=f.target, lo=bp.lo, hi=bp.hi))
+                ri = ri + 1
+    return out
+
+def is_entity_decl(prog: ast.ProgramArena, name: str) -> bool:
+    for d in prog.decls:
+        if d.kind == "entity" and d.name == name:
+            return True
+    return False
+
+def find_rel_target(rels: list[EntRelInfo], src: str, rname: str) -> str:
+    for r in rels:
+        if r.src == src and r.rname == rname:
+            return r.tgt
+    return ""
+
+def find_rev_rel_source(rels: list[EntRelInfo], tgt: str, rname: str) -> str:
+    for r in rels:
+        if r.tgt == tgt and r.rname == rname:
+            return r.src
+    return ""
+
+# ---------------------------------------------------------------------------
+# Entity Discovery for a Model (matching collectModelEntities)
+# ---------------------------------------------------------------------------
+
+entity StrPair:
+    k: str
+    v: str
+
+def find_str_pair(ps: list[StrPair], k: str) -> str:
+    n = len(ps)
+    if n > 1024:
+        n = 1024
+    i: int[0..1024] = n
+    while i > 0:
+        invariant: i >= 0 and i <= n
+        decreases: i
+        i = i - 1
+        if i < len(ps) and ps[i].k == k:
+            return ps[i].v
+    return ""
+
+entity WalkExprOut:
+    ent: str
+    ents: list[str]
+
+def walk_expr_ents(
+    prog: ast.ProgramArena,
+    rels: list[EntRelInfo],
+    ra: RelAst,
+    eid: int,
+    env: list[StrPair],
+    ents: list[str],
+    fuel: RelFuel,
+) -> WalkExprOut:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(ra.exprs):
+        return WalkExprOut(ent="", ents=ents)
+    e = ra.exprs[eid]
+    if e.kind == "var":
+        ev = find_str_pair(env, e.name)
+        if ev != "":
+            return WalkExprOut(ent=ev, ents=ents)
+        if is_entity_decl(prog, e.name):
+            return WalkExprOut(ent=e.name, ents=add_unique_str(ents, e.name))
+        return WalkExprOut(ent="", ents=ents)
+    if e.kind == "nav":
+        br = walk_expr_ents(prog, rels, ra, e.left, env, ents, fuel - 1)
+        if br.ent == "":
+            return WalkExprOut(ent="", ents=br.ents)
+        if e.op == ".":
+            tgt = find_rel_target(rels, br.ent, e.name)
+            cur = br.ents
+            if tgt != "":
+                cur = add_unique_str(cur, tgt)
+            return WalkExprOut(ent=tgt, ents=cur)
+        if e.op == ".^" or e.op == ".*":
+            return WalkExprOut(ent=br.ent, ents=br.ents)
+        if e.op == ".~":
+            src = find_rev_rel_source(rels, br.ent, e.name)
+            cur = br.ents
+            if src != "":
+                cur = add_unique_str(cur, src)
+            return WalkExprOut(ent=src, ents=cur)
+        return WalkExprOut(ent="", ents=br.ents)
+    if e.kind == "setop":
+        lr = walk_expr_ents(prog, rels, ra, e.left, env, ents, fuel - 1)
+        rr = walk_expr_ents(prog, rels, ra, e.right, env, lr.ents, fuel - 1)
+        return WalkExprOut(ent=lr.ent, ents=rr.ents)
+    return WalkExprOut(ent="", ents=ents)
+
+def walk_form_ents(
+    prog: ast.ProgramArena,
+    rels: list[EntRelInfo],
+    ra: RelAst,
+    fid: int,
+    env: list[StrPair],
+    ents: list[str],
+    fuel: RelFuel,
+) -> list[str]:
+    decreases: fuel
+    if fuel == 0 or fid < 0 or fid >= len(ra.forms):
+        return ents
+    f = ra.forms[fid]
+    if f.kind == "quant":
+        cur = add_unique_str(ents, f.name2)
+        nxt = env.append(StrPair(k=f.name1, v=f.name2))
+        return walk_form_ents(prog, rels, ra, f.left, nxt, cur, fuel - 1)
+    if f.kind == "bin":
+        c1 = walk_form_ents(prog, rels, ra, f.left, env, ents, fuel - 1)
+        return walk_form_ents(prog, rels, ra, f.right, env, c1, fuel - 1)
+    if f.kind == "not":
+        return walk_form_ents(prog, rels, ra, f.left, env, ents, fuel - 1)
+    if f.kind == "in":
+        rr = walk_expr_ents(prog, rels, ra, f.right, env, ents, fuel - 1)
+        return rr.ents
+    if f.kind == "subset" or f.kind == "seteq":
+        lr = walk_expr_ents(prog, rels, ra, f.left, env, ents, fuel - 1)
+        rr = walk_expr_ents(prog, rels, ra, f.right, env, lr.ents, fuel - 1)
+        return rr.ents
+    if f.kind == "empty" or f.kind == "card":
+        lr = walk_expr_ents(prog, rels, ra, f.left, env, ents, fuel - 1)
+        return lr.ents
+    if f.kind == "pred":
+        return add_unique_str(ents, f.name1)
+    return ents
+
+def collect_model_entities(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: RelModelDecl) -> list[str]:
+    ents: list[str] = []
+    ns = m.scopes_len
+    if ns < 0:
+        ns = 0
+    if ns > 64:
+        ns = 64
+    si: int[0..64] = 0
+    while si < ns:
+        invariant: si >= 0 and si <= ns
+        decreases: ns - si
+        idx = safe_off(m.scopes_start, si)
+        if idx >= 0 and idx < len(ra.scopes):
+            ents = add_unique_str(ents, ra.scopes[idx].ent)
+        si = si + 1
+    ni = m.items_len
+    if ni < 0:
+        ni = 0
+    if ni > 256:
+        ni = 256
+    ii: int[0..256] = 0
+    while ii < ni:
+        invariant: ii >= 0 and ii <= ni
+        decreases: ni - ii
+        idx = safe_off(m.items_start, ii)
+        if idx >= 0 and idx < len(ra.items):
+            ents = walk_form_ents(prog, rels, ra, ra.items[idx].formula, [], ents, 64)
+        ii = ii + 1
+    if len(ents) == 0:
+        for r in rels:
+            ents = add_unique_str(ents, r.src)
+    it: int[0..32] = 0
+    while it < 32:
+        invariant: it >= 0 and it <= 32
+        decreases: 32 - it
+        before = len(ents)
+        for r in rels:
+            if str_in_list(ents, r.src):
+                ents = add_unique_str(ents, r.tgt)
+        if len(ents) == before:
+            it = 32
+        else:
+            it = it + 1
+    return smt.sort_strings(ents)
+
+# ---------------------------------------------------------------------------
+# Model Encoder (matching modelEncoder in internal/verify/rel/rel.go)
+# ---------------------------------------------------------------------------
+
+entity EntName:
+    name: str
+
+entity IntVec:
+    items: list[int]
+
+entity RelMat:
+    key: str        # "Ent.rel"
+    src: str
+    tgt: str
+    rows: int
+    cols: int
+    cells: list[int]
+
+entity AtomBind:
+    name: str
+    ent: str
+    idx: int
+
+def find_atom_bind(env: list[AtomBind], name: str) -> AtomBind:
+    n = len(env)
+    if n > 1024:
+        n = 1024
+    i: int[0..1024] = n
+    while i > 0:
+        invariant: i >= 0 and i <= n
+        decreases: i
+        i = i - 1
+        if i < len(env) and env[i].name == name:
+            return env[i]
+    return AtomBind(name="", ent="", idx=-1)
+
+entity ModelEnc:
+    cb: CnfBuilder
+    entities: list[EntName]
+    scopes: map[str, int]
+    exist_idx: map[str, int]
+    exist_vecs: list[IntVec]
+    rel_idx: map[str, int]
+    rel_mats: list[RelMat]
+    tc_idx: map[str, int]
+    tc_mats: list[RelMat]
+    rtc_idx: map[str, int]
+    rtc_mats: list[RelMat]
+    err: str
+
+def enc_get_exist(enc: ModelEnc, ent: str) -> list[int]:
+    if ent in enc.exist_idx:
+        idx = enc.exist_idx[ent]
+        if idx >= 0 and idx < len(enc.exist_vecs):
+            return enc.exist_vecs[idx].items
+    return []
+
+def enc_get_scope(enc: ModelEnc, ent: str) -> int:
+    if ent in enc.scopes:
+        return enc.scopes[ent]
+    return 0
+
+def mat_cell(mat: RelMat, r: int, c: int) -> int:
+    idx = safe_add(safe_mul(r, mat.cols), c)
+    if idx >= 0 and idx < len(mat.cells):
+        return mat.cells[idx]
+    return -1
+
+def enc_get_rel_mat(enc: ModelEnc, key: str) -> RelMat:
+    if key in enc.rel_idx:
+        idx = enc.rel_idx[key]
+        if idx >= 0 and idx < len(enc.rel_mats):
+            return enc.rel_mats[idx]
+    return RelMat(key="", src="", tgt="", rows=0, cols=0, cells=[])
+
+def enc_find_rev_mat(enc: ModelEnc, tgt: str, rname: str) -> RelMat:
+    for m in enc.rel_mats:
+        if m.tgt == tgt and m.key == f"{m.src}.{rname}":
+            return m
+    return RelMat(key="", src="", tgt="", rows=0, cols=0, cells=[])
+
+def enc_transitive_closure(mut enc: ModelEnc, key: str) -> RelMat:
+    if key in enc.tc_idx:
+        idx = enc.tc_idx[key]
+        if idx >= 0 and idx < len(enc.tc_mats):
+            return enc.tc_mats[idx]
+    base = enc_get_rel_mat(enc, key)
+    n = base.rows
+    if n <= 0 or n != base.cols or n > 16:
+        return base
+    cur_cells: list[int] = []
+    for c in base.cells:
+        cur_cells = cur_cells.append(c)
+    cur = RelMat(key=key, src=base.src, tgt=base.tgt, rows=n, cols=n, cells=cur_cells)
+    # At most 4 squaring steps covers n <= 16 (2^4 = 16).
+    sq: int[0..5] = 0
+    step_span = 1
+    while sq < 5 and step_span < n:
+        invariant: sq >= 0 and sq <= 5
+        decreases: 5 - sq
+        nxt_cells: list[int] = []
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            j: int[0..16] = 0
+            while j < n:
+                invariant: j >= 0 and j <= n
+                decreases: n - j
+                terms: list[int] = [mat_cell(cur, i, j)]
+                k: int[0..16] = 0
+                while k < n:
+                    invariant: k >= 0 and k <= n
+                    decreases: n - k
+                    t_and = cnf_mk_and2(mut enc.cb, mat_cell(cur, i, k), mat_cell(cur, k, j))
+                    terms = terms.append(t_and)
+                    k = k + 1
+                tmp_1 = cnf_mk_or(mut enc.cb, terms)
+                nxt_cells = nxt_cells.append(tmp_1)
+                j = j + 1
+            i = i + 1
+        cur = RelMat(key=key, src=base.src, tgt=base.tgt, rows=n, cols=n, cells=nxt_cells)
+        step_span = safe_mul(step_span, 2)
+        sq = sq + 1
+    tid = len(enc.tc_mats)
+    enc.tc_mats = enc.tc_mats.append(cur)
+    enc.tc_idx[key] = tid
+    return cur
+
+def enc_refl_tc(mut enc: ModelEnc, key: str) -> RelMat:
+    if key in enc.rtc_idx:
+        idx = enc.rtc_idx[key]
+        if idx >= 0 and idx < len(enc.rtc_mats):
+            return enc.rtc_mats[idx]
+    tc = enc_transitive_closure(mut enc, key)
+    n = tc.rows
+    if n <= 0 or n > 16:
+        return tc
+    ex = enc_get_exist(enc, tc.src)
+    cells: list[int] = []
+    i: int[0..16] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        j: int[0..16] = 0
+        while j < n:
+            invariant: j >= 0 and j <= n
+            decreases: n - j
+            if i == j and i < len(ex):
+                cells = cells.append(ex[i])
+            else:
+                cells = cells.append(mat_cell(tc, i, j))
+            j = j + 1
+        i = i + 1
+    res = RelMat(key=key, src=tc.src, tgt=tc.tgt, rows=n, cols=n, cells=cells)
+    rid = len(enc.rtc_mats)
+    enc.rtc_mats = enc.rtc_mats.append(res)
+    enc.rtc_idx[key] = rid
+    return res
+
+entity EvalExprRes:
+    ent: str
+    vec: list[int]
+
+def enc_eval_expr(mut enc: ModelEnc, ra: RelAst, eid: int, env: list[AtomBind], fuel: RelFuel) -> EvalExprRes:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(ra.exprs):
+        return EvalExprRes(ent="", vec=[])
+    e = ra.exprs[eid]
+    if e.kind == "var":
+        b = find_atom_bind(env, e.name)
+        if b.idx >= 0:
+            n = enc_get_scope(enc, b.ent)
+            if n < 0:
+                n = 0
+            if n > 16:
+                n = 16
+            vec: list[int] = []
+            i: int[0..16] = 0
+            while i < n:
+                invariant: i >= 0 and i <= n
+                decreases: n - i
+                if i == b.idx:
+                    vec = vec.append(1)
+                else:
+                    vec = vec.append(-1)
+                i = i + 1
+            return EvalExprRes(ent=b.ent, vec=vec)
+        return EvalExprRes(ent=e.name, vec=enc_get_exist(enc, e.name))
+
+    if e.kind == "nav":
+        br = enc_eval_expr(mut enc, ra, e.left, env, fuel - 1)
+        if e.op == ".":
+            key = f"{br.ent}.{e.name}"
+            mat = enc_get_rel_mat(enc, key)
+            stgt = mat.cols
+            if stgt < 0:
+                stgt = 0
+            if stgt > 16:
+                stgt = 16
+            nv = len(br.vec)
+            if nv > 16:
+                nv = 16
+            out: list[int] = []
+            j: int[0..16] = 0
+            while j < stgt:
+                invariant: j >= 0 and j <= stgt
+                decreases: stgt - j
+                terms: list[int] = []
+                i: int[0..16] = 0
+                while i < nv:
+                    invariant: i >= 0 and i <= nv
+                    decreases: nv - i
+                    if i < len(br.vec):
+                        tmp_2 = cnf_mk_and2(mut enc.cb, br.vec[i], mat_cell(mat, i, j))
+                        terms = terms.append(tmp_2)
+                    i = i + 1
+                tmp_3 = cnf_mk_or(mut enc.cb, terms)
+                out = out.append(tmp_3)
+                j = j + 1
+            return EvalExprRes(ent=mat.tgt, vec=out)
+        if e.op == ".~":
+            mat = enc_find_rev_mat(enc, br.ent, e.name)
+            ssrc = mat.rows
+            if ssrc < 0:
+                ssrc = 0
+            if ssrc > 16:
+                ssrc = 16
+            nv = len(br.vec)
+            if nv > 16:
+                nv = 16
+            out: list[int] = []
+            i: int[0..16] = 0
+            while i < ssrc:
+                invariant: i >= 0 and i <= ssrc
+                decreases: ssrc - i
+                terms: list[int] = []
+                j: int[0..16] = 0
+                while j < nv:
+                    invariant: j >= 0 and j <= nv
+                    decreases: nv - j
+                    if j < len(br.vec):
+                        tmp_4 = cnf_mk_and2(mut enc.cb, br.vec[j], mat_cell(mat, i, j))
+                        terms = terms.append(tmp_4)
+                    j = j + 1
+                tmp_5 = cnf_mk_or(mut enc.cb, terms)
+                out = out.append(tmp_5)
+                i = i + 1
+            return EvalExprRes(ent=mat.src, vec=out)
+        if e.op == ".^" or e.op == ".*":
+            key = f"{br.ent}.{e.name}"
+            mat = enc_transitive_closure(mut enc, key)
+            if e.op == ".*":
+                mat = enc_refl_tc(mut enc, key)
+            n = mat.cols
+            if n < 0:
+                n = 0
+            if n > 16:
+                n = 16
+            nv = len(br.vec)
+            if nv > 16:
+                nv = 16
+            out: list[int] = []
+            j: int[0..16] = 0
+            while j < n:
+                invariant: j >= 0 and j <= n
+                decreases: n - j
+                terms: list[int] = []
+                i: int[0..16] = 0
+                while i < nv:
+                    invariant: i >= 0 and i <= nv
+                    decreases: nv - i
+                    if i < len(br.vec):
+                        tmp_6 = cnf_mk_and2(mut enc.cb, br.vec[i], mat_cell(mat, i, j))
+                        terms = terms.append(tmp_6)
+                    i = i + 1
+                tmp_7 = cnf_mk_or(mut enc.cb, terms)
+                out = out.append(tmp_7)
+                j = j + 1
+            return EvalExprRes(ent=br.ent, vec=out)
+        return EvalExprRes(ent="", vec=[])
+
+    if e.kind == "setop":
+        lr = enc_eval_expr(mut enc, ra, e.left, env, fuel - 1)
+        rr = enc_eval_expr(mut enc, ra, e.right, env, fuel - 1)
+        n = len(lr.vec)
+        if n > len(rr.vec):
+            n = len(rr.vec)
+        if n > 16:
+            n = 16
+        out: list[int] = []
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            if i < len(lr.vec) and i < len(rr.vec):
+                if e.op == "|":
+                    tmp_8 = cnf_mk_or2(mut enc.cb, lr.vec[i], rr.vec[i])
+                    out = out.append(tmp_8)
+                elif e.op == "&":
+                    tmp_9 = cnf_mk_and2(mut enc.cb, lr.vec[i], rr.vec[i])
+                    out = out.append(tmp_9)
+                else:
+                    tmp_10 = cnf_mk_and2(mut enc.cb, lr.vec[i], cnf_neg(rr.vec[i]))
+                    out = out.append(tmp_10)
+            i = i + 1
+        return EvalExprRes(ent=lr.ent, vec=out)
+    return EvalExprRes(ent="", vec=[])
+
+def enc_eval_builtin_pred(mut enc: ModelEnc, pred: str, ent: str, rname: str) -> int:
+    key = f"{ent}.{rname}"
+    if not (key in enc.rel_idx):
+        if enc.err == "":
+            enc.err = f"unknown relation {key} in {pred}"
+        return -1
+    mat = enc_get_rel_mat(enc, key)
+    ssrc = mat.rows
+    stgt = mat.cols
+    if ssrc < 0:
+        ssrc = 0
+    if ssrc > 16:
+        ssrc = 16
+    if stgt < 0:
+        stgt = 0
+    if stgt > 16:
+        stgt = 16
+    ex_src = enc_get_exist(enc, ent)
+    ex_tgt = enc_get_exist(enc, mat.tgt)
+    terms: list[int] = []
+
+    if pred == "acyclic":
+        tc = enc_transitive_closure(mut enc, key)
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            terms = terms.append(cnf_neg(mat_cell(tc, i, i)))
+            i = i + 1
+    elif pred == "irreflexive":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            terms = terms.append(cnf_neg(mat_cell(mat, i, i)))
+            i = i + 1
+    elif pred == "reflexive":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            if i < len(ex_src):
+                tmp_11 = cnf_mk_implies(mut enc.cb, ex_src[i], mat_cell(mat, i, i))
+                terms = terms.append(tmp_11)
+            i = i + 1
+    elif pred == "symmetric":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            j: int[0..16] = 0
+            while j < ssrc:
+                invariant: j >= 0 and j <= ssrc
+                decreases: ssrc - j
+                if i != j:
+                    tmp_12 = cnf_mk_implies(mut enc.cb, mat_cell(mat, i, j), mat_cell(mat, j, i))
+                    terms = terms.append(tmp_12)
+                j = j + 1
+            i = i + 1
+    elif pred == "antisymmetric":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            j: int[0..16] = i + 1
+            while j < ssrc:
+                invariant: j >= 0 and j <= ssrc
+                decreases: ssrc - j
+                tmp_13 = cnf_mk_or2(mut enc.cb, cnf_neg(mat_cell(mat, i, j)), cnf_neg(mat_cell(mat, j, i)))
+                terms = terms.append(tmp_13)
+                j = j + 1
+            i = i + 1
+    elif pred == "transitive":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            k: int[0..16] = 0
+            while k < ssrc:
+                invariant: k >= 0 and k <= ssrc
+                decreases: ssrc - k
+                j: int[0..16] = 0
+                while j < ssrc:
+                    invariant: j >= 0 and j <= ssrc
+                    decreases: ssrc - j
+                    ant = cnf_mk_and2(mut enc.cb, mat_cell(mat, i, k), mat_cell(mat, k, j))
+                    tmp_14 = cnf_mk_implies(mut enc.cb, ant, mat_cell(mat, i, j))
+                    terms = terms.append(tmp_14)
+                    j = j + 1
+                k = k + 1
+            i = i + 1
+    elif pred == "injective":
+        j: int[0..16] = 0
+        while j < stgt:
+            invariant: j >= 0 and j <= stgt
+            decreases: stgt - j
+            col: list[int] = []
+            i: int[0..16] = 0
+            while i < ssrc:
+                invariant: i >= 0 and i <= ssrc
+                decreases: ssrc - i
+                col = col.append(mat_cell(mat, i, j))
+                i = i + 1
+            tmp_15 = cnf_mk_at_most(mut enc.cb, col, 1)
+            terms = terms.append(tmp_15)
+            j = j + 1
+    elif pred == "surjective":
+        j: int[0..16] = 0
+        while j < stgt:
+            invariant: j >= 0 and j <= stgt
+            decreases: stgt - j
+            col: list[int] = []
+            i: int[0..16] = 0
+            while i < ssrc:
+                invariant: i >= 0 and i <= ssrc
+                decreases: ssrc - i
+                col = col.append(mat_cell(mat, i, j))
+                i = i + 1
+            if j < len(ex_tgt):
+                oc_16 = cnf_mk_or(mut enc.cb, col)
+                tmp_16 = cnf_mk_implies(mut enc.cb, ex_tgt[j], oc_16)
+                terms = terms.append(tmp_16)
+            j = j + 1
+    elif pred == "functional":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            row: list[int] = []
+            j: int[0..16] = 0
+            while j < stgt:
+                invariant: j >= 0 and j <= stgt
+                decreases: stgt - j
+                row = row.append(mat_cell(mat, i, j))
+                j = j + 1
+            tmp_17 = cnf_mk_at_most(mut enc.cb, row, 1)
+            terms = terms.append(tmp_17)
+            i = i + 1
+    elif pred == "total":
+        i: int[0..16] = 0
+        while i < ssrc:
+            invariant: i >= 0 and i <= ssrc
+            decreases: ssrc - i
+            row: list[int] = []
+            j: int[0..16] = 0
+            while j < stgt:
+                invariant: j >= 0 and j <= stgt
+                decreases: stgt - j
+                row = row.append(mat_cell(mat, i, j))
+                j = j + 1
+            if i < len(ex_src):
+                or_18 = cnf_mk_or(mut enc.cb, row)
+                tmp_18 = cnf_mk_implies(mut enc.cb, ex_src[i], or_18)
+                terms = terms.append(tmp_18)
+            i = i + 1
+    return cnf_mk_and(mut enc.cb, terms)
+
+def enc_eval_formula(mut enc: ModelEnc, ra: RelAst, fid: int, env: list[AtomBind], fuel: RelFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or fid < 0 or fid >= len(ra.forms):
+        return 1
+    f = ra.forms[fid]
+    if f.kind == "quant":
+        n = enc_get_scope(enc, f.name2)
+        if n < 0:
+            n = 0
+        if n > 16:
+            n = 16
+        ex = enc_get_exist(enc, f.name2)
+        terms: list[int] = []
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            nxt = env.append(AtomBind(name=f.name1, ent=f.name2, idx=i))
+            blit = enc_eval_formula(mut enc, ra, f.left, nxt, fuel - 1)
+            ex_i = -1
+            if i < len(ex):
+                ex_i = ex[i]
+            if f.op == "forall":
+                tmp_19 = cnf_mk_implies(mut enc.cb, ex_i, blit)
+                terms = terms.append(tmp_19)
+            else:
+                tmp_20 = cnf_mk_and2(mut enc.cb, ex_i, blit)
+                terms = terms.append(tmp_20)
+            i = i + 1
+        if f.op == "forall":
+            return cnf_mk_and(mut enc.cb, terms)
+        if f.op == "exists":
+            return cnf_mk_or(mut enc.cb, terms)
+        if f.op == "no":
+            return cnf_neg(cnf_mk_or(mut enc.cb, terms))
+        if f.op == "lone":
+            pairs: list[int] = []
+            nt = len(terms)
+            if nt > 16:
+                nt = 16
+            a: int[0..16] = 0
+            while a < nt:
+                invariant: a >= 0 and a <= nt
+                decreases: nt - a
+                b: int[0..16] = a + 1
+                while b < nt:
+                    invariant: b >= 0 and b <= nt
+                    decreases: nt - b
+                    tmp_21 = cnf_neg(cnf_mk_and2(mut enc.cb, terms[a], terms[b]))
+                    pairs = pairs.append(tmp_21)
+                    b = b + 1
+                a = a + 1
+            return cnf_mk_and(mut enc.cb, pairs)
+        if f.op == "one":
+            parts: list[int] = [cnf_mk_or(mut enc.cb, terms)]
+            nt = len(terms)
+            if nt > 16:
+                nt = 16
+            a: int[0..16] = 0
+            while a < nt:
+                invariant: a >= 0 and a <= nt
+                decreases: nt - a
+                b: int[0..16] = a + 1
+                while b < nt:
+                    invariant: b >= 0 and b <= nt
+                    decreases: nt - b
+                    tmp_22 = cnf_neg(cnf_mk_and2(mut enc.cb, terms[a], terms[b]))
+                    parts = parts.append(tmp_22)
+                    b = b + 1
+                a = a + 1
+            return cnf_mk_and(mut enc.cb, parts)
+        return 1
+
+    if f.kind == "bin":
+        l = enc_eval_formula(mut enc, ra, f.left, env, fuel - 1)
+        r = enc_eval_formula(mut enc, ra, f.right, env, fuel - 1)
+        if f.op == "and":
+            return cnf_mk_and2(mut enc.cb, l, r)
+        if f.op == "or":
+            return cnf_mk_or2(mut enc.cb, l, r)
+        if f.op == "=>":
+            return cnf_mk_implies(mut enc.cb, l, r)
+        if f.op == "<=>":
+            return cnf_mk_iff(mut enc.cb, l, r)
+        return 1
+
+    if f.kind == "not":
+        return cnf_neg(enc_eval_formula(mut enc, ra, f.left, env, fuel - 1))
+
+    if f.kind == "in":
+        sr = enc_eval_expr(mut enc, ra, f.right, env, fuel - 1)
+        lit = -1
+        b = find_atom_bind(env, f.name1)
+        if b.idx >= 0 and b.idx < len(sr.vec):
+            lit = sr.vec[b.idx]
+        if f.neg:
+            return cnf_neg(lit)
+        return lit
+
+    if f.kind == "subset":
+        lr = enc_eval_expr(mut enc, ra, f.left, env, fuel - 1)
+        rr = enc_eval_expr(mut enc, ra, f.right, env, fuel - 1)
+        n = len(lr.vec)
+        if n > len(rr.vec):
+            n = len(rr.vec)
+        if n > 16:
+            n = 16
+        terms: list[int] = []
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            if i < len(lr.vec) and i < len(rr.vec):
+                tmp_23 = cnf_mk_implies(mut enc.cb, lr.vec[i], rr.vec[i])
+                terms = terms.append(tmp_23)
+            i = i + 1
+        return cnf_mk_and(mut enc.cb, terms)
+
+    if f.kind == "empty":
+        sr = enc_eval_expr(mut enc, ra, f.left, env, fuel - 1)
+        any_v = cnf_mk_or(mut enc.cb, sr.vec)
+        if f.neg:
+            return any_v
+        return cnf_neg(any_v)
+
+    if f.kind == "card":
+        sr = enc_eval_expr(mut enc, ra, f.left, env, fuel - 1)
+        vec = sr.vec
+        if f.op == "no":
+            return cnf_neg(cnf_mk_or(mut enc.cb, vec))
+        if f.op == "some":
+            return cnf_mk_or(mut enc.cb, vec)
+        if f.op == "lone":
+            pairs: list[int] = []
+            nv = len(vec)
+            if nv > 16:
+                nv = 16
+            a: int[0..16] = 0
+            while a < nv:
+                invariant: a >= 0 and a <= nv
+                decreases: nv - a
+                b: int[0..16] = a + 1
+                while b < nv:
+                    invariant: b >= 0 and b <= nv
+                    decreases: nv - b
+                    tmp_24 = cnf_neg(cnf_mk_and2(mut enc.cb, vec[a], vec[b]))
+                    pairs = pairs.append(tmp_24)
+                    b = b + 1
+                a = a + 1
+            return cnf_mk_and(mut enc.cb, pairs)
+        if f.op == "one":
+            parts: list[int] = [cnf_mk_or(mut enc.cb, vec)]
+            nv = len(vec)
+            if nv > 16:
+                nv = 16
+            a: int[0..16] = 0
+            while a < nv:
+                invariant: a >= 0 and a <= nv
+                decreases: nv - a
+                b: int[0..16] = a + 1
+                while b < nv:
+                    invariant: b >= 0 and b <= nv
+                    decreases: nv - b
+                    tmp_25 = cnf_neg(cnf_mk_and2(mut enc.cb, vec[a], vec[b]))
+                    parts = parts.append(tmp_25)
+                    b = b + 1
+                a = a + 1
+            return cnf_mk_and(mut enc.cb, parts)
+        return 1
+
+    if f.kind == "seteq":
+        lr = enc_eval_expr(mut enc, ra, f.left, env, fuel - 1)
+        rr = enc_eval_expr(mut enc, ra, f.right, env, fuel - 1)
+        n = len(lr.vec)
+        if n > len(rr.vec):
+            n = len(rr.vec)
+        if n > 16:
+            n = 16
+        terms: list[int] = []
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            if i < len(lr.vec) and i < len(rr.vec):
+                tmp_26 = cnf_mk_iff(mut enc.cb, lr.vec[i], rr.vec[i])
+                terms = terms.append(tmp_26)
+            i = i + 1
+        eq = cnf_mk_and(mut enc.cb, terms)
+        if f.neg:
+            return cnf_neg(eq)
+        return eq
+
+    if f.kind == "pred":
+        return enc_eval_builtin_pred(mut enc, f.op, f.name1, f.name2)
+
+    return 1
+
+def new_empty_enc() -> ModelEnc:
+    return ModelEnc(
+        cb=cnf_new(),
+        entities=[],
+        scopes={},
+        exist_idx={},
+        exist_vecs=[],
+        rel_idx={},
+        rel_mats=[],
+        tc_idx={},
+        tc_mats=[],
+        rtc_idx={},
+        rtc_mats=[],
+        err="",
+    )
+
+def init_model_encoder(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: RelModelDecl, mut enc: ModelEnc) -> int:
+    def_scope = m.scope
+    if def_scope <= 0:
+        def_scope = 4
+    if def_scope > 16:
+        def_scope = 16
+    raw_ents = collect_model_entities(prog, rels, ra, m)
+    ents: list[EntName] = []
+    for re in raw_ents:
+        ents = ents.append(EntName(name=re))
+    enc.entities = ents
+
+    # Entity scope overrides
+    overrides: map[str, int] = {}
+    ns = m.scopes_len
+    if ns < 0:
+        ns = 0
+    if ns > 64:
+        ns = 64
+    si: int[0..64] = 0
+    while si < ns:
+        invariant: si >= 0 and si <= ns
+        decreases: ns - si
+        idx = safe_off(m.scopes_start, si)
+        if idx >= 0 and idx < len(ra.scopes):
+            sc_it = ra.scopes[idx]
+            if sc_it.scope > 0:
+                overrides[sc_it.ent] = sc_it.scope
+        si = si + 1
+
+    # Allocate existence variables with symmetry breaking
+    for en in ents:
+        ent = en.name
+        sc = def_scope
+        if ent in overrides:
+            sc = overrides[ent]
+        if sc < 1:
+            sc = 1
+        if sc > 16:
+            sc = 16
+        enc.scopes[ent] = sc
+        vars: list[int] = []
+        vi: int[0..16] = 0
+        while vi < sc:
+            invariant: vi >= 0 and vi <= sc
+            decreases: sc - vi
+            nv = cnf_new_var(mut enc.cb)
+            vars = vars.append(nv)
+            vi = vi + 1
+        sb: int[0..16] = 0
+        while sb + 1 < sc:
+            invariant: sb >= 0 and sb <= sc
+            decreases: sc - sb
+            if sb + 1 < len(vars):
+                _ = cnf_add(mut enc.cb, [cnf_neg(vars[sb + 1]), vars[sb]])
+            sb = sb + 1
+        eidx = len(enc.exist_vecs)
+        enc.exist_vecs = enc.exist_vecs.append(IntVec(items=vars))
+        enc.exist_idx[ent] = eidx
+
+    # Allocate relation matrices with domain/codomain guards and multiplicity bounds
+    for en in ents:
+        ent = en.name
+        ssrc = enc_get_scope(enc, ent)
+        if ssrc < 0:
+            ssrc = 0
+        if ssrc > 16:
+            ssrc = 16
+        ex_src = enc_get_exist(enc, ent)
+        for r in rels:
+            if r.src == ent and r.tgt in enc.scopes:
+                stgt = enc_get_scope(enc, r.tgt)
+                if stgt < 0:
+                    stgt = 0
+                if stgt > 16:
+                    stgt = 16
+                ex_tgt = enc_get_exist(enc, r.tgt)
+                cells: list[int] = []
+                ri: int[0..16] = 0
+                while ri < ssrc:
+                    invariant: ri >= 0 and ri <= ssrc
+                    decreases: ssrc - ri
+                    row: list[int] = []
+                    rj: int[0..16] = 0
+                    while rj < stgt:
+                        invariant: rj >= 0 and rj <= stgt
+                        decreases: stgt - rj
+                        v = cnf_new_var(mut enc.cb)
+                        row = row.append(v)
+                        cells = cells.append(v)
+                        if ri < len(ex_src):
+                            _ = cnf_add(mut enc.cb, [cnf_neg(v), ex_src[ri]])
+                        if rj < len(ex_tgt):
+                            _ = cnf_add(mut enc.cb, [cnf_neg(v), ex_tgt[rj]])
+                        rj = rj + 1
+                    if ri < len(ex_src):
+                        if r.lo > 0:
+                            atl = cnf_mk_at_least(mut enc.cb, row, r.lo)
+                            _ = cnf_add(mut enc.cb, [cnf_neg(ex_src[ri]), atl])
+                        if r.hi >= 0:
+                            atm = cnf_mk_at_most(mut enc.cb, row, r.hi)
+                            _ = cnf_add(mut enc.cb, [cnf_neg(ex_src[ri]), atm])
+                    ri = ri + 1
+                key = f"{ent}.{r.rname}"
+                mid = len(enc.rel_mats)
+                enc.rel_mats = enc.rel_mats.append(RelMat(key=key, src=ent, tgt=r.tgt, rows=ssrc, cols=stgt, cells=cells))
+                enc.rel_idx[key] = mid
+
+    # Encode all facts
+    ni = m.items_len
+    if ni < 0:
+        ni = 0
+    if ni > 256:
+        ni = 256
+    ii: int[0..256] = 0
+    while ii < ni:
+        invariant: ii >= 0 and ii <= ni
+        decreases: ni - ii
+        idx = safe_off(m.items_start, ii)
+        if idx >= 0 and idx < len(ra.items):
+            it = ra.items[idx]
+            if it.kind == "fact":
+                lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
+                _ = cnf_add(mut enc.cb, [lit])
+        ii = ii + 1
+    return 0
+
+def format_witness(enc: ModelEnc, assigns: list[smt.AssignVal]) -> str:
+    out = ""
+    for en in enc.entities:
+        ent = en.name
+        ex = enc_get_exist(enc, ent)
+        atoms = ""
+        n = len(ex)
+        if n > 16:
+            n = 16
+        i: int[0..16] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            v = ex[i]
+            if v >= 0 and v < len(assigns) and assigns[v] == 1:
+                if atoms != "":
+                    atoms = f"{atoms},"
+                atoms = f"{atoms}{ent}#{i}"
+            i = i + 1
+        if out != "":
+            out = f"{out}; "
+        out = f"{out}{ent}={{{atoms}}}"
+    for mat in enc.rel_mats:
+        edges = ""
+        nr = mat.rows
+        nc = mat.cols
+        if nr < 0:
+            nr = 0
+        if nr > 16:
+            nr = 16
+        if nc < 0:
+            nc = 0
+        if nc > 16:
+            nc = 16
+        i: int[0..16] = 0
+        while i < nr:
+            invariant: i >= 0 and i <= nr
+            decreases: nr - i
+            j: int[0..16] = 0
+            while j < nc:
+                invariant: j >= 0 and j <= nc
+                decreases: nc - j
+                v = mat_cell(mat, i, j)
+                if v >= 0 and v < len(assigns) and assigns[v] == 1:
+                    if edges != "":
+                        edges = f"{edges}, "
+                    edges = f"{edges}{mat.src}#{i}->{mat.tgt}#{j}"
+                j = j + 1
+            i = i + 1
+        if out != "":
+            out = f"{out}; "
+        out = f"{out}{mat.key}=[{edges}]"
+    return out
+
+# ---------------------------------------------------------------------------
+# Model & Program Verification
+# ---------------------------------------------------------------------------
+
+def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: RelModelDecl) -> RelModelReport:
+    def_scope = m.scope
+    if def_scope <= 0:
+        def_scope = 4
+    checks: list[RelCheckResult] = []
+
+    # 1. Non-vacuity / satisfiable check
+    enc0 = new_empty_enc()
+    _ = init_model_encoder(prog, rels, ra, m, mut enc0)
+    any_atom: list[int] = []
+    for en in enc0.entities:
+        ex = enc_get_exist(enc0, en.name)
+        if len(ex) > 0:
+            any_atom = any_atom.append(ex[0])
+    if len(any_atom) == 0:
+        checks = checks.append(RelCheckResult(
+            name=f"{m.name}.satisfiable",
+            kind="satisfiable",
+            proved=False,
+            explain="vacuous model: model references no entities",
+            witness="",
+        ))
+    else:
+        _ = cnf_add(mut enc0.cb, any_atom)
+        sr0 = solve_cnf_builder(enc0.cb)
+        if enc0.err != "":
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=False,
+                explain=enc0.err,
+                witness="",
+            ))
+        elif enc0.cb.overflowed:
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=False,
+                explain=f"SAT variable limit exceeded within scope {def_scope}",
+                witness="",
+            ))
+        elif sr0.sat:
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=True,
+                explain=f"non-empty witness exists within scope {def_scope}",
+                witness=format_witness(enc0, sr0.assigns),
+            ))
+        else:
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=False,
+                explain=f"vacuous model: no non-empty instance satisfies facts within scope {def_scope}",
+                witness="",
+            ))
+
+    # 2. Assertions: check facts && !assert
+    ni = m.items_len
+    if ni < 0:
+        ni = 0
+    if ni > 256:
+        ni = 256
+    ia: int[0..256] = 0
+    while ia < ni:
+        invariant: ia >= 0 and ia <= ni
+        decreases: ni - ia
+        idx = safe_off(m.items_start, ia)
+        if idx >= 0 and idx < len(ra.items):
+            it = ra.items[idx]
+            if it.kind == "assert":
+                enc = new_empty_enc()
+                _ = init_model_encoder(prog, rels, ra, m, mut enc)
+                lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
+                _ = cnf_add(mut enc.cb, [cnf_neg(lit)])
+                sr = solve_cnf_builder(enc.cb)
+                if enc.err != "":
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=False,
+                        explain=enc.err,
+                        witness="",
+                    ))
+                elif enc.cb.overflowed:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=False,
+                        explain=f"SAT variable limit exceeded within scope {def_scope}",
+                        witness="",
+                    ))
+                elif not sr.sat:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=True,
+                        explain=f"no counterexample within scope {def_scope}",
+                        witness="",
+                    ))
+                else:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=False,
+                        explain=f"assertion violated within scope {def_scope}",
+                        witness=format_witness(enc, sr.assigns),
+                    ))
+        ia = ia + 1
+
+    # 3. Runs: check facts && run
+    ir: int[0..256] = 0
+    while ir < ni:
+        invariant: ir >= 0 and ir <= ni
+        decreases: ni - ir
+        idx = safe_off(m.items_start, ir)
+        if idx >= 0 and idx < len(ra.items):
+            it = ra.items[idx]
+            if it.kind == "run":
+                enc = new_empty_enc()
+                _ = init_model_encoder(prog, rels, ra, m, mut enc)
+                lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
+                _ = cnf_add(mut enc.cb, [lit])
+                sr = solve_cnf_builder(enc.cb)
+                if enc.err != "":
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=False,
+                        explain=enc.err,
+                        witness="",
+                    ))
+                elif enc.cb.overflowed:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=False,
+                        explain=f"SAT variable limit exceeded within scope {def_scope}",
+                        witness="",
+                    ))
+                elif sr.sat:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=True,
+                        explain=f"instance found within scope {def_scope}",
+                        witness=format_witness(enc, sr.assigns),
+                    ))
+                else:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=False,
+                        explain=f"no instance satisfies run predicate within scope {def_scope}",
+                        witness="",
+                    ))
+        ir = ir + 1
+
+    return RelModelReport(name=m.name, scope=def_scope, checks=checks)
+
+def verify_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> RelReport:
+    ra = parse_rel_program(prog, toks)
+    if ra.err != "":
+        return RelReport(models=[], proved=0, failed=1, ok=False, errors=[ra.err])
+    rels = collect_all_ent_rels(prog)
+    models: list[RelModelReport] = []
+    proved = 0
+    failed = 0
+    errs: list[str] = []
+    for m in ra.models:
+        mr = verify_model(prog, rels, ra, m)
+        for c in mr.checks:
+            if c.proved:
+                proved = safe_add(proved, 1)
+            else:
+                failed = safe_add(failed, 1)
+                errs = errs.append(f"[{m.name}] {c.name}: {c.explain}")
+        models = models.append(mr)
+    return RelReport(models=models, proved=proved, failed=failed, ok=(failed == 0), errors=errs)

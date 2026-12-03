@@ -1,0 +1,2928 @@
+# selfhost/dist.anm — Self-Hosted Bounded Distributed Protocol Verification Kernel
+# Matches Go's internal/verify/dist/dist.go (BFS state exploration with async/FIFO,
+# drop, duplicate, reorder, crash, and partition/heal fault injection).
+
+import std.bytes as bytes
+import "./lexer.anm" as lex
+import "./ast.anm" as ast
+
+type DistFuel = int[0..128]
+
+# ---------------------------------------------------------------------------
+# Flat Protocol AST Arena
+# ---------------------------------------------------------------------------
+
+entity DExprNode:
+    kind: str       # "int", "bool", "var", "field", "unary", "bin"
+    op: str
+    name: str
+    field: str
+    ival: int
+    bval: bool
+    left: int
+    right: int
+
+entity DBinding:
+    vname: str
+    role: str
+
+entity DFormNode:
+    kind: str       # "quant", "bin", "not", "expr"
+    op: str         # "forall", "exists", "and", "or", "=>", "<=>"
+    bstart: int
+    blen: int
+    left: int
+    right: int
+
+entity DFieldDecl:
+    name: str
+    is_bool: bool
+    lo: int
+    hi: int
+    init_expr: int
+
+entity DRoleDecl:
+    name: str
+    count: int
+    fstart: int
+    flen: int
+
+entity DMsgDecl:
+    name: str
+    fstart: int
+    flen: int
+
+entity DSendArg:
+    name: str
+    expr: int
+
+entity DStmtNode:
+    kind: str       # "assign", "if", "send"
+    field: str
+    expr: int
+    then_start: int
+    then_len: int
+    else_start: int
+    else_len: int
+    bcast: bool
+    excl_self: bool
+    tgt_role: str
+    tgt_expr: int
+    msg_name: str
+    args_start: int
+    args_len: int
+
+entity DStrItem:
+    text: str
+
+entity DActionDecl:
+    role: str
+    name: str
+    self_var: str
+    recv_msg: str
+    rparams_start: int
+    rparams_len: int
+    guard_expr: int
+    body_start: int
+    body_len: int
+
+entity DCheckDecl:
+    kind: str       # "invariant", "reachable"
+    name: str
+    formula: int
+
+entity DProtoDecl:
+    name: str
+    fifo: bool
+    drop: bool
+    duplicate: bool
+    crash: bool
+    partition: bool
+    max_inflight: int
+    has_max_crashes: bool
+    max_crashes: int
+    bound: int
+    max_states: int
+    rstart: int
+    rlen: int
+    mstart: int
+    mlen: int
+    astart: int
+    alen: int
+    cstart: int
+    clen: int
+
+entity DTypeAlias:
+    name: str
+    is_bool: bool
+    lo: int
+    hi: int
+
+entity DistAst:
+    exprs: list[DExprNode]
+    bindings: list[DBinding]
+    forms: list[DFormNode]
+    fields: list[DFieldDecl]
+    roles: list[DRoleDecl]
+    msgs: list[DMsgDecl]
+    send_args: list[DSendArg]
+    stmts: list[DStmtNode]
+    stmt_ids: list[int]
+    str_items: list[DStrItem]
+    actions: list[DActionDecl]
+    checks: list[DCheckDecl]
+    protos: list[DProtoDecl]
+    aliases: list[DTypeAlias]
+    err: str
+
+# ---------------------------------------------------------------------------
+# Report Types
+# ---------------------------------------------------------------------------
+
+entity DistCheckResult:
+    name: str
+    kind: str       # "invariant", "reachable", "bounds", "vacuity"
+    status: str     # "PROVED", "FAILED", "UNKNOWN"
+    explain: str
+
+entity DistProtoReport:
+    name: str
+    bound: int
+    max_inflight: int
+    states_explored: int
+    max_depth: int
+    exhaustive: bool
+    budget_exceeded: bool
+    checks: list[DistCheckResult]
+
+entity DistReport:
+    protocols: list[DistProtoReport]
+    proved: int
+    failed: int
+    unknown: int
+    ok: bool
+    errors: list[str]
+
+# ---------------------------------------------------------------------------
+# Safe Arithmetic & Token Helpers
+# ---------------------------------------------------------------------------
+
+def safe_add(a: int, b: int) -> int:
+    if a > 1_000_000_000 or a < -1_000_000_000:
+        return 0
+    if b > 1_000_000_000 or b < -1_000_000_000:
+        return 0
+    return a + b
+
+def safe_off(base: int, idx: int) -> int:
+    if base < 0 or base > 1_000_000_000 or idx < 0 or idx > 1_000_000_000:
+        return -1
+    return base + idx
+
+def tk_int(toks: list[lex.Token], pos: int, hi: int) -> int:
+    if pos < 0 or pos >= hi or pos >= len(toks):
+        return -1
+    if toks[pos].kind != "INT":
+        return -1
+    return toks[pos].int_val
+
+def tk_kind(toks: list[lex.Token], pos: int, hi: int) -> str:
+    if pos < 0 or pos >= hi or pos >= len(toks):
+        return "EOF"
+    return toks[pos].kind
+
+def tk_text(toks: list[lex.Token], pos: int, hi: int) -> str:
+    if pos < 0 or pos >= hi or pos >= len(toks):
+        return ""
+    return toks[pos].text
+
+def tk_is_word(toks: list[lex.Token], pos: int, hi: int, w: str) -> bool:
+    k = tk_kind(toks, pos, hi)
+    t = tk_text(toks, pos, hi)
+    return (k == "IDENT" or k == w) and t == w
+
+def tk_is_ident_like(k: str) -> bool:
+    if k == "IDENT":
+        return True
+    if k == "in" or k == "or" or k == "and" or k == "not" or k == "if" or k == "else" or k == "elif":
+        return False
+    if k == "True" or k == "False" or k == "None":
+        return False
+    if k == "NEWLINE" or k == "INDENT" or k == "DEDENT" or k == "EOF":
+        return False
+    bv = bytes.from_str(k)
+    if bv.len() == 0:
+        return False
+    c0 = bv.read_u8(0)
+    return (c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122) or c0 == 95
+
+def tk_skip_nl(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0 or p > 1_000_000:
+        return p
+    steps: int[0..10_000] = 0
+    while steps < 10_000 and p < hi and p < len(toks) and toks[p].kind == "NEWLINE":
+        invariant: steps >= 0 and steps <= 10_000 and p >= 0 and p <= 1_000_000 + steps
+        decreases: 10_000 - steps
+        p = p + 1
+        steps = steps + 1
+    return p
+
+def tk_skip_eol(toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = pos
+    if p < 0 or p > 1_000_000:
+        return p
+    steps: int[0..10_000] = 0
+    while steps < 10_000 and p < hi and p < len(toks):
+        invariant: steps >= 0 and steps <= 10_000 and p >= 0 and p <= 1_000_000 + steps
+        decreases: 10_000 - steps
+        k = toks[p].kind
+        if k == "NEWLINE" or k == "DEDENT" or k == "EOF":
+            return tk_skip_nl(toks, p, hi)
+        p = p + 1
+        steps = steps + 1
+    return p
+
+# ---------------------------------------------------------------------------
+# Type Alias Collection (from ProgramArena)
+# ---------------------------------------------------------------------------
+
+def collect_type_aliases(prog: ast.ProgramArena) -> list[DTypeAlias]:
+    out: list[DTypeAlias] = []
+    for d in prog.decls:
+        if d.kind == "type_alias" and d.ret_type >= 0 and d.ret_type < len(prog.types):
+            t = prog.types[d.ret_type]
+            if t.kind == "int_range":
+                out = out.append(DTypeAlias(name=d.name, is_bool=False, lo=t.lo, hi=t.hi))
+            elif t.kind == "simple" and t.name == "bool":
+                out = out.append(DTypeAlias(name=d.name, is_bool=True, lo=0, hi=1))
+    return out
+
+def find_type_alias(aliases: list[DTypeAlias], name: str) -> DTypeAlias:
+    for a in aliases:
+        if a.name == name:
+            return a
+    return DTypeAlias(name="", is_bool=True, lo=0, hi=1)
+
+# ---------------------------------------------------------------------------
+# Protocol Expression & Formula Parser (matching internal/parser/protocol.go)
+# ---------------------------------------------------------------------------
+
+entity DParseRes:
+    id: int
+    pos: int
+    ok: bool
+
+entity DTypeParseRes:
+    is_bool: bool
+    lo: int
+    hi: int
+    pos: int
+    ok: bool
+
+def parse_signed_int(toks: list[lex.Token], pos: int, hi: int) -> DParseRes:
+    p = pos
+    neg = False
+    if tk_kind(toks, p, hi) == "-":
+        neg = True
+        p = safe_add(p, 1)
+    if tk_kind(toks, p, hi) != "INT":
+        return DParseRes(id=0, pos=pos, ok=False)
+    v = tk_int(toks, p, hi)
+    if v < 0:
+        return DParseRes(id=0, pos=pos, ok=False)
+    if neg:
+        if v > 9_223_372_036_854_775_807:
+            return DParseRes(id=0, pos=pos, ok=False)
+        v = 0 - v
+    return DParseRes(id=v, pos=safe_add(p, 1), ok=True)
+
+def parse_proto_type(aliases: list[DTypeAlias], toks: list[lex.Token], pos: int, hi: int) -> DTypeParseRes:
+    p = pos
+    k = tk_kind(toks, p, hi)
+    t = tk_text(toks, p, hi)
+    if t == "bool":
+        return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=safe_add(p, 1), ok=True)
+    if t == "int" and tk_kind(toks, safe_add(p, 1), hi) == "[":
+        p = safe_add(p, 2)
+        lr = parse_signed_int(toks, p, hi)
+        if not lr.ok:
+            return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=pos, ok=False)
+        p = lr.pos
+        if tk_kind(toks, p, hi) != "..":
+            return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=pos, ok=False)
+        p = safe_add(p, 1)
+        hr = parse_signed_int(toks, p, hi)
+        if not hr.ok:
+            return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=pos, ok=False)
+        p = hr.pos
+        if tk_kind(toks, p, hi) != "]":
+            return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=pos, ok=False)
+        return DTypeParseRes(is_bool=False, lo=lr.id, hi=hr.id, pos=safe_add(p, 1), ok=True)
+    if tk_is_ident_like(k):
+        al = find_type_alias(aliases, t)
+        if al.name != "":
+            return DTypeParseRes(is_bool=al.is_bool, lo=al.lo, hi=al.hi, pos=safe_add(p, 1), ok=True)
+        return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=safe_add(p, 1), ok=True)
+    return DTypeParseRes(is_bool=True, lo=0, hi=1, pos=pos, ok=False)
+
+def parse_dexpr_primary(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    k = tk_kind(toks, pos, hi)
+    t = tk_text(toks, pos, hi)
+    if k == "INT":
+        iv = tk_int(toks, pos, hi)
+        if iv < 0:
+            if da.err == "":
+                da.err = f"invalid integer literal: {t}"
+            return DParseRes(id=-1, pos=pos, ok=False)
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="int", op="", name="", field="", ival=iv, bval=False, left=-1, right=-1))
+        return DParseRes(id=nid, pos=safe_add(pos, 1), ok=True)
+    if k == "True" or t == "True":
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="bool", op="", name="", field="", ival=1, bval=True, left=-1, right=-1))
+        return DParseRes(id=nid, pos=safe_add(pos, 1), ok=True)
+    if k == "False" or t == "False":
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="bool", op="", name="", field="", ival=0, bval=False, left=-1, right=-1))
+        return DParseRes(id=nid, pos=safe_add(pos, 1), ok=True)
+    if k == "(":
+        inner = parse_dexpr_implies(mut da, toks, safe_add(pos, 1), hi, fuel - 1)
+        if not inner.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        if tk_kind(toks, inner.pos, hi) != ")":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        return DParseRes(id=inner.id, pos=safe_add(inner.pos, 1), ok=True)
+    if tk_is_ident_like(k):
+        p = safe_add(pos, 1)
+        if tk_kind(toks, p, hi) == "." and tk_is_ident_like(tk_kind(toks, safe_add(p, 1), hi)):
+            fld = tk_text(toks, safe_add(p, 1), hi)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="field", op="", name=t, field=fld, ival=0, bval=False, left=-1, right=-1))
+            return DParseRes(id=nid, pos=safe_add(p, 2), ok=True)
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="var", op="", name=t, field="", ival=0, bval=False, left=-1, right=-1))
+        return DParseRes(id=nid, pos=p, ok=True)
+    return DParseRes(id=-1, pos=pos, ok=False)
+
+def parse_dexpr_unary(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    k = tk_kind(toks, pos, hi)
+    if k == "-" or k == "not":
+        sub = parse_dexpr_unary(mut da, toks, safe_add(pos, 1), hi, fuel - 1)
+        if not sub.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="unary", op=k, name="", field="", ival=0, bval=False, left=sub.id, right=-1))
+        return DParseRes(id=nid, pos=sub.pos, ok=True)
+    return parse_dexpr_primary(mut da, toks, pos, hi, fuel - 1)
+
+def parse_dexpr_mul(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_unary(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        k = tk_kind(toks, p, hi)
+        if k == "*" or k == "/" or k == "%":
+            rhs = parse_dexpr_unary(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op=k, name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_add(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_mul(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        k = tk_kind(toks, p, hi)
+        if k == "+" or k == "-":
+            rhs = parse_dexpr_mul(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op=k, name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_shift(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_add(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..32] = 0
+    while steps < 32:
+        invariant: steps >= 0 and steps <= 32
+        decreases: 32 - steps
+        k = tk_kind(toks, p, hi)
+        if k == "<<" or k == ">>":
+            rhs = parse_dexpr_add(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op=k, name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 32
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_bitand(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_shift(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..32] = 0
+    while steps < 32:
+        invariant: steps >= 0 and steps <= 32
+        decreases: 32 - steps
+        if tk_kind(toks, p, hi) == "&":
+            rhs = parse_dexpr_shift(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op="&", name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 32
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_bitxor(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_bitand(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..32] = 0
+    while steps < 32:
+        invariant: steps >= 0 and steps <= 32
+        decreases: 32 - steps
+        if tk_kind(toks, p, hi) == "^":
+            rhs = parse_dexpr_bitand(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op="^", name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 32
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_bitor(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_bitxor(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..32] = 0
+    while steps < 32:
+        invariant: steps >= 0 and steps <= 32
+        decreases: 32 - steps
+        if tk_kind(toks, p, hi) == "|":
+            rhs = parse_dexpr_bitxor(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op="|", name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 32
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_compare(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_bitor(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..16] = 0
+    while steps < 16:
+        invariant: steps >= 0 and steps <= 16
+        decreases: 16 - steps
+        k = tk_kind(toks, p, hi)
+        if k == "<=" and tk_kind(toks, safe_add(p, 1), hi) == ">":
+            steps = 16
+        elif k == "==" or k == "!=" or k == "<" or k == "<=" or k == ">" or k == ">=":
+            rhs = parse_dexpr_bitor(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op=k, name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 16
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_not(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    if tk_kind(toks, pos, hi) == "not":
+        sub = parse_dexpr_not(mut da, toks, safe_add(pos, 1), hi, fuel - 1)
+        if not sub.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="unary", op="not", name="", field="", ival=0, bval=False, left=sub.id, right=-1))
+        return DParseRes(id=nid, pos=sub.pos, ok=True)
+    return parse_dexpr_compare(mut da, toks, pos, hi, fuel - 1)
+
+def parse_dexpr_and(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_not(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, p, hi) == "and":
+            rhs = parse_dexpr_not(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op="and", name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_or(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_and(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, p, hi) == "or":
+            rhs = parse_dexpr_and(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            nid = len(da.exprs)
+            da.exprs = da.exprs.append(DExprNode(kind="bin", op="or", name="", field="", ival=0, bval=False, left=cur, right=rhs.id))
+            cur = nid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dexpr_implies(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dexpr_or(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    if tk_kind(toks, res.pos, hi) == "implies":
+        rhs = parse_dexpr_implies(mut da, toks, safe_add(res.pos, 1), hi, fuel - 1)
+        if not rhs.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        nid = len(da.exprs)
+        da.exprs = da.exprs.append(DExprNode(kind="bin", op="implies", name="", field="", ival=0, bval=False, left=res.id, right=rhs.id))
+        return DParseRes(id=nid, pos=rhs.pos, ok=True)
+    return res
+
+def is_dexpr_cont(k: str) -> bool:
+    if k == "+" or k == "-" or k == "*" or k == "/" or k == "%":
+        return True
+    if k == "==" or k == "!=" or k == "<" or k == "<=" or k == ">" or k == ">=":
+        return True
+    if k == "&" or k == "|" or k == "^" or k == "<<" or k == ">>":
+        return True
+    return False
+
+def parse_dform_atom(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    if tk_is_word(toks, pos, hi, "forall") or tk_is_word(toks, pos, hi, "exists"):
+        qkind = tk_text(toks, pos, hi)
+        p = safe_add(pos, 1)
+        bstart = len(da.bindings)
+        blen = 0
+        bsteps: int[0..16] = 0
+        while bsteps < 16:
+            invariant: bsteps >= 0 and bsteps <= 16
+            decreases: 16 - bsteps
+            if not tk_is_ident_like(tk_kind(toks, p, hi)):
+                return DParseRes(id=-1, pos=pos, ok=False)
+            vn = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) != "in":
+                return DParseRes(id=-1, pos=pos, ok=False)
+            p = safe_add(p, 1)
+            if not tk_is_ident_like(tk_kind(toks, p, hi)):
+                return DParseRes(id=-1, pos=pos, ok=False)
+            rn = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            da.bindings = da.bindings.append(DBinding(vname=vn, role=rn))
+            blen = safe_add(blen, 1)
+            if tk_kind(toks, p, hi) == ",":
+                p = safe_add(p, 1)
+                bsteps = bsteps + 1
+            else:
+                bsteps = 16
+        if tk_kind(toks, p, hi) != ":":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        p = safe_add(p, 1)
+        body = parse_dform_block_or_inline(mut da, toks, p, hi, fuel - 1)
+        if not body.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        fid = len(da.forms)
+        da.forms = da.forms.append(DFormNode(kind="quant", op=qkind, bstart=bstart, blen=blen, left=body.id, right=-1))
+        return DParseRes(id=fid, pos=body.pos, ok=True)
+
+    if tk_kind(toks, pos, hi) == "(":
+        saved_f = len(da.forms)
+        inner = parse_dform_iff(mut da, toks, safe_add(pos, 1), hi, fuel - 1)
+        if inner.ok and tk_kind(toks, inner.pos, hi) == ")" and not is_dexpr_cont(tk_kind(toks, safe_add(inner.pos, 1), hi)):
+            return DParseRes(id=inner.id, pos=safe_add(inner.pos, 1), ok=True)
+        _ = saved_f
+
+    ex = parse_dexpr_compare(mut da, toks, pos, hi, fuel - 1)
+    if not ex.ok:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    fid = len(da.forms)
+    da.forms = da.forms.append(DFormNode(kind="expr", op="", bstart=0, blen=0, left=ex.id, right=-1))
+    return DParseRes(id=fid, pos=ex.pos, ok=True)
+
+def parse_dform_not(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    if tk_kind(toks, pos, hi) == "not":
+        sub = parse_dform_not(mut da, toks, safe_add(pos, 1), hi, fuel - 1)
+        if not sub.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        fid = len(da.forms)
+        da.forms = da.forms.append(DFormNode(kind="not", op="not", bstart=0, blen=0, left=sub.id, right=-1))
+        return DParseRes(id=fid, pos=sub.pos, ok=True)
+    return parse_dform_atom(mut da, toks, pos, hi, fuel - 1)
+
+def parse_dform_and(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dform_not(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, p, hi) == "and":
+            rhs = parse_dform_not(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            fid = len(da.forms)
+            da.forms = da.forms.append(DFormNode(kind="bin", op="and", bstart=0, blen=0, left=cur, right=rhs.id))
+            cur = fid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dform_or(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dform_and(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..64] = 0
+    while steps < 64:
+        invariant: steps >= 0 and steps <= 64
+        decreases: 64 - steps
+        if tk_kind(toks, p, hi) == "or":
+            rhs = parse_dform_and(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            fid = len(da.forms)
+            da.forms = da.forms.append(DFormNode(kind="bin", op="or", bstart=0, blen=0, left=cur, right=rhs.id))
+            cur = fid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 64
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dform_implies(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dform_or(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    k = tk_kind(toks, res.pos, hi)
+    if k == "=>" or k == "implies":
+        rhs = parse_dform_implies(mut da, toks, safe_add(res.pos, 1), hi, fuel - 1)
+        if not rhs.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        fid = len(da.forms)
+        da.forms = da.forms.append(DFormNode(kind="bin", op="=>", bstart=0, blen=0, left=res.id, right=rhs.id))
+        return DParseRes(id=fid, pos=rhs.pos, ok=True)
+    return res
+
+def parse_dform_iff(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    res = parse_dform_implies(mut da, toks, pos, hi, fuel - 1)
+    if not res.ok:
+        return res
+    cur = res.id
+    p = res.pos
+    steps: int[0..16] = 0
+    while steps < 16:
+        invariant: steps >= 0 and steps <= 16
+        decreases: 16 - steps
+        k = tk_kind(toks, p, hi)
+        if k == "<=>" or tk_is_word(toks, p, hi, "iff"):
+            rhs = parse_dform_implies(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            fid = len(da.forms)
+            da.forms = da.forms.append(DFormNode(kind="bin", op="<=>", bstart=0, blen=0, left=cur, right=rhs.id))
+            cur = fid
+            p = rhs.pos
+            steps = steps + 1
+        elif k == "<=" and tk_kind(toks, safe_add(p, 1), hi) == ">":
+            rhs = parse_dform_implies(mut da, toks, safe_add(p, 2), hi, fuel - 1)
+            if not rhs.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            fid = len(da.forms)
+            da.forms = da.forms.append(DFormNode(kind="bin", op="<=>", bstart=0, blen=0, left=cur, right=rhs.id))
+            cur = fid
+            p = rhs.pos
+            steps = steps + 1
+        else:
+            steps = 16
+    return DParseRes(id=cur, pos=p, ok=True)
+
+def parse_dform_block_or_inline(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = pos
+    if tk_kind(toks, p, hi) == "NEWLINE":
+        p = tk_skip_nl(toks, p, hi)
+        if tk_kind(toks, p, hi) != "INDENT":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        p = tk_skip_nl(toks, safe_add(p, 1), hi)
+        fr = parse_dform_iff(mut da, toks, p, hi, fuel - 1)
+        if not fr.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        p = tk_skip_nl(toks, fr.pos, hi)
+        if tk_kind(toks, p, hi) == "DEDENT":
+            p = safe_add(p, 1)
+        return DParseRes(id=fr.id, pos=p, ok=True)
+    fr = parse_dform_iff(mut da, toks, p, hi, fuel - 1)
+    if not fr.ok:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    return DParseRes(id=fr.id, pos=tk_skip_nl(toks, fr.pos, hi), ok=True)
+
+# ---------------------------------------------------------------------------
+# Protocol Statement Parser (assign, send/broadcast, if/elif/else)
+# ---------------------------------------------------------------------------
+
+entity DStmtListRes:
+    start: int
+    slen: int
+    pos: int
+    ok: bool
+
+def parse_dstmt_send(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, bcast: bool, excl_self: bool, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = safe_add(pos, 1)
+    if not tk_is_ident_like(tk_kind(toks, p, hi)):
+        return DParseRes(id=-1, pos=pos, ok=False)
+    trole = tk_text(toks, p, hi)
+    p = safe_add(p, 1)
+    texpr = -1
+    if not bcast:
+        if tk_kind(toks, p, hi) != "[":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        tr = parse_dexpr_implies(mut da, toks, safe_add(p, 1), hi, fuel - 1)
+        if not tr.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        texpr = tr.id
+        p = tr.pos
+        if tk_kind(toks, p, hi) != "]":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        p = safe_add(p, 1)
+    if tk_kind(toks, p, hi) != ":":
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = safe_add(p, 1)
+    if not tk_is_ident_like(tk_kind(toks, p, hi)):
+        return DParseRes(id=-1, pos=pos, ok=False)
+    mname = tk_text(toks, p, hi)
+    p = safe_add(p, 1)
+    astart = len(da.send_args)
+    alen = 0
+    if tk_kind(toks, p, hi) == "(":
+        p = safe_add(p, 1)
+        if tk_kind(toks, p, hi) != ")":
+            asteps: int[0..32] = 0
+            while asteps < 32:
+                invariant: asteps >= 0 and asteps <= 32
+                decreases: 32 - asteps
+                aname = ""
+                if tk_is_ident_like(tk_kind(toks, p, hi)) and tk_kind(toks, safe_add(p, 1), hi) == "=":
+                    aname = tk_text(toks, p, hi)
+                    p = safe_add(p, 2)
+                vr = parse_dexpr_implies(mut da, toks, p, hi, fuel - 1)
+                if not vr.ok:
+                    return DParseRes(id=-1, pos=pos, ok=False)
+                da.send_args = da.send_args.append(DSendArg(name=aname, expr=vr.id))
+                alen = safe_add(alen, 1)
+                p = vr.pos
+                if tk_kind(toks, p, hi) == ",":
+                    p = safe_add(p, 1)
+                    asteps = asteps + 1
+                else:
+                    asteps = 32
+        if tk_kind(toks, p, hi) == ")":
+            p = safe_add(p, 1)
+    p = tk_skip_eol(toks, p, hi)
+    sid = len(da.stmts)
+    da.stmts = da.stmts.append(DStmtNode(
+        kind="send",
+        field="",
+        expr=-1,
+        then_start=0,
+        then_len=0,
+        else_start=0,
+        else_len=0,
+        bcast=bcast,
+        excl_self=excl_self,
+        tgt_role=trole,
+        tgt_expr=texpr,
+        msg_name=mname,
+        args_start=astart,
+        args_len=alen,
+    ))
+    return DParseRes(id=sid, pos=p, ok=True)
+
+def parse_dstmt_if(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = safe_add(pos, 1)  # skip if / elif
+    cr = parse_dexpr_implies(mut da, toks, p, hi, fuel - 1)
+    if not cr.ok:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = cr.pos
+    if tk_kind(toks, p, hi) != ":":
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = tk_skip_nl(toks, safe_add(p, 1), hi)
+    if tk_kind(toks, p, hi) != "INDENT":
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = tk_skip_nl(toks, safe_add(p, 1), hi)
+    tb = parse_dstmt_block(mut da, toks, p, hi, fuel - 1)
+    if not tb.ok:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    p = tb.pos
+    if tk_kind(toks, p, hi) == "DEDENT":
+        p = safe_add(p, 1)
+    p = tk_skip_nl(toks, p, hi)
+    estart = 0
+    elen = 0
+    if tk_kind(toks, p, hi) == "elif":
+        er = parse_dstmt_if(mut da, toks, p, hi, fuel - 1)
+        if not er.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        estart = len(da.stmt_ids)
+        da.stmt_ids = da.stmt_ids.append(er.id)
+        elen = 1
+        p = er.pos
+    elif tk_kind(toks, p, hi) == "else":
+        p = safe_add(p, 1)
+        if tk_kind(toks, p, hi) == ":":
+            p = safe_add(p, 1)
+        p = tk_skip_nl(toks, p, hi)
+        if tk_kind(toks, p, hi) == "INDENT":
+            p = tk_skip_nl(toks, safe_add(p, 1), hi)
+            eb = parse_dstmt_block(mut da, toks, p, hi, fuel - 1)
+            if not eb.ok:
+                return DParseRes(id=-1, pos=pos, ok=False)
+            estart = eb.start
+            elen = eb.slen
+            p = eb.pos
+            if tk_kind(toks, p, hi) == "DEDENT":
+                p = safe_add(p, 1)
+    sid = len(da.stmts)
+    da.stmts = da.stmts.append(DStmtNode(
+        kind="if",
+        field="",
+        expr=cr.id,
+        then_start=tb.start,
+        then_len=tb.slen,
+        else_start=estart,
+        else_len=elen,
+        bcast=False,
+        excl_self=False,
+        tgt_role="",
+        tgt_expr=-1,
+        msg_name="",
+        args_start=0,
+        args_len=0,
+    ))
+    return DParseRes(id=sid, pos=p, ok=True)
+
+def parse_dstmt_one(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DParseRes:
+    decreases: fuel
+    if fuel == 0:
+        return DParseRes(id=-1, pos=pos, ok=False)
+    if tk_kind(toks, pos, hi) == "if":
+        return parse_dstmt_if(mut da, toks, pos, hi, fuel - 1)
+    if tk_is_word(toks, pos, hi, "send"):
+        return parse_dstmt_send(mut da, toks, pos, hi, False, False, fuel - 1)
+    if tk_is_word(toks, pos, hi, "broadcast"):
+        return parse_dstmt_send(mut da, toks, pos, hi, True, False, fuel - 1)
+    if tk_is_word(toks, pos, hi, "broadcast_others"):
+        return parse_dstmt_send(mut da, toks, pos, hi, True, True, fuel - 1)
+    # self.field = expr
+    if tk_is_ident_like(tk_kind(toks, pos, hi)) and tk_kind(toks, safe_add(pos, 1), hi) == ".":
+        fld = tk_text(toks, safe_add(pos, 2), hi)
+        if tk_kind(toks, safe_add(pos, 3), hi) != "=":
+            return DParseRes(id=-1, pos=pos, ok=False)
+        vr = parse_dexpr_implies(mut da, toks, safe_add(pos, 4), hi, fuel - 1)
+        if not vr.ok:
+            return DParseRes(id=-1, pos=pos, ok=False)
+        p = tk_skip_eol(toks, vr.pos, hi)
+        sid = len(da.stmts)
+        da.stmts = da.stmts.append(DStmtNode(
+            kind="assign",
+            field=fld,
+            expr=vr.id,
+            then_start=0,
+            then_len=0,
+            else_start=0,
+            else_len=0,
+            bcast=False,
+            excl_self=False,
+            tgt_role="",
+            tgt_expr=-1,
+            msg_name="",
+            args_start=0,
+            args_len=0,
+        ))
+        return DParseRes(id=sid, pos=p, ok=True)
+    return DParseRes(id=-1, pos=pos, ok=False)
+
+def parse_dstmt_block(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, fuel: DistFuel) -> DStmtListRes:
+    decreases: fuel
+    if fuel == 0:
+        return DStmtListRes(start=0, slen=0, pos=pos, ok=False)
+    p = tk_skip_nl(toks, pos, hi)
+    local_ids: list[int] = []
+    steps: int[0..256] = 0
+    while steps < 256:
+        invariant: steps >= 0 and steps <= 256
+        decreases: 256 - steps
+        p = tk_skip_nl(toks, p, hi)
+        k = tk_kind(toks, p, hi)
+        if k == "DEDENT" or k == "EOF":
+            steps = 256
+        else:
+            sr = parse_dstmt_one(mut da, toks, p, hi, fuel - 1)
+            if not sr.ok:
+                return DStmtListRes(start=0, slen=0, pos=p, ok=False)
+            local_ids = local_ids.append(sr.id)
+            p = sr.pos
+            steps = steps + 1
+    start = len(da.stmt_ids)
+    for lid in local_ids:
+        da.stmt_ids = da.stmt_ids.append(lid)
+    return DStmtListRes(start=start, slen=len(local_ids), pos=p, ok=True)
+
+# ---------------------------------------------------------------------------
+# Protocol Declaration Parser
+# ---------------------------------------------------------------------------
+
+def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) -> int:
+    p = safe_add(pos, 1)  # skip "protocol"
+    pname = tk_text(toks, p, hi)
+    p = safe_add(p, 1)
+    if tk_kind(toks, p, hi) == ":":
+        p = safe_add(p, 1)
+    p = tk_skip_nl(toks, p, hi)
+    if tk_kind(toks, p, hi) != "INDENT":
+        da.err = f"protocol {pname}: expected indented block"
+        return p
+    p = tk_skip_nl(toks, safe_add(p, 1), hi)
+
+    fifo = False
+    drop = False
+    duplicate = False
+    crash = False
+    partition = False
+    max_inflight = 4
+    has_max_crashes = False
+    max_crashes = 0
+    bound = 12
+    max_states = 100_000
+
+    local_roles: list[DRoleDecl] = []
+    local_msgs: list[DMsgDecl] = []
+    local_acts: list[DActionDecl] = []
+    local_checks: list[DCheckDecl] = []
+
+    steps: int[0..512] = 0
+    while steps < 512:
+        invariant: steps >= 0 and steps <= 512
+        decreases: 512 - steps
+        p = tk_skip_nl(toks, p, hi)
+        k = tk_kind(toks, p, hi)
+        if k == "DEDENT" or k == "EOF":
+            if k == "DEDENT":
+                p = safe_add(p, 1)
+            steps = 512
+        elif tk_is_word(toks, p, hi, "role"):
+            p = safe_add(p, 1)
+            rname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            rcount = 1
+            if tk_kind(toks, p, hi) == "(":
+                p = safe_add(p, 1)
+                rcount = tk_int(toks, p, hi)
+                if rcount <= 0:
+                    if da.err == "":
+                        da.err = f"invalid role count for {rname}"
+                    return 0
+                p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) == ")":
+                    p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            p = tk_skip_nl(toks, p, hi)
+            fstart = len(da.fields)
+            flen = 0
+            if tk_kind(toks, p, hi) == "INDENT":
+                p = tk_skip_nl(toks, safe_add(p, 1), hi)
+                fsteps: int[0..128] = 0
+                while fsteps < 128:
+                    invariant: fsteps >= 0 and fsteps <= 128
+                    decreases: 128 - fsteps
+                    p = tk_skip_nl(toks, p, hi)
+                    fk = tk_kind(toks, p, hi)
+                    if fk == "DEDENT" or fk == "EOF":
+                        if fk == "DEDENT":
+                            p = safe_add(p, 1)
+                        fsteps = 128
+                    elif tk_is_word(toks, p, hi, "state"):
+                        p = safe_add(p, 1)
+                        fname = tk_text(toks, p, hi)
+                        p = safe_add(p, 1)
+                        if tk_kind(toks, p, hi) == ":":
+                            p = safe_add(p, 1)
+                        tr = parse_proto_type(da.aliases, toks, p, hi)
+                        if not tr.ok:
+                            if da.err == "":
+                                da.err = f"invalid state field type for {rname}.{fname}"
+                            return 0
+                        p = tr.pos
+                        iexpr = -1
+                        if tk_kind(toks, p, hi) == "=":
+                            ir = parse_dexpr_implies(mut da, toks, safe_add(p, 1), hi, 64)
+                            if ir.ok:
+                                iexpr = ir.id
+                                p = ir.pos
+                        da.fields = da.fields.append(DFieldDecl(name=fname, is_bool=tr.is_bool, lo=tr.lo, hi=tr.hi, init_expr=iexpr))
+                        flen = safe_add(flen, 1)
+                        p = tk_skip_eol(toks, p, hi)
+                        fsteps = fsteps + 1
+                    else:
+                        p = tk_skip_eol(toks, p, hi)
+                        fsteps = fsteps + 1
+            local_roles = local_roles.append(DRoleDecl(name=rname, count=rcount, fstart=fstart, flen=flen))
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "message"):
+            p = safe_add(p, 1)
+            mname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            fstart = len(da.fields)
+            flen = 0
+            if tk_kind(toks, p, hi) == "(":
+                p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) != ")":
+                    msteps: int[0..64] = 0
+                    while msteps < 64:
+                        invariant: msteps >= 0 and msteps <= 64
+                        decreases: 64 - msteps
+                        fname = tk_text(toks, p, hi)
+                        p = safe_add(p, 1)
+                        if tk_kind(toks, p, hi) == ":":
+                            p = safe_add(p, 1)
+                        tr = parse_proto_type(da.aliases, toks, p, hi)
+                        p = tr.pos
+                        da.fields = da.fields.append(DFieldDecl(name=fname, is_bool=tr.is_bool, lo=tr.lo, hi=tr.hi, init_expr=-1))
+                        flen = safe_add(flen, 1)
+                        if tk_kind(toks, p, hi) == ",":
+                            p = safe_add(p, 1)
+                            msteps = msteps + 1
+                        else:
+                            msteps = 64
+                if tk_kind(toks, p, hi) == ")":
+                    p = safe_add(p, 1)
+            p = tk_skip_eol(toks, p, hi)
+            local_msgs = local_msgs.append(DMsgDecl(name=mname, fstart=fstart, flen=flen))
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "network"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            nsteps: int[0..16] = 0
+            while nsteps < 16:
+                invariant: nsteps >= 0 and nsteps <= 16
+                decreases: 16 - nsteps
+                opt = tk_text(toks, p, hi)
+                if opt == "fifo":
+                    fifo = True
+                elif opt == "drop":
+                    drop = True
+                elif opt == "duplicate":
+                    duplicate = True
+                elif opt == "crash":
+                    crash = True
+                elif opt == "partition":
+                    partition = True
+                elif opt == "async" or opt == "reorder":
+                    fifo = fifo
+                else:
+                    if da.err == "":
+                        da.err = f"unknown network option: {opt}"
+                    return 0
+                p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) == ",":
+                    p = safe_add(p, 1)
+                    nsteps = nsteps + 1
+                else:
+                    nsteps = 16
+            p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "max_inflight"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            max_inflight = tk_int(toks, p, hi)
+            if max_inflight < 0:
+                if da.err == "":
+                    da.err = f"invalid max_inflight literal: {tk_text(toks, p, hi)}"
+                return 0
+            p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "max_crashes"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            has_max_crashes = True
+            max_crashes = tk_int(toks, p, hi)
+            if max_crashes < 0:
+                if da.err == "":
+                    da.err = f"invalid max_crashes literal: {tk_text(toks, p, hi)}"
+                return 0
+            p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "bound"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            bound = tk_int(toks, p, hi)
+            if bound < 0:
+                if da.err == "":
+                    da.err = f"invalid bound literal: {tk_text(toks, p, hi)}"
+                return 0
+            p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "max_states"):
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            max_states = tk_int(toks, p, hi)
+            if max_states < 0:
+                if da.err == "":
+                    da.err = f"invalid max_states literal: {tk_text(toks, p, hi)}"
+                return 0
+            p = tk_skip_eol(toks, safe_add(p, 1), hi)
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "action"):
+            p = safe_add(p, 1)
+            arole = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ".":
+                p = safe_add(p, 1)
+            aname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            svar = "self"
+            if tk_kind(toks, p, hi) == "(":
+                p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) != ")":
+                    svar = tk_text(toks, p, hi)
+                    p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) == ")":
+                    p = safe_add(p, 1)
+            rmsg = ""
+            rp_start = len(da.str_items)
+            rp_len = 0
+            if tk_is_word(toks, p, hi, "on"):
+                p = safe_add(p, 1)
+                if tk_is_word(toks, p, hi, "recv"):
+                    p = safe_add(p, 1)
+                rmsg = tk_text(toks, p, hi)
+                p = safe_add(p, 1)
+                if tk_kind(toks, p, hi) == "(":
+                    p = safe_add(p, 1)
+                    if tk_kind(toks, p, hi) != ")":
+                        rsteps: int[0..32] = 0
+                        while rsteps < 32:
+                            invariant: rsteps >= 0 and rsteps <= 32
+                            decreases: 32 - rsteps
+                            da.str_items = da.str_items.append(DStrItem(text=tk_text(toks, p, hi)))
+                            rp_len = safe_add(rp_len, 1)
+                            p = safe_add(p, 1)
+                            if tk_kind(toks, p, hi) == ",":
+                                p = safe_add(p, 1)
+                                rsteps = rsteps + 1
+                            else:
+                                rsteps = 32
+                    if tk_kind(toks, p, hi) == ")":
+                        p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            p = tk_skip_nl(toks, p, hi)
+            gexpr = -1
+            bstart = 0
+            blen = 0
+            if tk_kind(toks, p, hi) == "INDENT":
+                p = tk_skip_nl(toks, safe_add(p, 1), hi)
+                if tk_is_word(toks, p, hi, "when"):
+                    gr = parse_dexpr_implies(mut da, toks, safe_add(p, 1), hi, 64)
+                    if gr.ok:
+                        gexpr = gr.id
+                        p = tk_skip_eol(toks, gr.pos, hi)
+                bb = parse_dstmt_block(mut da, toks, p, hi, 64)
+                if bb.ok:
+                    bstart = bb.start
+                    blen = bb.slen
+                    p = bb.pos
+                else:
+                    da.err = f"protocol {pname}: failed to parse action {arole}.{aname}"
+                if tk_kind(toks, p, hi) == "DEDENT":
+                    p = safe_add(p, 1)
+            local_acts = local_acts.append(DActionDecl(
+                role=arole,
+                name=aname,
+                self_var=svar,
+                recv_msg=rmsg,
+                rparams_start=rp_start,
+                rparams_len=rp_len,
+                guard_expr=gexpr,
+                body_start=bstart,
+                body_len=blen,
+            ))
+            steps = steps + 1
+        elif tk_is_word(toks, p, hi, "invariant") or tk_is_word(toks, p, hi, "reachable"):
+            ckind = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            cname = tk_text(toks, p, hi)
+            p = safe_add(p, 1)
+            if tk_kind(toks, p, hi) == ":":
+                p = safe_add(p, 1)
+            fr = parse_dform_block_or_inline(mut da, toks, p, hi, 64)
+            if fr.ok:
+                local_checks = local_checks.append(DCheckDecl(kind=ckind, name=cname, formula=fr.id))
+                p = fr.pos
+            else:
+                da.err = f"protocol {pname}: failed to parse {ckind} {cname}"
+                p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+        else:
+            p = tk_skip_eol(toks, p, hi)
+            steps = steps + 1
+
+    rstart = len(da.roles)
+    for r in local_roles:
+        da.roles = da.roles.append(r)
+    mstart = len(da.msgs)
+    for m in local_msgs:
+        da.msgs = da.msgs.append(m)
+    astart = len(da.actions)
+    for a in local_acts:
+        da.actions = da.actions.append(a)
+    cstart = len(da.checks)
+    for c in local_checks:
+        da.checks = da.checks.append(c)
+
+    da.protos = da.protos.append(DProtoDecl(
+        name=pname,
+        fifo=fifo,
+        drop=drop,
+        duplicate=duplicate,
+        crash=crash,
+        partition=partition,
+        max_inflight=max_inflight,
+        has_max_crashes=has_max_crashes,
+        max_crashes=max_crashes,
+        bound=bound,
+        max_states=max_states,
+        rstart=rstart,
+        rlen=len(local_roles),
+        mstart=mstart,
+        mlen=len(local_msgs),
+        astart=astart,
+        alen=len(local_acts),
+        cstart=cstart,
+        clen=len(local_checks),
+    ))
+    return p
+
+def parse_dist_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> DistAst:
+    raw_al = collect_type_aliases(prog)
+    al_copy: list[DTypeAlias] = []
+    for a in raw_al:
+        al_copy = al_copy.append(DTypeAlias(name=a.name, is_bool=a.is_bool, lo=a.lo, hi=a.hi))
+    da = DistAst(
+        exprs=[],
+        bindings=[],
+        forms=[],
+        fields=[],
+        roles=[],
+        msgs=[],
+        send_args=[],
+        stmts=[],
+        stmt_ids=[],
+        str_items=[],
+        actions=[],
+        checks=[],
+        protos=[],
+        aliases=al_copy,
+        err="",
+    )
+    n = len(toks)
+    if n > 1_000_000:
+        n = 1_000_000
+    depth: int = 0
+    i: int[0..1_000_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        k = toks[i].kind
+        if k == "INDENT":
+            depth = safe_add(depth, 1)
+            i = i + 1
+        elif k == "DEDENT":
+            if depth > 0:
+                depth = safe_add(depth, -1)
+            i = i + 1
+        elif depth == 0 and tk_is_word(toks, i, n, "protocol"):
+            nxt = parse_proto_decl(mut da, toks, i, n)
+            if nxt > i and nxt <= n:
+                i = nxt
+            else:
+                i = i + 1
+        else:
+            i = i + 1
+    return da
+
+# ---------------------------------------------------------------------------
+# Compiled Protocol & State Space Representation
+# ---------------------------------------------------------------------------
+
+entity CompRole:
+    name: str
+    count: int
+    node_offset: int
+    fstart: int
+    flen: int
+
+entity CompProto:
+    decl_idx: int
+    name: str
+    roles: list[CompRole]
+    node_role: list[int]
+    node_local: list[int]
+    node_val_off: list[int]
+    total_nodes: int
+    total_vals: int
+    max_inflight: int
+    max_crashes: int
+    bound: int
+    max_states: int
+    fifo: bool
+    drop: bool
+    duplicate: bool
+    crash: bool
+    partition: bool
+
+entity DPacket:
+    src_node: int
+    dst_node: int
+    msg_id: int
+    args: list[int]
+
+entity DistState:
+    vals: list[int]
+    crashed: list[bool]
+    partitioned: list[bool]
+    inflight: list[DPacket]
+
+entity NodeBind:
+    name: str
+    gnode: int
+
+entity VarBind:
+    name: str
+    val: int
+
+def find_node_bind(env: list[NodeBind], name: str) -> int:
+    n = len(env)
+    if n > 256:
+        n = 256
+    i: int[0..256] = n
+    while i > 0:
+        invariant: i >= 0 and i <= n
+        decreases: i
+        i = i - 1
+        if i < len(env) and env[i].name == name:
+            return env[i].gnode
+    return -1
+
+entity VarLookup:
+    found: bool
+    val: int
+
+def find_var_bind(env: list[VarBind], name: str) -> VarLookup:
+    n = len(env)
+    if n > 256:
+        n = 256
+    i: int[0..256] = n
+    while i > 0:
+        invariant: i >= 0 and i <= n
+        decreases: i
+        i = i - 1
+        if i < len(env) and env[i].name == name:
+            return VarLookup(found=True, val=env[i].val)
+    return VarLookup(found=False, val=0)
+
+def cp_find_role(cp: CompProto, name: str) -> int:
+    n = len(cp.roles)
+    if n > 64:
+        n = 64
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i < len(cp.roles) and cp.roles[i].name == name:
+            return i
+        i = i + 1
+    return -1
+
+def cp_find_role_field(da: DistAst, rs: CompRole, fname: str) -> int:
+    n = rs.flen
+    if n < 0:
+        n = 0
+    if n > 64:
+        n = 64
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        idx = safe_off(rs.fstart, i)
+        if idx >= 0 and idx < len(da.fields) and da.fields[idx].name == fname:
+            return i
+        i = i + 1
+    return -1
+
+def cp_find_msg(da: DistAst, pd: DProtoDecl, mname: str) -> int:
+    n = pd.mlen
+    if n < 0:
+        n = 0
+    if n > 64:
+        n = 64
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        idx = safe_off(pd.mstart, i)
+        if idx >= 0 and idx < len(da.msgs) and da.msgs[idx].name == mname:
+            return i
+        i = i + 1
+    return -1
+
+def cp_find_msg_field(da: DistAst, md: DMsgDecl, fname: str) -> int:
+    n = md.flen
+    if n < 0:
+        n = 0
+    if n > 64:
+        n = 64
+    i: int[0..64] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        idx = safe_off(md.fstart, i)
+        if idx >= 0 and idx < len(da.fields) and da.fields[idx].name == fname:
+            return i
+        i = i + 1
+    return -1
+
+def compile_protocol(da: DistAst, p_idx: int) -> CompProto:
+    if p_idx < 0 or p_idx >= len(da.protos):
+        return CompProto(decl_idx=0, name="", roles=[], node_role=[], node_local=[], node_val_off=[], total_nodes=0, total_vals=0, max_inflight=4, max_crashes=0, bound=12, max_states=100_000, fifo=False, drop=False, duplicate=False, crash=False, partition=False)
+    pd = da.protos[p_idx]
+    roles: list[CompRole] = []
+    node_role: list[int] = []
+    node_local: list[int] = []
+    node_val_off: list[int] = []
+    total_nodes = 0
+    total_vals = 0
+
+    nr = pd.rlen
+    if nr < 0:
+        nr = 0
+    if nr > 32:
+        nr = 32
+    ri: int[0..32] = 0
+    while ri < nr:
+        invariant: ri >= 0 and ri <= nr
+        decreases: nr - ri
+        ridx = safe_off(pd.rstart, ri)
+        if ridx >= 0 and ridx < len(da.roles):
+            rd = da.roles[ridx]
+            rc = rd.count
+            if rc < 0:
+                rc = 0
+            if rc > 32:
+                rc = 32
+            roles = roles.append(CompRole(name=rd.name, count=rc, node_offset=total_nodes, fstart=rd.fstart, flen=rd.flen))
+            lid: int[0..32] = 0
+            while lid < rc:
+                invariant: lid >= 0 and lid <= rc
+                decreases: rc - lid
+                node_role = node_role.append(ri)
+                node_local = node_local.append(lid)
+                node_val_off = node_val_off.append(total_vals)
+                total_vals = safe_add(total_vals, rd.flen)
+                total_nodes = safe_add(total_nodes, 1)
+                lid = lid + 1
+        ri = ri + 1
+
+    mc = safe_add(total_nodes, -1)
+    if mc < 0:
+        mc = 0
+    if pd.has_max_crashes:
+        mc = pd.max_crashes
+
+    return CompProto(
+        decl_idx=p_idx,
+        name=pd.name,
+        roles=roles,
+        node_role=node_role,
+        node_local=node_local,
+        node_val_off=node_val_off,
+        total_nodes=total_nodes,
+        total_vals=total_vals,
+        max_inflight=pd.max_inflight,
+        max_crashes=mc,
+        bound=pd.bound,
+        max_states=pd.max_states,
+        fifo=pd.fifo,
+        drop=pd.drop,
+        duplicate=pd.duplicate,
+        crash=pd.crash,
+        partition=pd.partition,
+    )
+
+# ---------------------------------------------------------------------------
+# State Cloning, Canonicalization, and Hashing Keys
+# ---------------------------------------------------------------------------
+
+def pkt_less(a: DPacket, b: DPacket, use_src: bool) -> bool:
+    if a.dst_node != b.dst_node:
+        return a.dst_node < b.dst_node
+    if a.msg_id != b.msg_id:
+        return a.msg_id < b.msg_id
+    na = len(a.args)
+    if na > len(b.args):
+        na = len(b.args)
+    if na > 32:
+        na = 32
+    k: int[0..32] = 0
+    while k < na:
+        invariant: k >= 0 and k <= na
+        decreases: na - k
+        if k < len(a.args) and k < len(b.args):
+            if a.args[k] != b.args[k]:
+                return a.args[k] < b.args[k]
+        k = k + 1
+    if use_src and a.src_node != b.src_node:
+        return a.src_node < b.src_node
+    return False
+
+def canonicalize_inflight(infl: list[DPacket], fifo: bool, partition: bool) -> list[DPacket]:
+    if fifo or len(infl) <= 1:
+        return infl
+    n = len(infl)
+    if n > 64:
+        return infl
+    arr: list[DPacket] = []
+    for p in infl:
+        arr = arr.append(p)
+    i: int[0..64] = 1
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i < len(arr):
+            key = arr[i]
+            j: int[0..64] = i
+            while j > 0:
+                invariant: j >= 0 and j <= i
+                decreases: j
+                if j < len(arr) and pkt_less(key, arr[j - 1], partition):
+                    arr[j] = arr[j - 1]
+                    j = j - 1
+                else:
+                    if j < len(arr):
+                        arr[j] = key
+                    j = 0
+            if len(arr) > 0 and pkt_less(key, arr[0], partition):
+                arr[0] = key
+        i = i + 1
+    return arr
+
+def packet_dedup_key(pkt: DPacket, fifo: bool, partition: bool) -> str:
+    s = ""
+    if fifo or partition:
+        s = f"{pkt.src_node}:"
+    s = f"{s}{pkt.dst_node}:{pkt.msg_id}:"
+    for a in pkt.args:
+        s = f"{s}{a},"
+    return s
+
+def state_key(cp: CompProto, st: DistState) -> str:
+    s = ""
+    for v in st.vals:
+        s = f"{s}{v},"
+    s = f"{s}|"
+    for c in st.crashed:
+        if c:
+            s = f"{s}1"
+        else:
+            s = f"{s}0"
+    s = f"{s}|"
+    for pt in st.partitioned:
+        if pt:
+            s = f"{s}1"
+        else:
+            s = f"{s}0"
+    s = f"{s}|"
+    for pkt in st.inflight:
+        src = 0
+        if cp.fifo or cp.partition:
+            src = pkt.src_node
+        s = f"{s}{src}>{pkt.dst_node}@{pkt.msg_id}("
+        for a in pkt.args:
+            s = f"{s}{a},"
+        s = f"{s});"
+    return s
+
+def clone_state(st: DistState) -> DistState:
+    vs: list[int] = []
+    for v in st.vals:
+        vs = vs.append(v)
+    cr: list[bool] = []
+    for c in st.crashed:
+        cr = cr.append(c)
+    pt: list[bool] = []
+    for p in st.partitioned:
+        pt = pt.append(p)
+    inf: list[DPacket] = []
+    for pk in st.inflight:
+        pa: list[int] = []
+        for a in pk.args:
+            pa = pa.append(a)
+        inf = inf.append(DPacket(src_node=pk.src_node, dst_node=pk.dst_node, msg_id=pk.msg_id, args=pa))
+    return DistState(vals=vs, crashed=cr, partitioned=pt, inflight=inf)
+
+def set_int_at(xs: list[int], idx: int, val: int) -> list[int]:
+    out: list[int] = []
+    n = len(xs)
+    if n > 1024:
+        n = 1024
+    i: int[0..1024] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i == idx:
+            out = out.append(val)
+        elif i < len(xs):
+            out = out.append(xs[i])
+        i = i + 1
+    return out
+
+def set_bool_at(xs: list[bool], idx: int, val: bool) -> list[bool]:
+    out: list[bool] = []
+    n = len(xs)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i == idx:
+            out = out.append(val)
+        elif i < len(xs):
+            out = out.append(xs[i])
+        i = i + 1
+    return out
+
+def remove_inflight_at(infl: list[DPacket], idx: int) -> list[DPacket]:
+    out: list[DPacket] = []
+    n = len(infl)
+    if n > 256:
+        n = 256
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i != idx and i < len(infl):
+            out = out.append(infl[i])
+        i = i + 1
+    return out
+
+# ---------------------------------------------------------------------------
+# Expression, Formula, and Statement Evaluation
+# ---------------------------------------------------------------------------
+
+entity EvalIntRes:
+    val: int
+    err: str
+
+def safe_mul_checked(a: int, b: int) -> EvalIntRes:
+    if a == 0 or b == 0:
+        return EvalIntRes(val=0, err="")
+    if a > 1_000_000 or a < -1_000_000 or b > 1_000_000 or b < -1_000_000:
+        return EvalIntRes(val=0, err=f"integer overflow in {a} * {b}")
+    neg = False
+    ua = a
+    ub = b
+    if ua < 0:
+        neg = not neg
+        ua = 0 - ua
+    if ub < 0:
+        neg = not neg
+        ub = 0 - ub
+    if ub > 10_000:
+        return EvalIntRes(val=0, err=f"integer overflow in {a} * {b}")
+    acc: int = 0
+    i: int[0..10_000] = 0
+    while i < ub:
+        invariant: i >= 0 and i <= ub and acc >= 0 and acc <= 10_000_000_000
+        decreases: ub - i
+        if acc > 9_999_000_000:
+            return EvalIntRes(val=0, err=f"integer overflow in {a} * {b}")
+        acc = acc + ua
+        i = i + 1
+    if neg:
+        return EvalIntRes(val=0 - acc, err="")
+    return EvalIntRes(val=acc, err="")
+
+def safe_shl(lv: int, rv: int) -> EvalIntRes:
+    if rv < 0 or rv >= 63:
+        return EvalIntRes(val=0, err=f"invalid shift amount {rv}")
+    if lv < -1_000_000_000 or lv > 1_000_000_000 or rv > 30:
+        return EvalIntRes(val=0, err=f"shift overflow in {lv} << {rv}")
+    acc = lv
+    i: int[0..30] = 0
+    while i < rv:
+        invariant: i >= 0 and i <= rv and acc >= -1_000_000_000_000_000_000 and acc <= 1_000_000_000_000_000_000
+        decreases: rv - i
+        if acc > 500_000_000_000_000_000 or acc < -500_000_000_000_000_000:
+            return EvalIntRes(val=0, err=f"shift overflow in {lv} << {rv}")
+        acc = acc + acc
+        i = i + 1
+    return EvalIntRes(val=acc, err="")
+
+def eval_dexpr(
+    da: DistAst,
+    cp: CompProto,
+    st: DistState,
+    eid: int,
+    nenv: list[NodeBind],
+    venv: list[VarBind],
+    fuel: DistFuel,
+) -> EvalIntRes:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(da.exprs):
+        return EvalIntRes(val=0, err="expression depth/index error")
+    e = da.exprs[eid]
+    if e.kind == "int":
+        return EvalIntRes(val=e.ival, err="")
+    if e.kind == "bool":
+        if e.bval:
+            return EvalIntRes(val=1, err="")
+        return EvalIntRes(val=0, err="")
+    if e.kind == "var":
+        vl = find_var_bind(venv, e.name)
+        if vl.found:
+            return EvalIntRes(val=vl.val, err="")
+        return EvalIntRes(val=0, err=f"unbound variable {e.name}")
+    if e.kind == "field":
+        gnode = find_node_bind(nenv, e.name)
+        if gnode < 0 or gnode >= len(cp.node_role):
+            return EvalIntRes(val=0, err=f"unbound node {e.name}")
+        if e.field == "id":
+            if gnode < len(cp.node_local):
+                return EvalIntRes(val=cp.node_local[gnode], err="")
+            return EvalIntRes(val=0, err="")
+        if e.field == "crashed":
+            if gnode < len(st.crashed) and st.crashed[gnode]:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.field == "partitioned":
+            if gnode < len(st.partitioned) and st.partitioned[gnode]:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        ridx = cp.node_role[gnode]
+        if ridx >= 0 and ridx < len(cp.roles):
+            fidx = cp_find_role_field(da, cp.roles[ridx], e.field)
+            if fidx >= 0 and gnode < len(cp.node_val_off):
+                vidx = safe_off(cp.node_val_off[gnode], fidx)
+                if vidx >= 0 and vidx < len(st.vals):
+                    return EvalIntRes(val=st.vals[vidx], err="")
+        return EvalIntRes(val=0, err=f"unknown field {e.field}")
+    if e.kind == "unary":
+        sr = eval_dexpr(da, cp, st, e.left, nenv, venv, fuel - 1)
+        if sr.err != "":
+            return sr
+        if e.op == "-":
+            if sr.val < -1_000_000_000_000 or sr.val > 1_000_000_000_000:
+                return EvalIntRes(val=0, err="integer overflow in unary -")
+            return EvalIntRes(val=0 - sr.val, err="")
+        if e.op == "not":
+            if sr.val == 0:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        return EvalIntRes(val=0, err=f"unsupported unary op {e.op}")
+    if e.kind == "bin":
+        if e.op == "and":
+            lr = eval_dexpr(da, cp, st, e.left, nenv, venv, fuel - 1)
+            if lr.err != "" or lr.val == 0:
+                return EvalIntRes(val=0, err=lr.err)
+            rr = eval_dexpr(da, cp, st, e.right, nenv, venv, fuel - 1)
+            if rr.err != "" or rr.val == 0:
+                return EvalIntRes(val=0, err=rr.err)
+            return EvalIntRes(val=1, err="")
+        if e.op == "or":
+            lr = eval_dexpr(da, cp, st, e.left, nenv, venv, fuel - 1)
+            if lr.err != "":
+                return lr
+            if lr.val != 0:
+                return EvalIntRes(val=1, err="")
+            rr = eval_dexpr(da, cp, st, e.right, nenv, venv, fuel - 1)
+            if rr.err != "" or rr.val == 0:
+                return EvalIntRes(val=0, err=rr.err)
+            return EvalIntRes(val=1, err="")
+        if e.op == "implies":
+            lr = eval_dexpr(da, cp, st, e.left, nenv, venv, fuel - 1)
+            if lr.err != "":
+                return lr
+            if lr.val == 0:
+                return EvalIntRes(val=1, err="")
+            rr = eval_dexpr(da, cp, st, e.right, nenv, venv, fuel - 1)
+            if rr.err != "" or rr.val == 0:
+                return EvalIntRes(val=0, err=rr.err)
+            return EvalIntRes(val=1, err="")
+        lr = eval_dexpr(da, cp, st, e.left, nenv, venv, fuel - 1)
+        if lr.err != "":
+            return lr
+        rr = eval_dexpr(da, cp, st, e.right, nenv, venv, fuel - 1)
+        if rr.err != "":
+            return rr
+        lv = lr.val
+        rv = rr.val
+        if e.op == "+":
+            if lv > 1_000_000_000_000 or lv < -1_000_000_000_000 or rv > 1_000_000_000_000 or rv < -1_000_000_000_000:
+                return EvalIntRes(val=0, err=f"integer overflow in {lv} + {rv}")
+            return EvalIntRes(val=lv + rv, err="")
+        if e.op == "-":
+            if lv > 1_000_000_000_000 or lv < -1_000_000_000_000 or rv > 1_000_000_000_000 or rv < -1_000_000_000_000:
+                return EvalIntRes(val=0, err=f"integer overflow in {lv} - {rv}")
+            return EvalIntRes(val=lv - rv, err="")
+        if e.op == "*":
+            return safe_mul_checked(lv, rv)
+        if e.op == "/":
+            if rv == 0:
+                return EvalIntRes(val=0, err="division by zero in protocol expression")
+            if lv < -1_000_000_000_000 or lv > 1_000_000_000_000:
+                return EvalIntRes(val=0, err="integer overflow in division")
+            return EvalIntRes(val=lv / rv, err="")
+        if e.op == "%":
+            if rv == 0:
+                return EvalIntRes(val=0, err="modulo by zero in protocol expression")
+            if lv < -1_000_000_000_000 or lv > 1_000_000_000_000:
+                return EvalIntRes(val=0, err="integer overflow in modulo")
+            return EvalIntRes(val=lv % rv, err="")
+        if e.op == "<<":
+            return safe_shl(lv, rv)
+        if e.op == ">>":
+            if rv < 0 or rv >= 63:
+                return EvalIntRes(val=0, err=f"invalid shift amount {rv}")
+            return EvalIntRes(val=lv >> rv, err="")
+        if e.op == "&":
+            return EvalIntRes(val=lv & rv, err="")
+        if e.op == "|":
+            return EvalIntRes(val=lv | rv, err="")
+        if e.op == "^":
+            return EvalIntRes(val=lv ^ rv, err="")
+        if e.op == "==":
+            if lv == rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.op == "!=":
+            if lv != rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.op == "<":
+            if lv < rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.op == "<=":
+            if lv <= rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.op == ">":
+            if lv > rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        if e.op == ">=":
+            if lv >= rv:
+                return EvalIntRes(val=1, err="")
+            return EvalIntRes(val=0, err="")
+        return EvalIntRes(val=0, err=f"unsupported binary op {e.op}")
+    return EvalIntRes(val=0, err="unsupported expression")
+
+entity EvalBoolRes:
+    val: bool
+    err: str
+
+def eval_dquant(
+    da: DistAst,
+    cp: CompProto,
+    st: DistState,
+    qkind: str,
+    bstart: int,
+    blen: int,
+    bidx: int,
+    body_fid: int,
+    nenv: list[NodeBind],
+    fuel: DistFuel,
+) -> EvalBoolRes:
+    decreases: fuel
+    if fuel == 0:
+        return EvalBoolRes(val=False, err="quantifier depth exceeded")
+    if bidx >= blen:
+        return eval_dform(da, cp, st, body_fid, nenv, fuel - 1)
+    idx = safe_off(bstart, bidx)
+    if idx < 0 or idx >= len(da.bindings):
+        return EvalBoolRes(val=False, err="invalid quantifier binding")
+    b = da.bindings[idx]
+    ridx = cp_find_role(cp, b.role)
+    if ridx < 0 or ridx >= len(cp.roles):
+        return EvalBoolRes(val=False, err=f"unknown role {b.role}")
+    rs = cp.roles[ridx]
+    cnt = rs.count
+    if cnt < 0:
+        cnt = 0
+    if cnt > 32:
+        cnt = 32
+    lid: int[0..32] = 0
+    while lid < cnt:
+        invariant: lid >= 0 and lid <= cnt
+        decreases: cnt - lid
+        gnode = safe_off(rs.node_offset, lid)
+        nxt_env = nenv.append(NodeBind(name=b.vname, gnode=gnode))
+        sub = eval_dquant(da, cp, st, qkind, bstart, blen, safe_add(bidx, 1), body_fid, nxt_env, fuel - 1)
+        if sub.err != "":
+            return sub
+        if qkind == "forall" and not sub.val:
+            return EvalBoolRes(val=False, err="")
+        if qkind == "exists" and sub.val:
+            return EvalBoolRes(val=True, err="")
+        lid = lid + 1
+    return EvalBoolRes(val=qkind == "forall", err="")
+
+def eval_dform(
+    da: DistAst,
+    cp: CompProto,
+    st: DistState,
+    fid: int,
+    nenv: list[NodeBind],
+    fuel: DistFuel,
+) -> EvalBoolRes:
+    decreases: fuel
+    if fuel == 0 or fid < 0 or fid >= len(da.forms):
+        return EvalBoolRes(val=False, err="formula depth/index error")
+    f = da.forms[fid]
+    if f.kind == "quant":
+        return eval_dquant(da, cp, st, f.op, f.bstart, f.blen, 0, f.left, nenv, fuel - 1)
+    if f.kind == "bin":
+        lr = eval_dform(da, cp, st, f.left, nenv, fuel - 1)
+        if lr.err != "":
+            return lr
+        if f.op == "and":
+            if not lr.val:
+                return EvalBoolRes(val=False, err="")
+            return eval_dform(da, cp, st, f.right, nenv, fuel - 1)
+        if f.op == "or":
+            if lr.val:
+                return EvalBoolRes(val=True, err="")
+            return eval_dform(da, cp, st, f.right, nenv, fuel - 1)
+        if f.op == "=>":
+            if not lr.val:
+                return EvalBoolRes(val=True, err="")
+            return eval_dform(da, cp, st, f.right, nenv, fuel - 1)
+        if f.op == "<=>":
+            rr = eval_dform(da, cp, st, f.right, nenv, fuel - 1)
+            if rr.err != "":
+                return rr
+            return EvalBoolRes(val=lr.val == rr.val, err="")
+        return EvalBoolRes(val=False, err=f"unknown formula op {f.op}")
+    if f.kind == "not":
+        sr = eval_dform(da, cp, st, f.left, nenv, fuel - 1)
+        if sr.err != "":
+            return sr
+        return EvalBoolRes(val=not sr.val, err="")
+    if f.kind == "expr":
+        er = eval_dexpr(da, cp, st, f.left, nenv, [], fuel - 1)
+        if er.err != "":
+            return EvalBoolRes(val=False, err=er.err)
+        return EvalBoolRes(val=er.val != 0, err="")
+    return EvalBoolRes(val=False, err="unsupported formula")
+
+entity ExecStmtsRes:
+    st: DistState
+    capped: bool
+    err: str
+
+def exec_dstmts(
+    da: DistAst,
+    cp: CompProto,
+    st_in: DistState,
+    sstart: int,
+    slen: int,
+    self_node: int,
+    nenv: list[NodeBind],
+    venv: list[VarBind],
+    fuel: DistFuel,
+) -> ExecStmtsRes:
+    decreases: fuel
+    cur = st_in
+    if fuel == 0:
+        return ExecStmtsRes(st=cur, capped=False, err="statement depth exceeded")
+    if self_node < 0 or self_node >= len(cp.node_role) or self_node >= len(cp.node_val_off):
+        return ExecStmtsRes(st=cur, capped=False, err="invalid self node")
+    ridx = cp.node_role[self_node]
+    if ridx < 0 or ridx >= len(cp.roles):
+        return ExecStmtsRes(st=cur, capped=False, err="invalid role index")
+    rs = cp.roles[ridx]
+    voff = cp.node_val_off[self_node]
+    if cp.decl_idx < 0 or cp.decl_idx >= len(da.protos):
+        return ExecStmtsRes(st=cur, capped=False, err="invalid protocol index")
+    pd = da.protos[cp.decl_idx]
+
+    n = slen
+    if n < 0:
+        n = 0
+    if n > 256:
+        n = 256
+    capped = False
+    i: int[0..256] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        id_idx = safe_off(sstart, i)
+        if id_idx >= 0 and id_idx < len(da.stmt_ids):
+            sid = da.stmt_ids[id_idx]
+            if sid >= 0 and sid < len(da.stmts):
+                sn = da.stmts[sid]
+                if sn.kind == "assign":
+                    vr = eval_dexpr(da, cp, cur, sn.expr, nenv, venv, fuel - 1)
+                    if vr.err != "":
+                        return ExecStmtsRes(st=cur, capped=capped, err=vr.err)
+                    fidx = cp_find_role_field(da, rs, sn.field)
+                    if fidx < 0:
+                        return ExecStmtsRes(st=cur, capped=capped, err=f"unknown field {sn.field}")
+                    df_idx = safe_off(rs.fstart, fidx)
+                    if df_idx >= 0 and df_idx < len(da.fields):
+                        fs = da.fields[df_idx]
+                        if vr.val < fs.lo or vr.val > fs.hi:
+                            return ExecStmtsRes(st=cur, capped=capped, err=f"value {vr.val} for {rs.name}.{sn.field} out of bounds [{fs.lo}..{fs.hi}]")
+                    tidx = safe_off(voff, fidx)
+                    if tidx >= 0 and tidx < len(cur.vals):
+                        cur = DistState(vals=set_int_at(cur.vals, tidx, vr.val), crashed=cur.crashed, partitioned=cur.partitioned, inflight=cur.inflight)
+                elif sn.kind == "if":
+                    cr = eval_dexpr(da, cp, cur, sn.expr, nenv, venv, fuel - 1)
+                    if cr.err != "":
+                        return ExecStmtsRes(st=cur, capped=capped, err=cr.err)
+                    if cr.val != 0:
+                        sub = exec_dstmts(da, cp, cur, sn.then_start, sn.then_len, self_node, nenv, venv, fuel - 1)
+                        cur = sub.st
+                        if sub.capped:
+                            capped = True
+                        if sub.err != "":
+                            return ExecStmtsRes(st=cur, capped=capped, err=sub.err)
+                    elif sn.else_len > 0:
+                        sub = exec_dstmts(da, cp, cur, sn.else_start, sn.else_len, self_node, nenv, venv, fuel - 1)
+                        cur = sub.st
+                        if sub.capped:
+                            capped = True
+                        if sub.err != "":
+                            return ExecStmtsRes(st=cur, capped=capped, err=sub.err)
+                elif sn.kind == "send":
+                    mid = cp_find_msg(da, pd, sn.msg_name)
+                    if mid < 0:
+                        return ExecStmtsRes(st=cur, capped=capped, err=f"unknown message {sn.msg_name}")
+                    md_idx = safe_off(pd.mstart, mid)
+                    if md_idx < 0 or md_idx >= len(da.msgs):
+                        return ExecStmtsRes(st=cur, capped=capped, err="invalid message index")
+                    md = da.msgs[md_idx]
+                    mflen = md.flen
+                    if mflen < 0:
+                        mflen = 0
+                    if mflen > 32:
+                        mflen = 32
+                    pargs: list[int] = []
+                    ai0: int[0..32] = 0
+                    while ai0 < mflen:
+                        invariant: ai0 >= 0 and ai0 <= mflen
+                        decreases: mflen - ai0
+                        pargs = pargs.append(0)
+                        ai0 = ai0 + 1
+                    nal = sn.args_len
+                    if nal < 0:
+                        nal = 0
+                    if nal > 32:
+                        nal = 32
+                    ai: int[0..32] = 0
+                    while ai < nal:
+                        invariant: ai >= 0 and ai <= nal
+                        decreases: nal - ai
+                        sa_idx = safe_off(sn.args_start, ai)
+                        if sa_idx >= 0 and sa_idx < len(da.send_args):
+                            sa = da.send_args[sa_idx]
+                            fpos = ai
+                            if sa.name != "":
+                                fpos = cp_find_msg_field(da, md, sa.name)
+                                if fpos < 0:
+                                    return ExecStmtsRes(st=cur, capped=capped, err=f"unknown message field {md.name}.{sa.name}")
+                            elif fpos < 0 or fpos >= md.flen:
+                                return ExecStmtsRes(st=cur, capped=capped, err=f"too many arguments to message {md.name}")
+                            vr = eval_dexpr(da, cp, cur, sa.expr, nenv, venv, fuel - 1)
+                            if vr.err != "":
+                                return ExecStmtsRes(st=cur, capped=capped, err=vr.err)
+                            mf_idx = safe_off(md.fstart, fpos)
+                            if mf_idx >= 0 and mf_idx < len(da.fields):
+                                fs = da.fields[mf_idx]
+                                if vr.val < fs.lo or vr.val > fs.hi:
+                                    return ExecStmtsRes(st=cur, capped=capped, err=f"message {md.name}.{fs.name} value {vr.val} out of bounds [{fs.lo}..{fs.hi}]")
+                            if fpos >= 0 and fpos < len(pargs):
+                                pargs[fpos] = vr.val
+                        ai = ai + 1
+
+                    tridx = cp_find_role(cp, sn.tgt_role)
+                    if tridx < 0 or tridx >= len(cp.roles):
+                        return ExecStmtsRes(st=cur, capped=capped, err=f"unknown target role {sn.tgt_role}")
+                    trs = cp.roles[tridx]
+                    targets: list[int] = []
+                    if sn.bcast:
+                        tc = trs.count
+                        if tc < 0:
+                            tc = 0
+                        if tc > 32:
+                            tc = 32
+                        lid: int[0..32] = 0
+                        while lid < tc:
+                            invariant: lid >= 0 and lid <= tc
+                            decreases: tc - lid
+                            dst = safe_off(trs.node_offset, lid)
+                            if not (sn.excl_self and dst == self_node):
+                                targets = targets.append(dst)
+                            lid = lid + 1
+                    else:
+                        tvr = eval_dexpr(da, cp, cur, sn.tgt_expr, nenv, venv, fuel - 1)
+                        if tvr.err != "":
+                            return ExecStmtsRes(st=cur, capped=capped, err=tvr.err)
+                        if tvr.val < 0 or tvr.val >= trs.count:
+                            return ExecStmtsRes(st=cur, capped=capped, err=f"send target {trs.name}[{tvr.val}] out of range")
+                        targets = targets.append(safe_off(trs.node_offset, tvr.val))
+
+                    for dst in targets:
+                        blocked = False
+                        if cp.partition and self_node < len(cur.partitioned) and dst >= 0 and dst < len(cur.partitioned):
+                            if cur.partitioned[self_node] != cur.partitioned[dst]:
+                                blocked = True
+                        if not blocked:
+                            if len(cur.inflight) >= cp.max_inflight:
+                                return ExecStmtsRes(st=cur, capped=True, err="")
+                            pa_copy: list[int] = []
+                            for av in pargs:
+                                pa_copy = pa_copy.append(av)
+                            cur = DistState(
+                                vals=cur.vals,
+                                crashed=cur.crashed,
+                                partitioned=cur.partitioned,
+                                inflight=cur.inflight.append(DPacket(src_node=self_node, dst_node=dst, msg_id=mid, args=pa_copy)),
+                            )
+        i = i + 1
+    return ExecStmtsRes(st=cur, capped=capped, err="")
+
+# ---------------------------------------------------------------------------
+# Successor Generation & Bounded BFS Model Checking
+# ---------------------------------------------------------------------------
+
+entity SuccItem:
+    st: DistState
+    is_action: bool
+
+entity SuccOut:
+    items: list[SuccItem]
+    capped: bool
+    err: str
+
+def deliverable_indices(cp: CompProto, st: DistState) -> list[int]:
+    n = len(st.inflight)
+    if n > 128:
+        n = 128
+    out: list[int] = []
+    if not cp.fifo:
+        i: int[0..128] = 0
+        while i < n:
+            invariant: i >= 0 and i <= n
+            decreases: n - i
+            out = out.append(i)
+            i = i + 1
+        return out
+    seen: map[str, bool] = {}
+    i: int[0..128] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        if i < len(st.inflight):
+            pk = st.inflight[i]
+            pk_key = f"{pk.src_node}:{pk.dst_node}"
+            if not (pk_key in seen):
+                seen[pk_key] = True
+                out = out.append(i)
+        i = i + 1
+    return out
+
+def generate_successors(da: DistAst, cp: CompProto, st: DistState) -> SuccOut:
+    if cp.decl_idx < 0 or cp.decl_idx >= len(da.protos):
+        return SuccOut(items=[], capped=False, err="invalid protocol index")
+    pd = da.protos[cp.decl_idx]
+    out: list[SuccItem] = []
+    capped = False
+
+    # 1. Internal actions (recv_msg == "")
+    na = pd.alen
+    if na < 0:
+        na = 0
+    if na > 128:
+        na = 128
+    ai: int[0..128] = 0
+    while ai < na:
+        invariant: ai >= 0 and ai <= na
+        decreases: na - ai
+        aidx = safe_off(pd.astart, ai)
+        if aidx >= 0 and aidx < len(da.actions):
+            act = da.actions[aidx]
+            if act.recv_msg == "":
+                ridx = cp_find_role(cp, act.role)
+                if ridx >= 0 and ridx < len(cp.roles):
+                    rs = cp.roles[ridx]
+                    rc = rs.count
+                    if rc < 0:
+                        rc = 0
+                    if rc > 32:
+                        rc = 32
+                    lid: int[0..32] = 0
+                    while lid < rc:
+                        invariant: lid >= 0 and lid <= rc
+                        decreases: rc - lid
+                        gnode = safe_off(rs.node_offset, lid)
+                        is_cr = gnode >= 0 and gnode < len(st.crashed) and st.crashed[gnode]
+                        if not is_cr:
+                            nenv = [NodeBind(name=act.self_var, gnode=gnode)]
+                            guard_ok = True
+                            if act.guard_expr >= 0:
+                                gr = eval_dexpr(da, cp, st, act.guard_expr, nenv, [], 64)
+                                if gr.err != "":
+                                    return SuccOut(items=[], capped=capped, err=gr.err)
+                                guard_ok = gr.val != 0
+                            if guard_ok:
+                                nxt = clone_state(st)
+                                ex = exec_dstmts(da, cp, nxt, act.body_start, act.body_len, gnode, nenv, [], 64)
+                                if ex.err != "":
+                                    return SuccOut(items=[], capped=capped, err=ex.err)
+                                if ex.capped:
+                                    capped = True
+                                else:
+                                    out = out.append(SuccItem(st=ex.st, is_action=True))
+                        lid = lid + 1
+        ai = ai + 1
+
+    # 2. Message delivery actions (recv_msg != "")
+    deliv = deliverable_indices(cp, st)
+    seen_deliv: map[str, bool] = {}
+    for pidx in deliv:
+        if pidx >= 0 and pidx < len(st.inflight):
+            pkt = st.inflight[pidx]
+            dst_cr = pkt.dst_node >= 0 and pkt.dst_node < len(st.crashed) and st.crashed[pkt.dst_node]
+            part_blocked = False
+            if cp.partition and pkt.src_node >= 0 and pkt.src_node < len(st.partitioned) and pkt.dst_node >= 0 and pkt.dst_node < len(st.partitioned):
+                if st.partitioned[pkt.src_node] != st.partitioned[pkt.dst_node]:
+                    part_blocked = True
+            dup_skip = False
+            if not cp.fifo:
+                dk = packet_dedup_key(pkt, cp.fifo, cp.partition)
+                if dk in seen_deliv:
+                    dup_skip = True
+                else:
+                    seen_deliv[dk] = True
+            if not dst_cr and not part_blocked and not dup_skip:
+                dst_role = ""
+                if pkt.dst_node >= 0 and pkt.dst_node < len(cp.node_role):
+                    dr = cp.node_role[pkt.dst_node]
+                    if dr >= 0 and dr < len(cp.roles):
+                        dst_role = cp.roles[dr].name
+                msg_name = ""
+                md_idx = safe_off(pd.mstart, pkt.msg_id)
+                if md_idx >= 0 and md_idx < len(da.msgs):
+                    msg_name = da.msgs[md_idx].name
+
+                ai2: int[0..128] = 0
+                while ai2 < na:
+                    invariant: ai2 >= 0 and ai2 <= na
+                    decreases: na - ai2
+                    aidx2 = safe_off(pd.astart, ai2)
+                    if aidx2 >= 0 and aidx2 < len(da.actions):
+                        act = da.actions[aidx2]
+                        if act.recv_msg == msg_name and act.role == dst_role:
+                            nenv = [NodeBind(name=act.self_var, gnode=pkt.dst_node)]
+                            venv: list[VarBind] = []
+                            nrp = act.rparams_len
+                            if nrp < 0:
+                                nrp = 0
+                            if nrp > 32:
+                                nrp = 32
+                            pi: int[0..32] = 0
+                            while pi < nrp:
+                                invariant: pi >= 0 and pi <= nrp
+                                decreases: nrp - pi
+                                si_idx = safe_off(act.rparams_start, pi)
+                                if si_idx >= 0 and si_idx < len(da.str_items) and pi < len(pkt.args):
+                                    venv = venv.append(VarBind(name=da.str_items[si_idx].text, val=pkt.args[pi]))
+                                pi = pi + 1
+                            guard_ok = True
+                            if act.guard_expr >= 0:
+                                gr = eval_dexpr(da, cp, st, act.guard_expr, nenv, venv, 64)
+                                if gr.err != "":
+                                    return SuccOut(items=[], capped=capped, err=gr.err)
+                                guard_ok = gr.val != 0
+                            if guard_ok:
+                                nxt = DistState(vals=st.vals, crashed=st.crashed, partitioned=st.partitioned, inflight=remove_inflight_at(st.inflight, pidx))
+                                ex = exec_dstmts(da, cp, nxt, act.body_start, act.body_len, pkt.dst_node, nenv, venv, 64)
+                                if ex.err != "":
+                                    return SuccOut(items=[], capped=capped, err=ex.err)
+                                if ex.capped:
+                                    capped = True
+                                else:
+                                    out = out.append(SuccItem(st=ex.st, is_action=True))
+                                if cp.duplicate:
+                                    dnxt = clone_state(st)
+                                    dex = exec_dstmts(da, cp, dnxt, act.body_start, act.body_len, pkt.dst_node, nenv, venv, 64)
+                                    if dex.err != "":
+                                        return SuccOut(items=[], capped=capped, err=dex.err)
+                                    if dex.capped:
+                                        capped = True
+                                    else:
+                                        out = out.append(SuccItem(st=dex.st, is_action=True))
+                    ai2 = ai2 + 1
+
+    # 3. Network drop fault
+    if cp.drop and len(st.inflight) > 0:
+        seen_drop: map[str, bool] = {}
+        ni = len(st.inflight)
+        if ni > 128:
+            ni = 128
+        di: int[0..128] = 0
+        while di < ni:
+            invariant: di >= 0 and di <= ni
+            decreases: ni - di
+            if di < len(st.inflight):
+                pk = st.inflight[di]
+                skip = False
+                if not cp.fifo:
+                    dk = packet_dedup_key(pk, cp.fifo, cp.partition)
+                    if dk in seen_drop:
+                        skip = True
+                    else:
+                        seen_drop[dk] = True
+                if not skip:
+                    nxt = DistState(vals=st.vals, crashed=st.crashed, partitioned=st.partitioned, inflight=remove_inflight_at(st.inflight, di))
+                    out = out.append(SuccItem(st=nxt, is_action=False))
+            di = di + 1
+
+    # 4. Node crash fault
+    if cp.crash:
+        ccount = 0
+        for c in st.crashed:
+            if c:
+                ccount = safe_add(ccount, 1)
+        if ccount < cp.max_crashes:
+            tn = cp.total_nodes
+            if tn < 0:
+                tn = 0
+            if tn > 64:
+                tn = 64
+            gi: int[0..64] = 0
+            while gi < tn:
+                invariant: gi >= 0 and gi <= tn
+                decreases: tn - gi
+                if gi < len(st.crashed) and not st.crashed[gi]:
+                    nxt = DistState(vals=st.vals, crashed=set_bool_at(st.crashed, gi, True), partitioned=st.partitioned, inflight=st.inflight)
+                    out = out.append(SuccItem(st=nxt, is_action=False))
+                gi = gi + 1
+
+    # 5. Network partition / heal fault
+    if cp.partition:
+        tn = cp.total_nodes
+        if tn < 0:
+            tn = 0
+        if tn > 64:
+            tn = 64
+        gi: int[0..64] = 0
+        while gi < tn:
+            invariant: gi >= 0 and gi <= tn
+            decreases: tn - gi
+            if gi < len(st.crashed) and not st.crashed[gi] and gi < len(st.partitioned):
+                nxt = DistState(vals=st.vals, crashed=st.crashed, partitioned=set_bool_at(st.partitioned, gi, not st.partitioned[gi]), inflight=st.inflight)
+                out = out.append(SuccItem(st=nxt, is_action=False))
+            gi = gi + 1
+
+    return SuccOut(items=out, capped=capped, err="")
+
+entity BfsItem:
+    st: DistState
+    depth: int
+
+def verify_protocol(da: DistAst, p_idx: int) -> DistProtoReport:
+    if p_idx < 0 or p_idx >= len(da.protos):
+        return DistProtoReport(name="", bound=0, max_inflight=0, states_explored=0, max_depth=0, exhaustive=False, budget_exceeded=False, checks=[])
+    cp = compile_protocol(da, p_idx)
+    pd = da.protos[p_idx]
+
+    # Build initial state
+    vals: list[int] = []
+    tv = cp.total_vals
+    if tv < 0:
+        tv = 0
+    if tv > 512:
+        tv = 512
+    vi: int[0..512] = 0
+    while vi < tv:
+        invariant: vi >= 0 and vi <= tv
+        decreases: tv - vi
+        vals = vals.append(0)
+        vi = vi + 1
+    crashed: list[bool] = []
+    partitioned: list[bool] = []
+    tn = cp.total_nodes
+    if tn < 0:
+        tn = 0
+    if tn > 64:
+        tn = 64
+    ni: int[0..64] = 0
+    while ni < tn:
+        invariant: ni >= 0 and ni <= tn
+        decreases: tn - ni
+        crashed = crashed.append(False)
+        partitioned = partitioned.append(False)
+        ni = ni + 1
+
+    init_st = DistState(vals=vals, crashed=crashed, partitioned=partitioned, inflight=[])
+    nr = len(cp.roles)
+    if nr > 32:
+        nr = 32
+    ri: int[0..32] = 0
+    while ri < nr:
+        invariant: ri >= 0 and ri <= nr
+        decreases: nr - ri
+        if ri < len(cp.roles):
+            rs = cp.roles[ri]
+            rc = rs.count
+            if rc < 0:
+                rc = 0
+            if rc > 32:
+                rc = 32
+            lid: int[0..32] = 0
+            while lid < rc:
+                invariant: lid >= 0 and lid <= rc
+                decreases: rc - lid
+                gnode = safe_off(rs.node_offset, lid)
+                voff = 0
+                if gnode >= 0 and gnode < len(cp.node_val_off):
+                    voff = cp.node_val_off[gnode]
+                nenv = [NodeBind(name="self", gnode=gnode)]
+                nf = rs.flen
+                if nf < 0:
+                    nf = 0
+                if nf > 64:
+                    nf = 64
+                fi: int[0..64] = 0
+                while fi < nf:
+                    invariant: fi >= 0 and fi <= nf
+                    decreases: nf - fi
+                    fidx = safe_off(rs.fstart, fi)
+                    if fidx >= 0 and fidx < len(da.fields):
+                        fd = da.fields[fidx]
+                        er = eval_dexpr(da, cp, init_st, fd.init_expr, nenv, [], 64)
+                        if er.err != "":
+                            return DistProtoReport(
+                                name=pd.name,
+                                bound=cp.bound,
+                                max_inflight=cp.max_inflight,
+                                states_explored=0,
+                                max_depth=0,
+                                exhaustive=False,
+                                budget_exceeded=False,
+                                checks=[DistCheckResult(name=f"init:{rs.name}.{fd.name}", kind="bounds", status="FAILED", explain=er.err)],
+                            )
+                        if er.val < fd.lo or er.val > fd.hi:
+                            return DistProtoReport(
+                                name=pd.name,
+                                bound=cp.bound,
+                                max_inflight=cp.max_inflight,
+                                states_explored=0,
+                                max_depth=0,
+                                exhaustive=False,
+                                budget_exceeded=False,
+                                checks=[DistCheckResult(
+                                    name=f"init:{rs.name}.{fd.name}",
+                                    kind="bounds",
+                                    status="FAILED",
+                                    explain=f"initial value {er.val} for {rs.name}_{lid}.{fd.name} out of bounds [{fd.lo}..{fd.hi}]",
+                                )],
+                            )
+                        tidx = safe_off(voff, fi)
+                        if tidx >= 0 and tidx < len(init_st.vals):
+                            init_st.vals[tidx] = er.val
+                    fi = fi + 1
+                lid = lid + 1
+        ri = ri + 1
+
+    # Separate invariants and reachables
+    inv_ids: list[int] = []
+    reach_ids: list[int] = []
+    nc = pd.clen
+    if nc < 0:
+        nc = 0
+    if nc > 128:
+        nc = 128
+    ci: int[0..128] = 0
+    while ci < nc:
+        invariant: ci >= 0 and ci <= nc
+        decreases: nc - ci
+        cidx = safe_off(pd.cstart, ci)
+        if cidx >= 0 and cidx < len(da.checks):
+            if da.checks[cidx].kind == "invariant":
+                inv_ids = inv_ids.append(cidx)
+            else:
+                reach_ids = reach_ids.append(cidx)
+        ci = ci + 1
+
+    inv_done: list[bool] = []
+    inv_msg: list[str] = []
+    for _ii in inv_ids:
+        inv_done = inv_done.append(False)
+        inv_msg = inv_msg.append("")
+
+    reach_done: list[bool] = []
+    reach_ok: list[bool] = []
+    reach_msg: list[str] = []
+    for _ri in reach_ids:
+        reach_done = reach_done.append(False)
+        reach_ok = reach_ok.append(False)
+        reach_msg = reach_msg.append("")
+
+    bound_err = ""
+    queue: list[BfsItem] = [BfsItem(st=init_st, depth=0)]
+    visited: map[str, bool] = {}
+    visited[state_key(cp, init_st)] = True
+    vis_count = 1
+    depth_limited = False
+    budget_exceeded = False
+    inflight_capped = False
+    action_fired = False
+    max_depth = 0
+
+    max_st = cp.max_states
+    if max_st < 1:
+        max_st = 1
+    if max_st > 200_000:
+        max_st = 200_000
+
+    head: int[0..200_000] = 0
+    while head < len(queue) and head < max_st:
+        invariant: head >= 0 and head <= max_st
+        decreases: max_st - head
+        cur = queue[head]
+        if cur.depth > max_depth:
+            max_depth = cur.depth
+
+        # Check invariants
+        ninv = len(inv_ids)
+        if ninv > 128:
+            ninv = 128
+        ii: int[0..128] = 0
+        while ii < ninv:
+            invariant: ii >= 0 and ii <= ninv
+            decreases: ninv - ii
+            if ii < len(inv_done) and not inv_done[ii] and ii < len(inv_ids):
+                cidx = inv_ids[ii]
+                if cidx >= 0 and cidx < len(da.checks):
+                    chk = da.checks[cidx]
+                    fr = eval_dform(da, cp, cur.st, chk.formula, [], 64)
+                    if fr.err != "":
+                        inv_done[ii] = True
+                        if ii < len(inv_msg):
+                            inv_msg[ii] = fr.err
+                    elif not fr.val:
+                        inv_done[ii] = True
+                        if ii < len(inv_msg):
+                            inv_msg[ii] = f"invariant {chk.name} violated at depth {cur.depth}"
+            ii = ii + 1
+
+        # Check reachables
+        nrch = len(reach_ids)
+        if nrch > 128:
+            nrch = 128
+        rri: int[0..128] = 0
+        while rri < nrch:
+            invariant: rri >= 0 and rri <= nrch
+            decreases: nrch - rri
+            if rri < len(reach_done) and not reach_done[rri] and rri < len(reach_ids):
+                cidx = reach_ids[rri]
+                if cidx >= 0 and cidx < len(da.checks):
+                    chk = da.checks[cidx]
+                    fr = eval_dform(da, cp, cur.st, chk.formula, [], 64)
+                    if fr.err != "":
+                        reach_done[rri] = True
+                        if rri < len(reach_ok):
+                            reach_ok[rri] = False
+                        if rri < len(reach_msg):
+                            reach_msg[rri] = fr.err
+                    elif fr.val:
+                        reach_done[rri] = True
+                        if rri < len(reach_ok):
+                            reach_ok[rri] = True
+                        if rri < len(reach_msg):
+                            reach_msg[rri] = f"reachable {chk.name} witnessed at depth {cur.depth}"
+            rri = rri + 1
+
+        # Expand successors
+        if cur.depth >= cp.bound:
+            depth_limited = True
+            head = head + 1
+        else:
+            sout = generate_successors(da, cp, cur.st)
+            if sout.capped:
+                inflight_capped = True
+            if sout.err != "":
+                bound_err = sout.err
+                head = max_st
+            else:
+                for sc in sout.items:
+                    if not budget_exceeded:
+                        if sc.is_action:
+                            action_fired = True
+                        st2 = DistState(
+                            vals=sc.st.vals,
+                            crashed=sc.st.crashed,
+                            partitioned=sc.st.partitioned,
+                            inflight=canonicalize_inflight(sc.st.inflight, cp.fifo, cp.partition),
+                        )
+                        sk = state_key(cp, st2)
+                        if not (sk in visited):
+                            if vis_count >= max_st:
+                                budget_exceeded = True
+                            else:
+                                visited[sk] = True
+                                vis_count = safe_add(vis_count, 1)
+                                queue = queue.append(BfsItem(st=st2, depth=safe_add(cur.depth, 1)))
+                if budget_exceeded:
+                    head = max_st
+                else:
+                    head = head + 1
+
+    exhaustive = not depth_limited and not budget_exceeded and not inflight_capped and bound_err == ""
+    checks: list[DistCheckResult] = []
+    if bound_err != "":
+        checks = checks.append(DistCheckResult(name="state_bounds", kind="bounds", status="FAILED", explain=bound_err))
+
+    if len(reach_ids) == 0 and not action_fired and bound_err == "":
+        checks = checks.append(DistCheckResult(
+            name="non_vacuous",
+            kind="vacuity",
+            status="FAILED",
+            explain=f"protocol {pd.name} is vacuous: no action fired from initial state",
+        ))
+
+    ninv2 = len(inv_ids)
+    if ninv2 > 128:
+        ninv2 = 128
+    ii2: int[0..128] = 0
+    while ii2 < ninv2:
+        invariant: ii2 >= 0 and ii2 <= ninv2
+        decreases: ninv2 - ii2
+        if ii2 < len(inv_ids):
+            cidx = inv_ids[ii2]
+            cname = ""
+            if cidx >= 0 and cidx < len(da.checks):
+                cname = da.checks[cidx].name
+            if ii2 < len(inv_done) and inv_done[ii2]:
+                em = ""
+                if ii2 < len(inv_msg):
+                    em = inv_msg[ii2]
+                checks = checks.append(DistCheckResult(name=cname, kind="invariant", status="FAILED", explain=em))
+            elif bound_err != "":
+                checks = checks.append(DistCheckResult(name=cname, kind="invariant", status="UNKNOWN", explain=f"search aborted early at depth {max_depth} due to bounds error"))
+            elif budget_exceeded:
+                checks = checks.append(DistCheckResult(name=cname, kind="invariant", status="UNKNOWN", explain=f"state budget ({max_st}) exhausted at depth {max_depth}"))
+            elif exhaustive:
+                checks = checks.append(DistCheckResult(name=cname, kind="invariant", status="PROVED", explain=f"exhaustive ({vis_count} states, max depth {max_depth})"))
+            else:
+                checks = checks.append(DistCheckResult(name=cname, kind="invariant", status="PROVED", explain=f"proved up to bound {cp.bound} ({vis_count} states)"))
+        ii2 = ii2 + 1
+
+    nrch2 = len(reach_ids)
+    if nrch2 > 128:
+        nrch2 = 128
+    rr2: int[0..128] = 0
+    while rr2 < nrch2:
+        invariant: rr2 >= 0 and rr2 <= nrch2
+        decreases: nrch2 - rr2
+        if rr2 < len(reach_ids):
+            cidx = reach_ids[rr2]
+            cname = ""
+            if cidx >= 0 and cidx < len(da.checks):
+                cname = da.checks[cidx].name
+            if rr2 < len(reach_done) and reach_done[rr2]:
+                okv = rr2 < len(reach_ok) and reach_ok[rr2]
+                rm = ""
+                if rr2 < len(reach_msg):
+                    rm = reach_msg[rr2]
+                if okv:
+                    checks = checks.append(DistCheckResult(name=cname, kind="reachable", status="PROVED", explain=rm))
+                else:
+                    checks = checks.append(DistCheckResult(name=cname, kind="reachable", status="FAILED", explain=rm))
+            elif bound_err != "":
+                checks = checks.append(DistCheckResult(name=cname, kind="reachable", status="UNKNOWN", explain=f"search aborted early at depth {max_depth}"))
+            elif budget_exceeded:
+                checks = checks.append(DistCheckResult(name=cname, kind="reachable", status="UNKNOWN", explain=f"state budget ({max_st}) exhausted"))
+            else:
+                checks = checks.append(DistCheckResult(name=cname, kind="reachable", status="FAILED", explain=f"unreachable within bound {cp.bound} ({vis_count} states explored)"))
+        rr2 = rr2 + 1
+
+    if budget_exceeded:
+        has_unk = False
+        for c in checks:
+            if c.status == "UNKNOWN":
+                has_unk = True
+        if not has_unk:
+            checks = checks.append(DistCheckResult(name="state_budget", kind="bounds", status="UNKNOWN", explain=f"state budget ({max_st}) exhausted at depth {max_depth}"))
+
+    return DistProtoReport(
+        name=pd.name,
+        bound=cp.bound,
+        max_inflight=cp.max_inflight,
+        states_explored=vis_count,
+        max_depth=max_depth,
+        exhaustive=exhaustive,
+        budget_exceeded=budget_exceeded,
+        checks=checks,
+    )
+
+def verify_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> DistReport:
+    da = parse_dist_program(prog, toks)
+    if da.err != "":
+        return DistReport(protocols=[], proved=0, failed=1, unknown=0, ok=False, errors=[da.err])
+    protos: list[DistProtoReport] = []
+    proved = 0
+    failed = 0
+    unknown = 0
+    errs: list[str] = []
+    np = len(da.protos)
+    if np > 64:
+        np = 64
+    pi: int[0..64] = 0
+    while pi < np:
+        invariant: pi >= 0 and pi <= np
+        decreases: np - pi
+        pr = verify_protocol(da, pi)
+        for c in pr.checks:
+            if c.status == "PROVED":
+                proved = safe_add(proved, 1)
+            elif c.status == "FAILED":
+                failed = safe_add(failed, 1)
+                errs = errs.append(f"[{pr.name}] {c.name}: {c.explain}")
+            else:
+                unknown = safe_add(unknown, 1)
+                errs = errs.append(f"[{pr.name}] {c.name}: {c.explain}")
+        protos = protos.append(pr)
+        pi = pi + 1
+    return DistReport(
+        protocols=protos,
+        proved=proved,
+        failed=failed,
+        unknown=unknown,
+        ok=failed == 0 and unknown == 0,
+        errors=errs,
+    )

@@ -1,0 +1,68 @@
+# selfhost/rel_dist_cli.anm — CLI test harness for self-hosted Alloy (rel.anm) & Distributed (dist.anm) kernels
+
+import std.cli as cli
+import std.fs as fs
+import "./ast.anm" as ast
+import "./lexer.anm" as lex
+import "./parser_ast.anm" as par
+import "./rel.anm" as rel
+import "./dist.anm" as dist
+
+def main() -> int:
+    args = cli.args()
+    if len(args) < 3:
+        print("USAGE_ERR")
+        return 2
+    mode = args[1]
+    path = args[2]
+    src = match fs.read_text(path):
+        Ok(s) -> s
+        Err(e) -> ""
+    if src == "":
+        print("READ_ERR " + path)
+        return 2
+    toks = match lex.lex_source(src):
+        Ok(ts) -> ts
+        Err(e) -> []
+    if len(toks) == 0:
+        print("LEX_ERR " + path)
+        return 2
+    prog = match par.parse_tokens(toks):
+        Ok(a) -> a
+        Err(e) -> ast.new_arena()
+    if len(prog.decls) == 0:
+        print("PARSE_ERR " + path)
+        return 2
+    if mode == "rel":
+        rr = rel.verify_program(prog, toks)
+        ok_s = "false"
+        if rr.ok:
+            ok_s = "true"
+        print(f"REL_SUMMARY ok={ok_s} models={len(rr.models)} proved={rr.proved} failed={rr.failed}")
+        for m in rr.models:
+            for c in m.checks:
+                p_s = "false"
+                if c.proved:
+                    p_s = "true"
+                print(f"REL_CHECK model={m.name} name={c.name} kind={c.kind} proved={p_s}")
+        for e in rr.errors:
+            print("REL_ERR " + e)
+        return 0
+    if mode == "dist":
+        dr = dist.verify_program(prog, toks)
+        ok_s = "false"
+        if dr.ok:
+            ok_s = "true"
+        print(f"DIST_SUMMARY ok={ok_s} protos={len(dr.protocols)} proved={dr.proved} failed={dr.failed} unknown={dr.unknown}")
+        for p in dr.protocols:
+            ex_s = "false"
+            if p.exhaustive:
+                ex_s = "true"
+            print(f"DIST_PROTO name={p.name} states={p.states_explored} depth={p.max_depth} exhaustive={ex_s}")
+            for c in p.checks:
+                print(f"DIST_CHECK proto={p.name} name={c.name} kind={c.kind} status={c.status}")
+        for e in dr.errors:
+            print("DIST_ERR " + e)
+        return 0
+    print("BAD_MODE " + mode)
+    return 2

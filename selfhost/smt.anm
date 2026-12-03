@@ -1016,6 +1016,9 @@ entity RawClause:
 entity Clause:
     lits: list[int]
 
+entity WatchList:
+    cids: list[int]
+
 entity CdclSolver:
     num_vars: VarCount
     clauses: list[Clause]
@@ -1025,21 +1028,71 @@ entity CdclSolver:
     trail: list[int]
     trail_lim: list[int]
     qhead: int
+    watches: list[WatchList]
+    activity: list[int]
+    var_inc: int
+
+def cdcl_lit_idx(lit: int) -> int:
+    if lit > 0:
+        if lit > 50_000:
+            return 0
+        return lit * 2
+    if lit < 0:
+        if lit < -50_000:
+            return 0
+        return (0 - lit) * 2 + 1
+    return 0
 
 def cdcl_new(num_vars: VarCount) -> CdclSolver:
     assigns: list[AssignVal] = []
     level: list[int] = []
     reason: list[int] = []
+    activity: list[int] = []
+    watches: list[WatchList] = []
     i = 0
     lim = num_vars + 1
     while i < lim:
-        invariant: i >= 0 and i <= lim and len(assigns) == i and len(level) == i and len(reason) == i
+        invariant: i >= 0 and i <= lim and len(assigns) == i and len(level) == i and len(reason) == i and len(activity) == i
         decreases: lim - i
         assigns = assigns.append(0)
         level = level.append(0)
         reason = reason.append(-1)
+        activity = activity.append(0)
+        watches = watches.append(WatchList(cids=[]))
+        watches = watches.append(WatchList(cids=[]))
         i = i + 1
-    return CdclSolver(num_vars=num_vars, clauses=[], assigns=assigns, level=level, reason=reason, trail=[], trail_lim=[], qhead=0)
+    return CdclSolver(num_vars=num_vars, clauses=[], assigns=assigns, level=level, reason=reason, trail=[], trail_lim=[], qhead=0, watches=watches, activity=activity, var_inc=1)
+
+def cdcl_add_watch(mut s: CdclSolver, lit: int, cid: int) -> int:
+    wi = cdcl_lit_idx(lit)
+    if wi >= 0 and wi < len(s.watches):
+        s.watches[wi].cids = s.watches[wi].cids.append(cid)
+    return 0
+
+def cdcl_bump_var(mut s: CdclSolver, v: int) -> int:
+    if v <= 0 or v >= len(s.activity):
+        return 0
+    inc = s.var_inc
+    if inc < 1 or inc > 1_000_000:
+        inc = 1
+    cur = s.activity[v]
+    if cur < 0 or cur > 1_000_000_000:
+        cur = 0
+    s.activity[v] = cur + inc
+    if cur + inc > 500_000_000:
+        na = len(s.activity)
+        ai = 0
+        while ai < na:
+            invariant: ai >= 0 and ai <= na and len(s.activity) == na
+            decreases: na - ai
+            av = s.activity[ai]
+            if av > 0:
+                s.activity[ai] = av / 2
+            else:
+                s.activity[ai] = 0
+            ai = ai + 1
+        s.var_inc = 1
+    return 0
 
 def cdcl_lit_var(lit: int) -> int:
     if lit < 0:
@@ -1089,7 +1142,12 @@ def cdcl_add_clause(mut s: CdclSolver, rc: RawClause) -> bool:
         return False
     if len(clean) == 1:
         return cdcl_enqueue(mut s, clean[0], -1)
+    cid = len(s.clauses)
+    c0 = clean[0]
+    c1 = clean[1]
     s.clauses = s.clauses.append(Clause(lits=clean))
+    _w0 = cdcl_add_watch(mut s, c0, cid)
+    _w1 = cdcl_add_watch(mut s, c1, cid)
     return True
 
 def cdcl_cancel_until(mut s: CdclSolver, lvl: int) -> int:
@@ -1134,35 +1192,66 @@ def cdcl_propagate(mut s: CdclSolver) -> int:
     while s.qhead < len(s.trail) and steps > 0:
         invariant: steps >= 0 and steps <= 200_000
         decreases: steps
-        s.qhead = len(s.trail)
         steps = steps - 1
-        nc = len(s.clauses)
-        ci = 0
-        while ci < nc:
-            invariant: ci >= 0 and ci <= nc
-            decreases: nc - ci
-            if ci < len(s.clauses):
-                cl = s.clauses[ci]
-                sat = False
-                undef_count: int[0..2] = 0
-                unit_lit = 0
-                for lit in cl.lits:
-                    if not sat:
-                        v = cdcl_val_lit(s, lit)
-                        if v == 1:
-                            sat = True
-                        elif v == 0:
-                            if undef_count < 2:
-                                undef_count = undef_count + 1
-                            unit_lit = lit
-                if not sat:
-                    if undef_count == 0:
-                        return ci
-                    if undef_count == 1:
-                        ok = cdcl_enqueue(mut s, unit_lit, ci)
-                        if not ok:
-                            return ci
-            ci = ci + 1
+        qh = s.qhead
+        if qh < 0 or qh >= len(s.trail):
+            return -1
+        p = s.trail[qh]
+        s.qhead = qh + 1
+        if p < -50_000 or p > 50_000:
+            p = 0
+        false_lit = 0 - p
+        wi = cdcl_lit_idx(false_lit)
+        if wi >= 0 and wi < len(s.watches):
+            old_w = s.watches[wi].cids
+            nw = len(old_w)
+            kept: list[int] = []
+            confl = -1
+            idx = 0
+            while idx < nw:
+                invariant: idx >= 0 and idx <= nw
+                decreases: nw - idx
+                cid = old_w[idx]
+                if confl != -1:
+                    kept = kept.append(cid)
+                elif cid >= 0 and cid < len(s.clauses):
+                    lits = s.clauses[cid].lits
+                    nl = len(lits)
+                    if nl >= 2:
+                        if lits[0] == false_lit:
+                            tmp = lits[0]
+                            lits[0] = lits[1]
+                            lits[1] = tmp
+                        first = lits[0]
+                        fv = cdcl_val_lit(s, first)
+                        if fv == 1:
+                            kept = kept.append(cid)
+                        else:
+                            found_rep = False
+                            k = 2
+                            while k < nl and not found_rep:
+                                invariant: k >= 2 and k <= nl and len(lits) == nl
+                                decreases: nl - k
+                                if cdcl_val_lit(s, lits[k]) != -1:
+                                    tmp2 = lits[1]
+                                    lits[1] = lits[k]
+                                    lits[k] = tmp2
+                                    _aw = cdcl_add_watch(mut s, lits[1], cid)
+                                    found_rep = True
+                                k = k + 1
+                            if not found_rep:
+                                kept = kept.append(cid)
+                                if fv == -1:
+                                    confl = cid
+                                else:
+                                    ok = cdcl_enqueue(mut s, first, cid)
+                                    if not ok:
+                                        confl = cid
+                idx = idx + 1
+            if wi < len(s.watches):
+                s.watches[wi].cids = kept
+            if confl != -1:
+                return confl
     return -1
 
 entity CdclAnalyzeRes:
@@ -1261,26 +1350,39 @@ def cdcl_solve(mut s: CdclSolver) -> bool:
             ares = cdcl_analyze(s, confl)
             _c = cdcl_cancel_until(mut s, ares.bt_level)
             ll = ares.learnt
+            for bl in ll:
+                _bv = cdcl_bump_var(mut s, cdcl_lit_var(bl))
+            if s.var_inc < 500_000:
+                s.var_inc = s.var_inc + 1
             if len(ll) == 1:
                 if not cdcl_enqueue(mut s, ll[0], -1):
                     return False
             elif len(ll) > 1:
                 cid = len(s.clauses)
                 u0 = ll[0]
+                u1 = ll[1]
                 s.clauses = s.clauses.append(Clause(lits=ll))
+                _w0 = cdcl_add_watch(mut s, u0, cid)
+                _w1 = cdcl_add_watch(mut s, u1, cid)
                 _e = cdcl_enqueue(mut s, u0, cid)
             else:
                 return False
         else:
             next_v = 0
+            best_act = -1
             nv = s.num_vars
             if nv >= 1:
                 vi = 1
-                while vi <= nv and vi < len(s.assigns) and next_v == 0:
+                while vi <= nv and vi < len(s.assigns):
                     invariant: vi >= 1 and vi <= nv + 1
                     decreases: nv + 1 - vi
                     if s.assigns[vi] == 0:
-                        next_v = vi
+                        act = 0
+                        if vi < len(s.activity):
+                            act = s.activity[vi]
+                        if next_v == 0 or act > best_act:
+                            next_v = vi
+                            best_act = act
                     vi = vi + 1
             if next_v == 0:
                 return True

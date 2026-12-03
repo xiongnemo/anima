@@ -78,8 +78,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential libssl-dev libgc-dev
 
-      - name: Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 fixed-point bootstrap & 15-example parity
-        run: go test -v -timeout 25m -run TestSelfHostBootstrapFixedPointAndParity ./tests
+      - name: Stage 0 -> Stage 1 -> Stage 2 -> Stage 3 fixed-point bootstrap, 5-kernel self-verify & 15-example parity
+        run: go test -v -timeout 35m -run TestSelfHostBootstrapFixedPointAndParity ./tests
 
   windows-native:
     runs-on: windows-latest

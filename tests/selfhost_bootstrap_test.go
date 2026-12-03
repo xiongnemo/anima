@@ -79,6 +79,72 @@ func TestSelfHostBootstrapFixedPointAndParity(t *testing.T) {
 	}
 	t.Logf("Stage 2 == Stage 3 byte-for-byte fixed point: sha256=%s (%d bytes)", hex.EncodeToString(h2[:]), len(b2))
 
+	// Self-verifying Stage 2 check: run animac-stage2 verify (all 5 self-hosted formal kernels, zero Go)
+	// on positive examples and negative bug fixtures.
+	pos2PC := filepath.Join(tmpDir, "stage2_pos_2pc.anm")
+	if err := os.WriteFile(pos2PC, []byte(`protocol TwoPhaseCommit:
+    role Coord(1):
+        state phase: int[0..2] = 0
+        state votes: int[0..2] = 0
+    role Part(2):
+        state decided: int[0..2] = 0
+    message Prepare()
+    message VoteYes()
+    message Commit()
+    network: async, drop
+    max_inflight: 4
+    bound: 6
+    action Coord.start(self):
+        when self.phase == 0
+        self.phase = 1
+        broadcast Part: Prepare()
+    action Part.on_prepare(self) on recv Prepare():
+        when self.decided == 0
+        send Coord[0]: VoteYes()
+    action Coord.on_vote(self) on recv VoteYes():
+        when self.phase == 1 and self.votes < 2
+        self.votes = self.votes + 1
+        if self.votes == 2:
+            self.phase = 2
+            broadcast Part: Commit()
+    action Part.on_commit(self) on recv Commit():
+        when self.decided == 0
+        self.decided = 1
+    invariant Agreement:
+        forall p1 in Part: forall p2 in Part:
+            not (p1.decided == 1 and p2.decided == 2)
+    reachable CanCommit:
+        exists p in Part: p.decided == 1
+def main() -> int:
+    return 0
+`), 0o644); err != nil {
+		t.Fatalf("write stage2_pos_2pc.anm: %v", err)
+	}
+	verifyCases := []struct {
+		name   string
+		path   string
+		wantOK bool
+	}{
+		{"examples/escrow_service.anm", filepath.Join("..", "examples", "escrow_service.anm"), true},
+		{"examples/single_lane_bridge.anm", filepath.Join("..", "examples", "single_lane_bridge.anm"), true},
+		{"examples/alloy_filesystem.anm", filepath.Join("..", "examples", "alloy_filesystem.anm"), true},
+		{"stage2_pos_2pc.anm", pos2PC, true},
+		{"tests/bugs/rel_filesystem_cycle.anm", filepath.Join("..", "tests", "bugs", "rel_filesystem_cycle.anm"), false},
+		{"tests/bugs/dist_2pc_unilateral_commit.anm", filepath.Join("..", "tests", "bugs", "dist_2pc_unilateral_commit.anm"), false},
+	}
+	for _, vc := range verifyCases {
+		t.Run("stage2_verify/"+vc.name, func(t *testing.T) {
+			out, err := exec.Command(stage2Bin, "verify", vc.path).CombinedOutput()
+			gotOK := err == nil
+			if gotOK != vc.wantOK {
+				t.Fatalf("stage2 verify %s: ok=%v, want %v\noutput:\n%s", vc.name, gotOK, vc.wantOK, string(out))
+			}
+			if vc.wantOK && !bytes.Contains(out, []byte("ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")) {
+				t.Fatalf("stage2 verify %s missing PASS banner:\n%s", vc.name, string(out))
+			}
+		})
+	}
+
 	// Compile & run every example with Stage 2 and verify exact runtime parity with Go VM.
 	examples, err := filepath.Glob(filepath.Join("..", "examples", "*.anm"))
 	if err != nil || len(examples) == 0 {
