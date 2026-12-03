@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima Quick Start — Install, Hello World &amp; Verification Tutorial</title>
+  <meta name="description" content="Step-by-step Anima tutorial: install the CLI and VS Code/Cursor extension, run Hello World, and build up to SPARK contracts, FSP/LTS concurrency, Petri workflows, Alloy models, and distributed protocols." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./quickstart.html" class="active">Quick Start</a>
+        <a href="./index.html#kernels">Kernels</a>
+        <a href="./index.html#bootstrap">Bootstrap</a>
+        <a href="./index.html#examples">Examples</a>
+        <a href="./reference.html">Language Reference</a>
+        <a href="./stdlib.html">Standard Library</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="./zh/quickstart.html" data-lang-switch="zh" lang="zh-CN">中文</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="Filter tutorial (press /)" aria-label="Filter Quick Start sections" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#install">1. Install CLI &amp; Extension</a></li>
+        <li><a href="#hello">2. Hello World</a></li>
+        <li><a href="#contracts">3. Contracts &amp; Ranges (SPARK)</a></li>
+        <li><a href="#pipelines">4. Result, Match &amp; Pipelines</a></li>
+        <li><a href="#concurrency">5. Concurrency (FSP / LTS)</a></li>
+        <li><a href="#workflows">6. Sound Workflows (Petri)</a></li>
+        <li><a href="#models-protocols">7. Alloy &amp; Protocols</a></li>
+        <li><a href="#modules-tools">8. Modules, UML &amp; Studio</a></li>
+        <li><a href="#next">9. Next Steps</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Anima Quick Start</h1>
+      <p class="section-sub">
+        From zero to verified native binaries in 10 minutes. Every <code>.anm</code> snippet on this page is verified with <code>anima check</code> (all kernels, fail-closed: <code>0 failed, 0 unknown</code>) and runs identically on the Bytecode VM and Native C11 backend.
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        No Quick Start sections match your filter. Press <code>Esc</code> or clear the search box.
+      </div>
+
+      <section id="install" class="section-block">
+        <h2>1. Install the CLI &amp; Editor Extension</h2>
+        <p>Anima ships as a single static binary with zero external solver dependencies, plus a universal <code>.vsix</code> extension for VS Code, VS Code Insiders, and Cursor (syntax highlighting + built-in <code>anima lsp</code> diagnostics, hover, go-to-definition, and completions).</p>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="vsix">VS Code / Insiders / Cursor</button>
+            <button class="tab-btn" type="button" data-tab-btn="release">GitHub Release Binary</button>
+            <button class="tab-btn" type="button" data-tab-btn="linux">Linux (.deb / .rpm / .apk)</button>
+            <button class="tab-btn" type="button" data-tab-btn="source">Build from Source</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="vsix">
+<pre><code># 1. Download anima-lang_&lt;version&gt;.vsix from GitHub Releases:
+#    https://github.com/xiongnemo/anima/releases
+
+# 2. Install into your editor:
+code --install-extension anima-lang_*.vsix
+code-insiders --install-extension anima-lang_*.vsix
+cursor --install-extension anima-lang_*.vsix
+
+# Or via GUI: Ctrl+Shift+P -> "Extensions: Install from VSIX..."
+# When you open any .anm file, the extension uses `anima` on PATH if installed,
+# or automatically downloads &amp; SHA-256-verifies the matching release binary.</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="release">
+<pre><code># Download the archive for your OS/arch from:
+# https://github.com/xiongnemo/anima/releases
+# (windows/linux/darwin × amd64/arm64 + checksums_&lt;version&gt;.txt)
+
+# Extract and place `anima` (or `anima.exe`) on your PATH, then check:
+anima --version</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="linux">
+<pre><code># Debian / Ubuntu:
+sudo dpkg -i anima_*_linux_amd64.deb
+
+# Fedora / Rocky / RHEL:
+sudo rpm -i anima_*_linux_amd64.rpm
+
+# Alpine:
+sudo apk add --allow-untrusted anima_*_linux_amd64.apk
+
+# Also published via https://package.anzupop.com/</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="source">
+<pre><code>git clone https://github.com/xiongnemo/anima.git
+cd anima
+CGO_ENABLED=0 go build -o anima ./cmd/anima
+./anima --version</code></pre>
+          </div>
+        </div>
+
+        <div class="callout">
+          <strong>Native builds (<code>anima build</code>):</strong> Running <code>anima check</code> and <code>anima run</code> needs only the <code>anima</code> binary. Compiling native executables via <code>anima build</code> uses your system C11 compiler (GCC, Clang, or MSVC) plus Boehm GC (<code>libgc</code>) and OpenSSL.
+        </div>
+      </section>
+
+      <section id="hello" class="section-block">
+        <h2>2. Hello World</h2>
+        <p>Create a file named <code>hello.anm</code>. Every executable Anima program starts at <code>def main() -&gt; int:</code> and uses 4-space indentation.</p>
+<pre><code class="language-anima">def main() -&gt; int:
+    print("Hello, Anima!")
+    return 0</code></pre>
+
+        <p>Verify, run on the deterministic VM, or compile to a native C11 binary:</p>
+<pre><code># 1. Run all built-in formal verification kernels:
+anima check hello.anm
+
+# 2. Verify and run on the deterministic bytecode VM (shorthand: `anima hello.anm`):
+anima run hello.anm
+
+# 3. Verify and compile to a native executable:
+anima build -o hello hello.anm
+./hello</code></pre>
+
+        <p>Passing CLI arguments and formatting strings with <code>f"..."</code> (save as <code>greet.anm</code>):</p>
+<pre><code class="language-anima">import std.cli as cli
+
+def greet(name: str) -&gt; str:
+    return f"Hello, {name}!"
+
+def main() -&gt; int:
+    argv = cli.args()
+    if len(argv) &gt; 1:
+        print(greet(argv[1]))
+    else:
+        print(greet("Anima"))
+    return 0</code></pre>
+<pre><code>anima run greet.anm -- World
+# Output: Hello, World!</code></pre>
+
+        <div class="callout">
+          <strong>Fail-closed execution:</strong> Both <code>anima run</code> and <code>anima build</code> run all five verification kernels before anything executes. If any proof obligation is <code>failed</code> or <code>unknown</code>, Anima refuses to run or compile the program.
+        </div>
+      </section>
+
+      <section id="contracts" class="section-block">
+        <h2>3. Contracts &amp; Refinement Types (SPARK Kernel)</h2>
+        <p>In Anima, numeric ranges (<code>int[lo..hi]</code>), entity invariants, preconditions (<code>requires</code>), and postconditions (<code>ensures</code> with <code>old(...)</code>) are proved statically by the built-in SMT solver—not deferred to runtime panics.</p>
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+
+entity Account:
+    balance: Money
+    escrow:  Money
+    invariant: balance + escrow &lt;= 1_000_000
+
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+
+def main() -&gt; int:
+    acc = Account(balance=500, escrow=0)
+    ok = lock_funds(mut acc, 200)
+    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")
+    return 0</code></pre>
+<pre><code>anima check --explain account.anm
+# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
+# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+
+anima run account.anm
+# locked=True balance=300 escrow=200</code></pre>
+        <p>Try removing the <code>if acc.balance &gt;= amt:</code> guard and re-running <code>anima check</code>: Anima immediately rejects the file with a concrete counterexample showing <code>acc.balance - amt</code> violating <code>Money</code> (<code>&gt;= 0</code>).</p>
+      </section>
+
+      <section id="pipelines" class="section-block">
+        <h2>4. Error Handling, Pattern Matching &amp; Pipelines</h2>
+        <p>Anima combines a procedural core with algebraic types (<code>Result[T, E]</code>, <code>Option[T]</code>), exhaustive <code>match</code>, and total-terminating <code>|&gt;</code> pipelines whose element and length bounds propagate through SPARK.</p>
+<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:
+    if b == 0:
+        return Err("division by zero")
+    return Ok(a / b)
+
+def total_positive(xs: list[int[0..100]]) -&gt; int:
+    requires: len(xs) &lt;= 100
+    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()
+
+def main() -&gt; int:
+    nums: list[int[0..100]] = [0, 5, 10, 25]
+    total = total_positive(nums)
+    match safe_div(100, 4):
+        Ok(q) -&gt; print(f"total={total} q={q}")
+        Err(msg) -&gt; print(f"error: {msg}")
+    return 0</code></pre>
+<pre><code>anima run pipelines.anm
+# total=80 q=25</code></pre>
+      </section>
+
+      <section id="concurrency" class="section-block">
+        <h2>5. Concurrency &amp; State Machines (FSP / LTS Kernel)</h2>
+        <p>Model concurrent components as <code>machine</code> processes, state safety rules with <code>property</code>, and compose them in a <code>system</code> block to prove deadlock freedom, safety, fair progress, and temporal properties (<code>ltl: always</code>).</p>
+<pre><code class="language-anima">machine Worker:
+    state Idle:
+        on acquire -&gt; Busy
+    state Busy:
+        on release -&gt; Idle
+
+machine Lock:
+    state Free:
+        on acquire -&gt; Held
+    state Held:
+        on release -&gt; Free
+
+property MutualExclusion:
+    state Unlocked:
+        on acquire -&gt; Locked
+    state Locked:
+        on release -&gt; Unlocked
+
+system SafeLock:
+    compose:
+        w: Worker
+        l: Lock
+    check:
+        deadlock_free
+        satisfies MutualExclusion
+        ltl: always (acquire -&gt; eventually release)
+
+def main() -&gt; int:
+    print("SafeLock verified!")
+    return 0</code></pre>
+<pre><code>anima check safelock.anm
+# [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
+#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
+      </section>
+
+      <section id="workflows" class="section-block">
+        <h2>6. Sound Workflows (Petri / WF-Net Kernel)</h2>
+        <p>Multi-step business or orchestration logic can be declared as a <code>workflow</code>. The Petri/WF-Net kernel proves boundedness, 1-safety, proper completion, and zero dead transitions before you execute it with <code>run_workflow</code>.</p>
+<pre><code class="language-anima">type Money = int[0..100_000]
+
+entity Order:
+    amount: Money
+    paid: bool
+    shipped: bool
+
+workflow ProcessOrder(mut ord: Order) -&gt; bool:
+    verify: sound, 1_safe
+
+    start -&gt; validate:
+        ok = ord.amount &gt; 0
+
+    choice after validate:
+        when ok     -&gt; charge
+        when not ok -&gt; reject
+
+    step charge:
+        ord.paid = True
+
+    step ship after charge -&gt; done:
+        ord.shipped = True
+        return True
+
+    step reject -&gt; done:
+        ord.paid = False
+        return False
+
+def main() -&gt; int:
+    ord = Order(amount=420, paid=False, shipped=False)
+    ok = run_workflow ProcessOrder(mut ord)
+    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")
+    return 0</code></pre>
+<pre><code>anima run order.anm
+# order_ok=True paid=True shipped=True</code></pre>
+      </section>
+
+      <section id="models-protocols" class="section-block">
+        <h2>7. Alloy Relational Models &amp; Distributed Protocols</h2>
+        <p>For structural invariants (trees, RBAC, ownership graphs) use a <code>model</code> block (compiled to CNF and solved by Anima's CDCL SAT solver). For network protocols under packet drops, reordering, duplication, or crashes, use a <code>protocol</code> block.</p>
+<pre><code class="language-anima">entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+
+model FileSystem:
+    scope Dir = 3
+    fact Acyclic: acyclic(Dir.subdirs)
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+
+protocol PingPong:
+    role Client(1):
+        state phase: int[0..2] = 0
+    role Server(1):
+        state seen: int[0..1] = 0
+
+    message Ping(v: int[0..0])
+    message Pong(v: int[0..0])
+
+    network: async, drop
+    max_inflight: 2
+    bound: 6
+
+    action Client.send_ping(self):
+        when self.phase == 0
+        self.phase = 1
+        send Server[0]: Ping(v=0)
+
+    action Server.handle_ping(self) on recv Ping(v):
+        self.seen = 1
+        send Client[0]: Pong(v=0)
+
+    action Client.handle_pong(self) on recv Pong(v):
+        when self.phase == 1
+        self.phase = 2
+
+    invariant PongRequiresServerSeen:
+        forall c in Client, s in Server:
+            (c.phase == 2) =&gt; (s.seen == 1)
+
+def main() -&gt; int:
+    print("Alloy model &amp; distributed protocol verified!")
+    return 0</code></pre>
+<pre><code>anima check models.anm
+# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
+# [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
+# [RESULT] ALL 5 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+      </section>
+
+      <section id="modules-tools" class="section-block">
+        <h2>8. Multi-File Modules, UML &amp; Web Studio</h2>
+        <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
+<pre><code class="language-anima"># math_utils.anm
+def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:
+    requires: lo &lt;= hi
+    ensures: result &gt;= lo and result &lt;= hi
+    if x &lt; lo:
+        return lo
+    if x &gt; hi:
+        return hi
+    return x</code></pre>
+<pre><code class="language-anima"># main.anm
+import "./math_utils.anm" as math
+
+def main() -&gt; int:
+    v = math.clamp(150, 0, 100)
+    print(f"clamped={v}")
+    return 0</code></pre>
+
+        <p>Inspect UML diagrams, launch the embedded Web Studio, or emit structured JSON diagnostics for CI and AI tooling:</p>
+<pre><code># Export Mermaid UML (class, state, activity, sequence diagrams):
+anima uml --format mermaid examples/escrow_service.anm
+
+# Launch embedded interactive Web Studio (no Node.js required):
+anima studio --addr 127.0.0.1:7788 examples/escrow_service.anm
+
+# Structured JSON diagnostics (anima.diagnostics/v1) &amp; deterministic counterexample replay:
+anima check --json examples/escrow_service.anm
+anima check --save-cex trace.json broken.anm
+anima run --replay trace.json broken.anm</code></pre>
+      </section>
+
+      <section id="next" class="section-block">
+        <h2>9. Next Steps</h2>
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SYNTAX &amp; KERNELS</span>
+            <h3><a href="./reference.html">Language Reference &rarr;</a></h3>
+            <p>Complete grammar, type system, SPARK/LTS/Petri/Alloy/Protocol rules, CLI flags, and LSP reference.</p>
+          </div>
+          <div class="card">
+            <span class="tag">STDLIB</span>
+            <h3><a href="./stdlib.html">Standard Library &rarr;</a></h3>
+            <p>Verified <code>std.concurrent</code>, <code>std.socket</code>, <code>std.requests</code>, <code>std.json</code>, <code>std.bytes</code>, <code>std.crypto</code>, <code>std.fs</code>, <code>std.cli</code>, and <code>std.time</code>.</p>
+          </div>
+          <div class="card">
+            <span class="tag">SELF-HOSTING</span>
+            <h3><a href="./index.html#bootstrap">Self-Verifying Bootstrap &rarr;</a></h3>
+            <p>See how Anima compiles and verifies all 13 self-hosted modules to a Stage 0 &rarr; Stage 3 fixed point without Go.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>Anima Quick Start · MIT License · <a href="./index.html">Home</a> · <a href="./reference.html">Language Reference</a> · <a href="./stdlib.html">Standard Library</a></div>
+      <div><a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">github.com/xiongnemo/anima</a></div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
