@@ -174,7 +174,7 @@ system Client:
 
 # Split a line into at most 3 words: the command, the key, and the rest (so a
 # value may hold spaces, leading ones included: only the one space after the
-# key separates them). Every byte read is proved inside the view.
+# key separates them). For any command but `set`, trailing spaces are ignored. Every byte read is proved inside the view.
 def words(line: str) -> list[str]:
     bv = bytes.from_str(line)
     n = bv.len()
@@ -196,9 +196,16 @@ def words(line: str) -> list[str]:
                 Ok(w) -> out = out.append(w)
                 Err(_) -> pos = n
     if len(out) == 2 and pos < n:  # bv[pos] is the space after the key
-        match bv.slice(pos + 1, n).to_str():
-            Ok(w) -> out = out.append(w)
-            Err(_) -> pos = n
+        start = pos + 1
+        if out[0] != "set":  # only a value may be blank: other commands ignore trailing spaces
+            while start < n and bv.read_u8(start) == 32:
+                invariant: start > pos and start <= n
+                decreases: n - start
+                start = start + 1
+        if out[0] == "set" or start < n:
+            match bv.slice(start, n).to_str():
+                Ok(w) -> out = out.append(w)
+                Err(_) -> pos = n
     return out
 
 def run(mut db: Db, w: list[str]) -> bool:

@@ -6,7 +6,7 @@ An in-memory key-value store with `BEGIN` / `COMMIT` / `ROLLBACK`, driven from t
 anima run examples/txn_kv.anm
 ```
 
-Commands: `set K V` (the value is the rest of the line after the one space that follows `K`, spaces included), `get K`, `del K`, `begin`, `commit`, `rollback`, `keys`, `help`, `quit`. Outside a transaction every write is applied at once (autocommit). End of input (Ctrl-D) rolls back an open transaction and exits with code `0`:
+Commands: `set K V` (the value is the rest of the line after the one space that follows `K`, spaces included; other commands ignore trailing spaces), `get K`, `del K`, `begin`, `commit`, `rollback`, `keys`, `help`, `quit`. Outside a transaction every write is applied at once (autocommit). End of input (Ctrl-D) rolls back an open transaction and exits with code `0`:
 
 ```
 kv> set a 1
@@ -44,7 +44,7 @@ kv> quit
 
 ## What is proved
 
-All three kernels pass (`112` SPARK VCs, `0` failed, `0` unknown; system `Client` with `42` states; workflow `Commit` with `22` markings):
+All three kernels pass (`123` SPARK VCs, `0` failed, `0` unknown; system `Client` with `42` states; workflow `Commit` with `22` markings):
 
 - **SPARK**: a transaction never stages more than 32 writes, a closed transaction stages nothing (the `Db` invariant holds after every call), every byte `words` reads is inside the line, and every loop terminates.
 - **FSP/LTS**: `Client` is `deadlock_free`, `satisfies TxnBrackets` (no `commit` or `rollback` outside `begin`, no nested `begin`), and `satisfies CanFinish` (`progress {commit, rollback}`: from every reachable state a transaction can still end).
