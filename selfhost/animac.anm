@@ -62,13 +62,7 @@ def cmd_check(path: str) -> Result[int, str]:
     print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
     return Ok(0)
 
-def cmd_verify(path: str) -> Result[int, str]:
-    a = loader.load_file(path)?
-    info = sema.check_program(a)
-    if len(info.errors) > 0:
-        for e in info.errors:
-            print(f"error: {e.msg}")
-        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+def verify_loaded(path: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result[int, str]:
     mc = ModCollector(visited={}, units=[])
     _c = collect_local_units(path, mut mc, 32)?
 
@@ -151,6 +145,15 @@ def cmd_verify(path: str) -> Result[int, str]:
     print("[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")
     return Ok(0)
 
+def cmd_verify(path: str) -> Result[int, str]:
+    a = loader.load_file(path)?
+    info = sema.check_program(a)
+    if len(info.errors) > 0:
+        for e in info.errors:
+            print(f"error: {e.msg}")
+        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+    return verify_loaded(path, a, info)
+
 def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
     a = loader.load_file(in_path)?
     info = sema.check_program(a)
@@ -164,8 +167,17 @@ def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, st
     return Ok(0)
 
 def cmd_verify_and_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
-    _v = cmd_verify(in_path)?
-    return cmd_emit_c(in_path, out_path, runtime_path)
+    a = loader.load_file(in_path)?
+    info = sema.check_program(a)
+    if len(info.errors) > 0:
+        for e in info.errors:
+            print(f"error: {e.msg}")
+        return Err(f"semantic check failed with {len(info.errors)} error(s)")
+    _v = verify_loaded(in_path, a, info)?
+    rt_hdr = fs.read_text(runtime_path)?
+    c_src = cgen.emit_c(a, info, rt_hdr)?
+    _w = fs.write_atomic(out_path, c_src)?
+    return Ok(0)
 
 def main() -> Result[int, str]:
     args = cli.args()
