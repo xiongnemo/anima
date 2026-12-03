@@ -185,10 +185,7 @@
           },
           "patterns": [
             {
-              "include": "#escapes"
-            },
-            {
-              "include": "#fstring-content"
+              "include": "#fstring-dq-content"
             }
           ]
         },
@@ -211,10 +208,7 @@
           },
           "patterns": [
             {
-              "include": "#escapes"
-            },
-            {
-              "include": "#fstring-content"
+              "include": "#fstring-sq-content"
             }
           ]
         },
@@ -260,17 +254,25 @@
         }
       ]
     },
-    "fstring-content": {
+    "fstring-dq-content": {
       "patterns": [
         {
           "name": "constant.character.escape.brace.anima",
-          "match": "\\{\\{|\\}\\}"
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
         },
         {
           "name": "meta.interpolation.anima",
           "contentName": "source.anima.embedded",
-          "begin": "\\{",
-          "end": "\\}",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=\")",
           "beginCaptures": {
             "0": {
               "name": "punctuation.section.interpolation.begin.anima"
@@ -282,6 +284,113 @@
             }
           },
           "patterns": [
+            {
+              "name": "string.quoted.anima",
+              "begin": "\\\\\"",
+              "end": "\\\\\"|(?=\")",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              }
+            },
+            {
+              "name": "string.quoted.anima",
+              "begin": "'",
+              "end": "'|(?=\")",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#escapes"
+                }
+              ]
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "fstring-sq-content": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.anima",
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
+        },
+        {
+          "name": "meta.interpolation.anima",
+          "contentName": "source.anima.embedded",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=')",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "string.quoted.anima",
+              "begin": "\\\\'",
+              "end": "\\\\'|(?=')",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              }
+            },
+            {
+              "name": "string.quoted.anima",
+              "begin": "\"",
+              "end": "\"|(?=')",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#escapes"
+                }
+              ]
+            },
             {
               "include": "#expression"
             }
