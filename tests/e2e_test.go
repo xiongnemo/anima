@@ -38,8 +38,8 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 	animaBin := buildCLI(t, tmp)
 
 	examples, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(examples) != 16 {
-		t.Fatalf("expected 16 flagship examples, got %v (err=%v)", examples, err)
+	if err != nil || len(examples) != 17 {
+		t.Fatalf("expected 17 flagship examples, got %v (err=%v)", examples, err)
 	}
 
 	for _, ex := range examples {

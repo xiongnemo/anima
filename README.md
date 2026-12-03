@@ -102,6 +102,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | `examples/tftp_server.anm` | [docs/example/tftp_server.md](docs/example/tftp_server.md) | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
 | `examples/p2p_chat.anm` | [docs/example/p2p_chat.md](docs/example/p2p_chat.md) | a leaderless P2P chat node: vector-clock causal delivery, dynamic UDP mesh discovery, per-node HTTP + RFC 6455 WebSocket UI (verified SHA-1/Base64 & framing), model-checked causal ordering and sound event workflow |
 | `examples/elevator.anm` | [docs/example/elevator.md](docs/example/elevator.md) | an interactive elevator over `std.io`: SPARK keeps the car in the shaft and the motor off while the doors are open, an LTS interlock with liveness, a sound request workflow holding the motor |
+| `examples/txn_kv.anm` | [docs/example/txn_kv.md](docs/example/txn_kv.md) | an interactive transactional KV REPL over `std.io`: SPARK bounds and empties staged writes, LTS keeps `commit`/`rollback` inside `begin`, a sound commit workflow returns the WAL slot and the store lock; the path to transactions in Mini Redis |
 
 ## Status
 
