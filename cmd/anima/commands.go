@@ -344,6 +344,9 @@ func cmdTest(args []string) int {
 // writeFileAtomic replaces path via a same-directory temp file and rename so a
 // failed write never truncates or partially rewrites the original source.
 func writeFileAtomic(path string, data []byte) error {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
 	mode := os.FileMode(0644)
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()

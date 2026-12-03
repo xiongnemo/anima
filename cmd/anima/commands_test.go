@@ -100,6 +100,28 @@ func TestFmtCheckAndWrite(t *testing.T) {
 	}
 }
 
+func TestFmtPreservesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.anm")
+	link := filepath.Join(dir, "link.anm")
+	if err := os.WriteFile(target, []byte("def f()->int:\n  return 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if code := cmdFmt([]string{link}); code != 0 {
+		t.Fatalf("cmdFmt on symlink failed: %d", code)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced by a regular file")
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "def f() -> int:\n    return 1\n" {
+		t.Fatalf("symlink target not formatted: %q", got)
+	}
+}
+
 func TestTestRunnerPassFailAndStrictVerification(t *testing.T) {
 	dir := t.TempDir()
 
