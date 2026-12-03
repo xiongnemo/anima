@@ -986,7 +986,7 @@ func (vm *VM) readLine() Value {
 		vm.in = bufio.NewReader(vm.opts.Stdin)
 	}
 	var line []byte
-	long, got := false, false
+	long, got, ended := false, false, false
 	for {
 		c, err := vm.in.ReadByte()
 		if err != nil {
@@ -997,6 +997,7 @@ func (vm *VM) readLine() Value {
 		}
 		got = true
 		if c == '\n' {
+			ended = true
 			break
 		}
 		if len(line) > sema.MaxLine {
@@ -1005,7 +1006,7 @@ func (vm *VM) readLine() Value {
 		}
 		line = append(line, c)
 	}
-	if n := len(line); n > 0 && line[n-1] == '\r' {
+	if n := len(line); ended && n > 0 && line[n-1] == '\r' {
 		line = line[:n-1]
 	}
 	if long || len(line) > sema.MaxLine {

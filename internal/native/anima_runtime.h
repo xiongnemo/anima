@@ -4236,7 +4236,7 @@ static void io_write(const char *s) {
 // Err, as is the end of input.
 static AnimaVal io_read_line(void) {
     AnimaBuf b = {0};
-    bool got = false, long_line = false;
+    bool got = false, long_line = false, ended = false;
     char chunk[256];
     size_t n = 0;
 #ifdef _WIN32
@@ -4250,7 +4250,7 @@ static AnimaVal io_read_line(void) {
         int c = IO_GETC();
         if (c == EOF) break;
         got = true;
-        if (c == '\n') break;
+        if (c == '\n') { ended = true; break; }
         if (b.len + n > RT_MAX_LINE) { long_line = true; continue; }
         chunk[n++] = (char)c;
         if (n == sizeof chunk) { buf_putn(&b, chunk, n); n = 0; }
@@ -4263,7 +4263,7 @@ static AnimaVal io_read_line(void) {
 #endif
     if (n > 0) buf_putn(&b, chunk, n);
     if (!got) { free(b.p); return v_err(ERR_EOF); }
-    if (b.len > 0 && b.p[b.len - 1] == '\r') b.len--;
+    if (ended && b.len > 0 && b.p[b.len - 1] == '\r') b.len--;
     AnimaVal r = (long_line || b.len > RT_MAX_LINE) ? v_err(ERR_LONG_LINE) : text_read(b.p ? b.p : "", b.len);
     free(b.p);
     return r;

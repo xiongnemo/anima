@@ -32,7 +32,8 @@ def main() -> int:
 `
 
 // io.read_line, io.prompt and io.write read and write the same on both
-// backends: "\n" and "\r\n" end a line, a last line needs no end, a NUL or a
+// backends: "\n" and "\r\n" end a line, a last line needs no end (and keeps
+// a "\r" that no "\n" follows), a NUL or a
 // line longer than sema.MaxLine is an Err and the next line is read after
 // it, and the end of input is an Err.
 func TestE2EStdinReadLineParity(t *testing.T) {
@@ -46,7 +47,7 @@ func TestE2EStdinReadLineParity(t *testing.T) {
 		strings.Repeat("z", max+1),
 		strings.Repeat("w", max+1) + "\r",
 		"after",
-		"last",
+		"last\r",
 	}, "\n")
 	want := "0> ok 5\n" +
 		"1> ok 0\n" +
@@ -56,7 +57,7 @@ func TestE2EStdinReadLineParity(t *testing.T) {
 		"5> err line too long\n" +
 		"6> err line too long\n" +
 		"7> ok 5\n" +
-		"8> ok 4\n" +
+		"8> ok 5\n" +
 		"9> err end of input\n"
 
 	tmp := t.TempDir()
