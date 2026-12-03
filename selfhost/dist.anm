@@ -840,7 +840,7 @@ def parse_dform_iff(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int, f
         invariant: steps >= 0 and steps <= 16
         decreases: 16 - steps
         k = tk_kind(toks, p, hi)
-        if k == "<=>":
+        if k == "<=>" or tk_is_word(toks, p, hi, "iff"):
             rhs = parse_dform_implies(mut da, toks, safe_add(p, 1), hi, fuel - 1)
             if not rhs.ok:
                 return DParseRes(id=-1, pos=pos, ok=False)
