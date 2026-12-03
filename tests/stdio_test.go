@@ -80,3 +80,47 @@ func TestE2EStdinReadLineParity(t *testing.T) {
 		}
 	}
 }
+
+// The interactive examples play a scripted session to the same bytes on the
+// VM and as a native binary, and the session reaches the expected lines.
+func TestE2EInteractiveExamplesParity(t *testing.T) {
+	cases := []struct {
+		file, in string
+		want     []string
+	}{
+		{"elevator.anm", "call 3\n7\nstatus\nfoo\nquit\n",
+			[]string{"doors open at floor 7", "floor=7 door=1 trips=2", "unknown command: foo", "2 trip(s) served"}},
+		{"txn_kv.anm", "set a 1\nbegin\nset a 2\nget a\nrollback\nget a\nbegin\nset b x y\ncommit\nkeys\ncommit\n",
+			[]string{"QUEUED (1/32)", "kv(txn)> 2\n", "kv> 1\n", "2 committed key(s): [a, b]", "ERR no transaction", "1 transaction(s) committed"}},
+	}
+	tmp := t.TempDir()
+	animaBin := buildCLI(t, tmp)
+	for _, c := range cases {
+		t.Run(c.file, func(t *testing.T) {
+			src := filepath.Join("..", "examples", c.file)
+			nativeBin := filepath.Join(tmp, strings.TrimSuffix(c.file, ".anm"))
+			if out, err := exec.Command(animaBin, "build", "-o", nativeBin, src).CombinedOutput(); err != nil {
+				t.Fatalf("anima build failed: %v\n%s", err, out)
+			}
+			outs := map[string]string{}
+			for name, cmd := range map[string]*exec.Cmd{"VM": exec.Command(animaBin, "run", src), "native": exec.Command(nativeBin)} {
+				cmd.Stdin = strings.NewReader(c.in)
+				var out bytes.Buffer
+				cmd.Stdout = &out
+				cmd.Stderr = &out
+				if err := cmd.Run(); err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, out.String())
+				}
+				outs[name] = out.String()
+			}
+			if outs["VM"] != outs["native"] {
+				t.Fatalf("VM and native differ:\nVM:\n%s\nnative:\n%s", outs["VM"], outs["native"])
+			}
+			for _, w := range c.want {
+				if !strings.Contains(outs["VM"], w) {
+					t.Errorf("output lacks %q:\n%s", w, outs["VM"])
+				}
+			}
+		})
+	}
+}
