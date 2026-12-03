@@ -33,10 +33,26 @@ entity ModCollector:
     visited: map[str, bool]
     units: list[ModUnit]
 
+def collect_local_units_with_src(path: str, src: str, mut mc: ModCollector, fuel: ModFuel) -> Result[int, str]:
+    decreases: fuel
+    cp = loader.clean_path(path)
+    if cp in mc.visited:
+        return Ok(0)
+    mc.visited[cp] = True
+    toks = lex.lex_source(src)?
+    prog = par.parse_tokens(toks)?
+    for d in prog.decls:
+        if d.kind == "import":
+            if not loader.is_std_import(d.name):
+                if fuel == 0:
+                    return Err(f"import nesting limit exceeded at {path}")
+                imp_file = loader.resolve_local_import_path(cp, d.name)
+                _r = collect_local_units(imp_file, mut mc, fuel - 1)?
+    mc.units = mc.units.append(ModUnit(path=cp, prog=prog, toks=toks))
+    return Ok(0)
+
 def collect_local_units(path: str, mut mc: ModCollector, fuel: ModFuel) -> Result[int, str]:
     decreases: fuel
-    if fuel == 0:
-        return Err(f"import nesting limit exceeded at {path}")
     cp = loader.clean_path(path)
     if cp in mc.visited:
         return Ok(0)
@@ -47,6 +63,8 @@ def collect_local_units(path: str, mut mc: ModCollector, fuel: ModFuel) -> Resul
     for d in prog.decls:
         if d.kind == "import":
             if not loader.is_std_import(d.name):
+                if fuel == 0:
+                    return Err(f"import nesting limit exceeded at {path}")
                 imp_file = loader.resolve_local_import_path(cp, d.name)
                 _r = collect_local_units(imp_file, mut mc, fuel - 1)?
     mc.units = mc.units.append(ModUnit(path=cp, prog=prog, toks=toks))
@@ -62,9 +80,9 @@ def cmd_check(path: str) -> Result[int, str]:
     print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
     return Ok(0)
 
-def verify_loaded(path: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result[int, str]:
+def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result[int, str]:
     mc = ModCollector(visited={}, units=[])
-    _c = collect_local_units(path, mut mc, 32)?
+    _c = collect_local_units_with_src(path, entry_src, mut mc, 32)?
 
     sr = spark.verify_program(a)
     lts_ok = True
@@ -146,13 +164,14 @@ def verify_loaded(path: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result
     return Ok(0)
 
 def cmd_verify(path: str) -> Result[int, str]:
-    a = loader.load_file(path)?
+    entry_src = fs.read_text(path)?
+    a = loader.load_source(path, entry_src)?
     info = sema.check_program(a)
     if len(info.errors) > 0:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    return verify_loaded(path, a, info)
+    return verify_loaded(path, entry_src, a, info)
 
 def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
     a = loader.load_file(in_path)?
@@ -167,13 +186,14 @@ def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, st
     return Ok(0)
 
 def cmd_verify_and_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
-    a = loader.load_file(in_path)?
+    entry_src = fs.read_text(in_path)?
+    a = loader.load_source(in_path, entry_src)?
     info = sema.check_program(a)
     if len(info.errors) > 0:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    _v = verify_loaded(in_path, a, info)?
+    _v = verify_loaded(in_path, entry_src, a, info)?
     rt_hdr = fs.read_text(runtime_path)?
     c_src = cgen.emit_c(a, info, rt_hdr)?
     _w = fs.write_atomic(out_path, c_src)?
