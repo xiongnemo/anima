@@ -217,7 +217,14 @@ def parse_int_text(s: str) -> int:
                 return acc
             if acc > 100_000_000_000_000:
                 return acc
-            acc = acc * base + d
+            if base == 16:
+                acc = acc * 16 + d
+            elif base == 8:
+                acc = acc * 8 + d
+            elif base == 2:
+                acc = acc * 2 + d
+            else:
+                acc = acc * 10 + d
             i = i + 1
     return acc
 
