@@ -1,0 +1,165 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestInitFmtCheckRunTestWorkflow(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. anima init creates starter project.
+	if code := cmdInit([]string{dir}); code != 0 {
+		t.Fatalf("cmdInit failed with exit code %d", code)
+	}
+	mainPath := filepath.Join(dir, "main.anm")
+	testPath := filepath.Join(dir, "main_test.anm")
+	if _, err := os.Stat(mainPath); err != nil {
+		t.Fatalf("expected main.anm: %v", err)
+	}
+	if _, err := os.Stat(testPath); err != nil {
+		t.Fatalf("expected main_test.anm: %v", err)
+	}
+
+	// 2. Starter files must already be canonically formatted.
+	if code := cmdFmt([]string{"--check", dir}); code != 0 {
+		t.Fatalf("starter files failed `anima fmt --check` with code %d", code)
+	}
+
+	// 3. Starter main.anm must verify and run cleanly.
+	if code := cmdCheck([]string{mainPath}); code != 0 {
+		t.Fatalf("starter main.anm failed `anima check` with code %d", code)
+	}
+	if code := cmdRun([]string{mainPath}); code != 0 {
+		t.Fatalf("starter main.anm failed `anima run` with code %d", code)
+	}
+
+	// 4. Starter project must pass `anima test`.
+	if code := cmdTest([]string{"-v", dir}); code != 0 {
+		t.Fatalf("starter project failed `anima test` with code %d", code)
+	}
+
+	// 5. Re-running init without --force must not overwrite custom edits.
+	custom := "def main() -> int:\n    return 0\n"
+	if err := os.WriteFile(mainPath, []byte(custom), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdInit([]string{dir}); code != 0 {
+		t.Fatalf("second cmdInit failed: %d", code)
+	}
+	got, _ := os.ReadFile(mainPath)
+	if string(got) != custom {
+		t.Fatalf("cmdInit overwrote existing main.anm without --force")
+	}
+
+	// 6. Re-running init with --force restores starter template.
+	if code := cmdInit([]string{"--force", dir}); code != 0 {
+		t.Fatalf("cmdInit --force failed: %d", code)
+	}
+	got, _ = os.ReadFile(mainPath)
+	if string(got) != starterMainAnm {
+		t.Fatalf("cmdInit --force did not restore starter main.anm")
+	}
+}
+
+func TestFmtCheckAndWrite(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "messy.anm")
+	messy := "def add( a: int[0..10],b: int[0..10] )->int:  \n  return a + b\n"
+	if err := os.WriteFile(p, []byte(messy), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := cmdFmt([]string{"--check", p}); code == 0 {
+		t.Fatalf("expected --check to fail on unformatted file")
+	}
+	if code := cmdFmt([]string{p}); code != 0 {
+		t.Fatalf("cmdFmt write failed with code %d", code)
+	}
+	if code := cmdFmt([]string{"--check", p}); code != 0 {
+		t.Fatalf("expected --check to pass after formatting")
+	}
+	got, _ := os.ReadFile(p)
+	want := "def add(a: int[0..10], b: int[0..10]) -> int:\n    return a + b\n"
+	if string(got) != want {
+		t.Fatalf("formatted mismatch:\ngot:\n%s\nwant:\n%s", string(got), want)
+	}
+}
+
+func TestTestRunnerPassFailAndStrictVerification(t *testing.T) {
+	dir := t.TempDir()
+
+	// Passing suite with void, bool, and int tests.
+	passFile := filepath.Join(dir, "ok_test.anm")
+	passSrc := `def test_void_ok():
+    assert(2 + 2 == 4)
+
+def test_bool_ok() -> bool:
+    return True
+
+def test_int_ok() -> int:
+    return 0
+`
+	if err := os.WriteFile(passFile, []byte(passSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{passFile}); code != 0 {
+		t.Fatalf("expected ok_test.anm to pass, got code %d", code)
+	}
+
+	// Filter should run only matching test.
+	if code := cmdTest([]string{"--filter", "bool", passFile}); code != 0 {
+		t.Fatalf("expected filtered test to pass, got code %d", code)
+	}
+
+	// Failing assertion.
+	failAssert := filepath.Join(dir, "fail_assert_test.anm")
+	if err := os.WriteFile(failAssert, []byte("def test_bad():\n    assert(1 == 2)\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{failAssert}); code == 0 {
+		t.Fatalf("expected failing assertion test to return non-zero")
+	}
+
+	// Failing bool return.
+	failBool := filepath.Join(dir, "fail_bool_test.anm")
+	if err := os.WriteFile(failBool, []byte("def test_false() -> bool:\n    return False\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{failBool}); code == 0 {
+		t.Fatalf("expected False-returning test to fail")
+	}
+
+	// Strict fail-closed: SPARK overflow violation must fail BEFORE running.
+	unverified := filepath.Join(dir, "unverified_test.anm")
+	unverifiedSrc := `def overflow(a: int, b: int) -> int:
+    return a + b
+
+def test_never_runs():
+    assert(overflow(1, 2) == 3)
+`
+	if err := os.WriteFile(unverified, []byte(unverifiedSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{unverified}); code == 0 {
+		t.Fatalf("expected unverified SPARK test to fail before execution")
+	}
+
+	// Strict fail-closed: void function returning int must fail BEFORE running.
+	badVoid := filepath.Join(dir, "void_ret_test.anm")
+	if err := os.WriteFile(badVoid, []byte("def test_bad_void():\n    return 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{badVoid}); code == 0 {
+		t.Fatalf("expected void function returning int to fail")
+	}
+}
+
+func TestIndentLines(t *testing.T) {
+	got := indentLines("a\nb\n", "  ")
+	if !strings.HasPrefix(got, "  a\n  b\n") {
+		t.Fatalf("unexpected indentLines output: %q", got)
+	}
+}

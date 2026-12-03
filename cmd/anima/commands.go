@@ -1,0 +1,406 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/format"
+	"github.com/xiongnemo/anima/internal/vm"
+)
+
+const starterMainAnm = `type Score = int[0..1000]
+
+def add_bounded(a: Score, b: Score) -> int[0..2000]:
+    ensures: result == a + b
+    return a + b
+
+def main() -> int:
+    total = add_bounded(40, 2)
+    print(f"Hello, Anima! total={total}")
+    return 0
+`
+
+const starterTestAnm = `import "./main.anm" as app
+
+def test_add_bounded():
+    assert(app.add_bounded(40, 2) == 42)
+    assert(app.add_bounded(0, 1000) == 1000)
+`
+
+const starterGitignore = `# Compiled Anima native binaries and scratch C output
+/build/
+*.exe
+*.out
+`
+
+func cmdInit(args []string) int {
+	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
+	force := fsFlags.Bool("force", false, "overwrite existing starter files")
+	if err := fsFlags.Parse(args); err != nil {
+		return 1
+	}
+
+	dir := "."
+	if fsFlags.NArg() > 0 {
+		dir = fsFlags.Arg(0)
+	}
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		fmt.Fprintf(os.Stderr, "init: failed to create directory %q: %v\n", dir, err)
+		return 1
+	}
+
+	files := []struct {
+		name    string
+		content string
+	}{
+		{"main.anm", starterMainAnm},
+		{"main_test.anm", starterTestAnm},
+		{".gitignore", starterGitignore},
+	}
+
+	created := 0
+	for _, f := range files {
+		p := filepath.Join(dir, f.name)
+		if !*force {
+			if _, err := os.Stat(p); err == nil {
+				fmt.Printf("skip   %s (already exists; pass --force to overwrite)\n", p)
+				continue
+			}
+		}
+		if err := os.WriteFile(p, []byte(f.content), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "init: failed to write %s: %v\n", p, err)
+			return 1
+		}
+		fmt.Printf("create %s\n", p)
+		created++
+	}
+
+	fmt.Printf("\nInitialized Anima project in %s (%d file(s) written).\n", dir, created)
+	fmt.Println("Next steps:")
+	if dir != "." {
+		fmt.Printf("  cd %s\n", dir)
+	}
+	fmt.Println("  anima check main.anm")
+	fmt.Println("  anima run main.anm")
+	fmt.Println("  anima test")
+	return 0
+}
+
+func cmdFmt(args []string) int {
+	fsFlags := flag.NewFlagSet("fmt", flag.ContinueOnError)
+	checkOnly := fsFlags.Bool("check", false, "exit with non-zero status if any file is not formatted")
+	toStdout := fsFlags.Bool("stdout", false, "write formatted output to stdout instead of modifying files")
+	_ = fsFlags.Bool("w", true, "write formatted result back to source files (default)")
+	if err := fsFlags.Parse(args); err != nil {
+		return 1
+	}
+
+	targets := fsFlags.Args()
+	if len(targets) == 0 {
+		targets = []string{"."}
+	}
+
+	// Special case: read from stdin when target is "-"
+	if len(targets) == 1 && targets[0] == "-" {
+		raw, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fmt: read stdin: %v\n", err)
+			return 1
+		}
+		formatted, err := format.Format("<stdin>", string(raw))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fmt: %v\n", err)
+			return 1
+		}
+		if *checkOnly {
+			if formatted != string(raw) {
+				fmt.Println("<stdin>")
+				return 1
+			}
+			return 0
+		}
+		fmt.Print(formatted)
+		return 0
+	}
+
+	files, err := collectAnmFiles(targets, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fmt: %v\n", err)
+		return 1
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "fmt: no .anm files found")
+		return 1
+	}
+
+	unformatted := 0
+	hadErr := false
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fmt: %s: %v\n", f, err)
+			hadErr = true
+			continue
+		}
+		orig := string(raw)
+		formatted, err := format.Format(f, orig)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fmt: %s: %v\n", f, err)
+			hadErr = true
+			continue
+		}
+		if *toStdout {
+			fmt.Print(formatted)
+			continue
+		}
+		if formatted == orig {
+			continue
+		}
+		if *checkOnly {
+			fmt.Println(f)
+			unformatted++
+			continue
+		}
+		if err := os.WriteFile(f, []byte(formatted), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "fmt: write %s: %v\n", f, err)
+			hadErr = true
+			continue
+		}
+		fmt.Println(f)
+	}
+
+	if hadErr {
+		return 1
+	}
+	if *checkOnly && unformatted > 0 {
+		fmt.Fprintf(os.Stderr, "%d file(s) need formatting\n", unformatted)
+		return 1
+	}
+	return 0
+}
+
+func cmdTest(args []string) int {
+	fsFlags := flag.NewFlagSet("test", flag.ContinueOnError)
+	verbose := fsFlags.Bool("v", false, "print verbose output for every test")
+	filter := fsFlags.String("filter", "", "only run test functions containing this substring")
+	seed := fsFlags.Int64("seed", 42, "deterministic VM PRNG seed")
+	if err := fsFlags.Parse(args); err != nil {
+		return 1
+	}
+
+	targets := fsFlags.Args()
+	if len(targets) == 0 {
+		targets = []string{"."}
+	}
+
+	files, err := collectAnmFiles(targets, true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "test: %v\n", err)
+		return 1
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "test: no *_test.anm files found")
+		return 1
+	}
+
+	totalPassed := 0
+	totalFailed := 0
+	startAll := time.Now()
+
+	for _, file := range files {
+		fileStart := time.Now()
+		res, err := runFrontendAndVerify(file)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL  %s (%s)\n      %v\n", file, time.Since(fileStart).Round(time.Millisecond), err)
+			totalFailed++
+			continue
+		}
+		if !res.AllOK() {
+			fmt.Fprintf(os.Stderr, "FAIL  %s (%s) — formal verification failed\n", file, time.Since(fileStart).Round(time.Millisecond))
+			for _, e := range res.sparkRep.Errors() {
+				fmt.Fprintf(os.Stderr, "      %s\n", e)
+			}
+			for _, e := range res.ltsRep.Errors() {
+				fmt.Fprintf(os.Stderr, "      %s\n", e)
+			}
+			for _, e := range res.petriRep.Errors() {
+				fmt.Fprintf(os.Stderr, "      %s\n", e)
+			}
+			for _, e := range res.relRep.Errors() {
+				fmt.Fprintf(os.Stderr, "      %s\n", e)
+			}
+			for _, e := range res.distRep.Errors() {
+				fmt.Fprintf(os.Stderr, "      %s\n", e)
+			}
+			totalFailed++
+			continue
+		}
+
+		compiled, err := vm.Compile(res.info, res.src, true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "FAIL  %s — bytecode compile error: %v\n", file, err)
+			totalFailed++
+			continue
+		}
+
+		// Discover top-level zero-parameter `def test_*` functions defined in this file
+		// (skipping functions flattened from imported modules).
+		cleanFile := filepath.Clean(file)
+		var testFuncs []string
+		hasMain := false
+		for _, decl := range res.info.Program.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if fn.Span.File != "" && filepath.Clean(fn.Span.File) != cleanFile {
+				continue
+			}
+			if fn.Name == "main" {
+				hasMain = true
+			}
+			if strings.HasPrefix(fn.Name, "test_") && len(fn.Params) == 0 {
+				if *filter == "" || strings.Contains(fn.Name, *filter) {
+					testFuncs = append(testFuncs, fn.Name)
+				}
+			}
+		}
+
+		if len(testFuncs) == 0 {
+			if *filter != "" {
+				continue
+			}
+			// Verification-only (or main-based) test file.
+			if hasMain {
+				var outBuf bytes.Buffer
+				machine := vm.NewVM(compiled, vm.RunOptions{Seed: *seed, Stdout: &outBuf})
+				val, rerr := machine.Run()
+				if rerr != nil || (val.Kind == vm.ValInt && val.Int != 0) {
+					fmt.Fprintf(os.Stderr, "FAIL  %s::main (%s)\n", file, time.Since(fileStart).Round(time.Millisecond))
+					if rerr != nil {
+						fmt.Fprintf(os.Stderr, "      runtime error: %v\n", rerr)
+					} else {
+						fmt.Fprintf(os.Stderr, "      main() returned non-zero status %d\n", val.Int)
+					}
+					if outBuf.Len() > 0 {
+						fmt.Fprint(os.Stderr, indentLines(outBuf.String(), "      "))
+					}
+					totalFailed++
+					continue
+				}
+				if *verbose && outBuf.Len() > 0 {
+					fmt.Print(indentLines(outBuf.String(), "      "))
+				}
+			}
+			fmt.Printf("PASS  %s (%s)\n", file, time.Since(fileStart).Round(time.Millisecond))
+			totalPassed++
+			continue
+		}
+
+		for _, fnName := range testFuncs {
+			tStart := time.Now()
+			var outBuf bytes.Buffer
+			machine := vm.NewVM(compiled, vm.RunOptions{Seed: *seed, Stdout: &outBuf})
+			val, rerr := machine.CallFunction(fnName)
+			failedReason := ""
+			if rerr != nil {
+				failedReason = rerr.Error()
+			} else if val.Kind == vm.ValBool && !val.Bool {
+				failedReason = "returned False"
+			} else if val.Kind == vm.ValInt && val.Int != 0 {
+				failedReason = fmt.Sprintf("returned non-zero int %d", val.Int)
+			}
+
+			elapsed := time.Since(tStart).Round(time.Millisecond)
+			if failedReason != "" {
+				fmt.Fprintf(os.Stderr, "FAIL  %s::%s (%s)\n      %s\n", file, fnName, elapsed, failedReason)
+				if outBuf.Len() > 0 {
+					fmt.Fprint(os.Stderr, indentLines(outBuf.String(), "      "))
+				}
+				totalFailed++
+			} else {
+				fmt.Printf("PASS  %s::%s (%s)\n", file, fnName, elapsed)
+				if *verbose && outBuf.Len() > 0 {
+					fmt.Print(indentLines(outBuf.String(), "      "))
+				}
+				totalPassed++
+			}
+		}
+	}
+
+	elapsedAll := time.Since(startAll).Round(time.Millisecond)
+	if totalFailed > 0 {
+		fmt.Fprintf(os.Stderr, "\nFAIL: %d passed, %d failed (%s)\n", totalPassed, totalFailed, elapsedAll)
+		return 1
+	}
+	fmt.Printf("\nPASS: %d passed, 0 failed (%s)\n", totalPassed, elapsedAll)
+	return 0
+}
+
+func collectAnmFiles(targets []string, testsOnly bool) ([]string, error) {
+	seen := make(map[string]bool)
+	var out []string
+	add := func(p string) {
+		clean := filepath.Clean(p)
+		if !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+
+	for _, t := range targets {
+		info, err := os.Stat(t)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			if !strings.HasSuffix(t, ".anm") {
+				return nil, fmt.Errorf("%q is not an .anm file", t)
+			}
+			add(t)
+			continue
+		}
+		err = filepath.WalkDir(t, func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() {
+				base := d.Name()
+				if path != t && (base == ".git" || base == "node_modules" || base == "vendor" || base == "build" || base == "dist") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if testsOnly {
+				if strings.HasSuffix(d.Name(), "_test.anm") {
+					add(path)
+				}
+			} else if strings.HasSuffix(d.Name(), ".anm") {
+				add(path)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func indentLines(s, prefix string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = prefix + l
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
