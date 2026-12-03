@@ -88,10 +88,10 @@ func TestE2EInteractiveExamplesParity(t *testing.T) {
 		file, in string
 		want     []string
 	}{
-		{"elevator.anm", "call 3\n7\nstatus\nfoo\nquit\n",
-			[]string{"doors open at floor 7", "floor=7 door=1 trips=2", "unknown command: foo", "2 trip(s) served"}},
-		{"txn_kv.anm", "set a 1\nbegin\nset a 2\nget a\nrollback\nget a\nbegin\nset b x y\ncommit\nkeys\ncommit\n",
-			[]string{"QUEUED (1/32)", "kv(txn)> 2\n", "kv> 1\n", "2 committed key(s): [a, b]", "ERR no transaction", "1 transaction(s) committed"}},
+		{"elevator.anm", "call 3\nnul\x00\n7\nstatus\nfoo\nquit\n",
+			[]string{"text holds a NUL", "doors open at floor 7", "floor=7 door=1 trips=2", "unknown command: foo", "2 trip(s) served"}},
+		{"txn_kv.anm", "set a 1\nbegin\nset a 2\nget a\nrollback\nget a\nbegin\nset b x y\ncommit\nkeys\ncommit\nnul\x00\nset c   lead\nget c\n",
+			[]string{"QUEUED (1/32)", "kv(txn)> 2\n", "kv> 1\n", "2 committed key(s): [a, b]", "ERR no transaction", "ERR text holds a NUL", "kv>   lead\n", "1 transaction(s) committed"}},
 	}
 	tmp := t.TempDir()
 	animaBin := buildCLI(t, tmp)

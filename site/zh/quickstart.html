@@ -568,9 +568,12 @@ def main() -&gt; int:  # 程序入口
                     running = False  # 结束循环
                 elif line != "":  # 其他非空输入
                     print(f"  unknown command: {line} (try help)")  # 提示未知命令
-            Err(e) -&gt;  # stdin 已关闭（Ctrl-D）、含 NUL 字节或单行过长
-                print(f"\nbye ({e})")  # 说明原因
-                running = False  # 结束循环
+            Err(e) -&gt;  # 输入出错
+                if e == "end of input":  # stdin 已关闭（Ctrl-D）
+                    print(f"\nbye ({e})")  # 说明原因
+                    running = False  # 结束循环
+                else:
+                    print(f"  {e}")  # 含 NUL 字节或单行过长：跳过这一行
         turns = turns + 1  # 计数本轮
     print(f"{car.trips} trip(s) served")  # 汇总
     return 0  # 成功</code></pre>
