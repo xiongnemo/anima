@@ -1166,6 +1166,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
             if tk_kind(toks, p, hi) == "(":
                 p = safe_add(p, 1)
                 rcount = parse_int_text(tk_text(toks, p, hi))
+                if rcount <= 0:
+                    if da.err == "":
+                        da.err = f"invalid role count for {rname}"
+                    return 0
                 p = safe_add(p, 1)
                 if tk_kind(toks, p, hi) == ")":
                     p = safe_add(p, 1)
