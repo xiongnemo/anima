@@ -1,14 +1,16 @@
 # dining_philosophers_safe.anm — Asymmetric Deadlock-Free Solution
 
+# FSP/LTS process for one fork: it can be picked up and put down.
 machine Fork:
     state Free:
         on get -> Taken
     state Taken:
         on put -> Free
 
+# Picks up the left fork first, then the right one.
 machine Philosopher:
     state Thinking:
-        on left.get -> HoldLeft
+        on left.get -> HoldLeft  # `left.get` = synchronise with the `get` event of the fork bound to `left`
     state HoldLeft:
         on right.get -> Eating
     state Eating:
@@ -16,6 +18,7 @@ machine Philosopher:
     state PutRight:
         on right.put -> Thinking
 
+# Picks up the right fork first; breaking the symmetry removes the circular wait.
 machine AsymmetricPhilosopher:
     state Thinking:
         on right.get -> HoldRight
@@ -26,20 +29,23 @@ machine AsymmetricPhilosopher:
     state PutLeft:
         on left.put -> Thinking
 
+# Progress (no starvation): each philosopher eats infinitely often.
 progress P0Eats = {p0.get}
 progress P1Eats = {p1.get}
 
+# Compose two forks and two philosophers and model-check the product.
 system SafeDiners:
     compose:
         f0: Fork
         f1: Fork
-        p0: Philosopher(left=f0, right=f1)
+        p0: Philosopher(left=f0, right=f1)  # bind the process parameters to concrete fork instances
         p1: AsymmetricPhilosopher(left=f1, right=f0)
     check:
         deadlock_free
         satisfies P0Eats
         satisfies P1Eats
 
+# Reached only after the LTS kernel proves deadlock freedom and both progress properties.
 def main() -> int:
     print("SafeDiners verified: asymmetric lock ordering eliminates circular wait")
     return 0

@@ -2,18 +2,22 @@
 # Proves mutual exclusion between two independent readers and a writer,
 # deadlock freedom, fair reader & writer progress, and FLTL response.
 
+# FSP/LTS process for a reader; it is instantiated twice and relabelled in the system.
 machine Reader:
     state Idle:
         on reader_enter -> Reading
     state Reading:
         on reader_exit -> Idle
 
+# FSP/LTS process for the single writer.
 machine Writer:
     state Idle:
         on writer_enter -> Writing
     state Writing:
         on writer_exit -> Idle
 
+# Lock monitor: up to 2 concurrent readers or 1 writer, never both. The `turn`
+# and `*_used` control variables make it fair so neither side starves.
 monitor FairRWLock:
     readers: control int[0..2] = 0
     writing: control int[0..1] = 0
@@ -25,7 +29,7 @@ monitor FairRWLock:
     state Ready:
         invariant: writing == 0 or readers == 0
 
-        on r1_enter when writing == 0 and readers < 2 and turn == 0 and r1_used == 0 -> Ready:
+        on r1_enter when writing == 0 and readers < 2 and turn == 0 and r1_used == 0 -> Ready:  # `when` = guard; the event is only enabled while it holds
             readers = readers + 1
             r1_used = 1
         on r1_exit when readers > 0 -> Ready:
@@ -47,6 +51,7 @@ monitor FairRWLock:
             r2_used = 0
             turn = 0
 
+# Safety property: readers (0..2) and the writer are never inside at the same time.
 property ReadWriteSafety:
     state Idle:
         on r1_enter -> Reading1
@@ -63,12 +68,14 @@ property ReadWriteSafety:
     state Writing:
         on writer_exit -> Idle
 
+# Progress: both readers and the writer get in infinitely often.
 progress ReaderProgress = {r1_enter, r2_enter}
 progress WriterProgress = {writer_enter}
 
+# Compose 2 readers, 1 writer and the lock; check safety, fairness and LTL response.
 system FairReadersWriters:
     compose:
-        r1: Reader / {reader_enter -> r1_enter, reader_exit -> r1_exit}
+        r1: Reader / {reader_enter -> r1_enter, reader_exit -> r1_exit}  # `/ {a -> b}` relabels event a of this instance to b
         r2: Reader / {reader_enter -> r2_enter, reader_exit -> r2_exit}
         w1: Writer
         lock: FairRWLock
@@ -81,6 +88,7 @@ system FairReadersWriters:
         ltl: always (r2_enter -> eventually r2_exit)
         ltl: always (writer_enter -> eventually writer_exit)
 
+# Reached only after the LTS kernel proves every check above.
 def main() -> int:
     print("ReadersWriters verified: ReadWriteSafety + DeadlockFree + Fair Progress + LTL")
     return 0

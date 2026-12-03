@@ -4,30 +4,34 @@
 # predicates (one, lone, no), set equality (==), multi-variable quantifiers,
 # and bounded relational SAT solving with run + assert.
 
+# Signatures for the bounded relational model.
 entity File:
     name: str
 
 entity Dir:
     name: str
-    rel subdirs -> 0..* Dir
+    rel subdirs -> 0..* Dir  # `rel` declares a relation with a multiplicity (here: zero or more)
     rel files -> 0..* File
 
+# Alloy-style model: facts are assumed, asserts are checked for every instance
+# within the scopes below, and `run` must find at least one instance.
 model FileSystem:
-    scope Dir = 4
+    scope Dir = 4  # search all instances with at most 4 Dirs
     scope File = 4
 
     fact AcyclicDirs: acyclic(Dir.subdirs)
-    fact SingleParentDir: forall d: Dir => lone(d.~subdirs)
-    fact UniqueRoot: one r: Dir => forall d: Dir => d in r.*subdirs
+    fact SingleParentDir: forall d: Dir => lone(d.~subdirs)  # `~r` = transpose (parents), `lone` = zero or one
+    fact UniqueRoot: one r: Dir => forall d: Dir => d in r.*subdirs  # `*r` = reflexive-transitive closure
     fact EveryFileOwnedOnce: forall f: File => one(f.~files)
 
-    assert NoDirContainsSelf: forall d: Dir => d not in d.^subdirs
+    assert NoDirContainsSelf: forall d: Dir => d not in d.^subdirs  # `^r` = transitive closure (all descendants)
     assert RootHasNoParent: forall r: Dir => (r.*subdirs == Dir => no(r.~subdirs))
     assert RootReachesAllFiles: forall r: Dir => (no(r.~subdirs) => forall f: File => f in r.*subdirs.files)
     assert DisjointSubtrees: forall a, b: Dir => (a != b => no(a.subdirs & b.subdirs))
 
-    run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files
+    run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files  # guards against vacuous facts: a nested file must be possible
 
+# Reached only after the relational kernel has proved every assert.
 def main() -> int:
     print("Alloy FileSystem verified: Acyclic + UniqueRoot + DisjointSubtrees + FileOwnership")
     return 0

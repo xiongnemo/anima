@@ -6,18 +6,23 @@
 #   4. Petri Workflow Net (Sound + 1-Safe + Short-Circuit L4-Live)
 #   5. Runnable main() executing identical verified logic on VM & Native ELF
 
+# Refinement types for balances and single transaction amounts.
 type Money    = int[0..1_000_000]
 type TxAmount = int[1..10_000]
 
+# An account; the invariant caps balance + escrow.
 entity Account:
     balance: Money
     escrow:  Money
     invariant: balance + escrow <= 1_000_000
 
+# An order that references exactly one buying account.
 entity LedgerOrder:
     amount: TxAmount
-    rel buyer -> 1 Account
+    rel buyer -> 1 Account  # `rel` with multiplicity 1 = exactly one
 
+# External audit log (UML port). The protocol is a typestate: open before
+# writing, close afterwards. Calls in the wrong order are rejected statically.
 port AuditLog:
     protocol:
         state Closed:
@@ -25,19 +30,21 @@ port AuditLog:
         state Open:
             on write_entry -> Open
             on close_log -> Closed
-    extern def open_log()
+    extern def open_log()  # implemented outside Anima (host runtime)
     extern def write_entry(amt: TxAmount, ok: bool)
     extern def close_log()
 
+# Move amt into escrow. SPARK proves money is conserved and no field overflows.
 def lock_funds(mut acc: Account, amt: TxAmount) -> bool:
     requires: acc.balance + acc.escrow <= 990_000
-    ensures:  acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    ensures:  acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # old(e) = value of e on entry
     if acc.balance >= amt:
         acc.balance = acc.balance - amt
         acc.escrow = acc.escrow + amt
         return True
     return False
 
+# FSP/LTS monitor for the vault lock; per-state invariants tie `writers` to the state.
 monitor VaultMutex:
     writers: control int[0..1] = 0
 
@@ -51,17 +58,21 @@ monitor VaultMutex:
         on release -> Unlocked:
             writers = 0
 
+# Safety property: acquire and release must strictly alternate.
 property MutualExclusion:
     state Safe:
         on acquire -> InCritical
     state InCritical:
         on release -> Safe
 
+# Progress: the lock is released infinitely often (no one holds it forever).
 progress MustReleaseLock = {release}
 
+# Petri/WF-Net: lock funds, then commit the vault and write the audit log in
+# parallel. Proved sound (always reaches done), 1-safe, and free of slot leaks.
 workflow HandleOrder(mut acc: Account, amt: TxAmount) -> bool:
     verify: sound, 1_safe
-    pool verifier_slot: int[0..2] = 2
+    pool verifier_slot: int[0..2] = 2  # counting resource: every acquire must be released
 
     start -> check_and_lock:
         ok = False
@@ -74,21 +85,22 @@ workflow HandleOrder(mut acc: Account, amt: TxAmount) -> bool:
 
     fork parallel_settle:
         branch commit_vault:
-            sync VaultMutex.acquire
+            sync VaultMutex.acquire  # synchronise with the monitor's acquire event
             sync VaultMutex.release
         branch risk_audit:
             acquire verifier_slot
-            call AuditLog.open_log()
+            call AuditLog.open_log()  # port call, checked against AuditLog's typestate
             call AuditLog.write_entry(amt, True)
             call AuditLog.close_log()
             release verifier_slot
-    join settle_done
+    join settle_done  # waits for both branches
 
     step finalize_ok after settle_done -> done:
         return True
     step reject_tx -> done:
         return False
 
+# Two concurrent workflow instances sharing one mutex, model-checked together.
 system EscrowCluster:
     compose:
         worker_a: HandleOrder
@@ -98,8 +110,9 @@ system EscrowCluster:
         deadlock_free
         satisfies MutualExclusion
         satisfies MustReleaseLock
-        ltl: always (worker_a.acquire -> eventually worker_a.release)
+        ltl: always (worker_a.acquire -> eventually worker_a.release)  # LTL liveness: every acquire is eventually followed by a release
 
+# One order that succeeds and one that exceeds the balance; the exit code checks both.
 def main() -> int:
     acc = Account(balance=1000, escrow=0)
     ord1 = LedgerOrder(amount=250, buyer=acc)

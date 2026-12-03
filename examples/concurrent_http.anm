@@ -12,29 +12,37 @@
 import std.socket as sock
 import std.concurrent as conc
 
+# Refined counters: at most 4 connections per run, and a TCP port number.
 type Count = int[0..4]
 type PortNum = int[0..65535]
 
+# The fixed HTTP response body every worker sends.
 def response() -> str:
     return "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nhello from anima\n"
 
+# Serve one request on a borrowed connection. `?` returns early on Err; the
+# caller still owns the connection, so the early exit cannot leak it.
 def respond(conn: sock.TcpStream) -> Result[int, str]:
-    req = conn.recv_text(4096)?
+    req = conn.recv_text(4096)?  # `?` propagates Err to the caller
     _ = conn.send_text(response())?
     return Ok(len(req))
 
+# Worker body. `own` takes ownership: this function must close the connection
+# on every path, and the caller can no longer use it after the move.
 def handle(own conn: sock.TcpStream) -> bool:
     served = respond(conn)
-    conn.close()
+    conn.close()  # the typestate checker rejects any path that skips this
     match served:
         Ok(n) -> return True
         Err(e) -> return False
     return False
 
+# Client side of one request, again on a borrowed connection.
 def exchange(conn: sock.TcpStream) -> Result[str, str]:
     _ = conn.send_text("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
     return conn.recv_text(4096)
 
+# One client: connect, exchange, close, and compare the reply.
 def fetch(port: PortNum) -> bool:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -46,33 +54,36 @@ def fetch(port: PortNum) -> bool:
         Err(e) -> return False
     return False
 
+# Convert a client result into 0/1; the postcondition keeps the sum within Count.
 def tally(ok: bool) -> Count:
     ensures: result <= 1
     if ok:
         return 1
     return 0
 
+# Accept exactly 4 connections, handing each one to the worker pool, while 4
+# client tasks on a second pool hit the server concurrently.
 def serve(ln: sock.TcpListener, port: PortNum) -> str:
     workers = conc.ThreadPool(4, 8)
     clients = conc.ThreadPool(4, 8)
-    c1 = clients.submit(() => fetch(port))
+    c1 = clients.submit(() => fetch(port))  # submit returns a future; the lambda runs on a pool thread
     c2 = clients.submit(() => fetch(port))
     c3 = clients.submit(() => fetch(port))
     c4 = clients.submit(() => fetch(port))
 
     accepted: Count = 0
     round: Count = 0
-    while round < 4:
-        invariant: accepted <= round
-        decreases: 4 - round
+    while round < 4:  # bounded accept loop
+        invariant: accepted <= round  # loop invariant proved by SPARK
+        decreases: 4 - round  # termination measure
         match ln.accept(timeout_ms=3000):
             Ok(conn) ->
-                _ = workers.submit(() => handle(own conn))
+                _ = workers.submit(() => handle(own conn))  # `own conn` moves the connection into the worker thread
                 accepted += 1
             Err(e) -> print(f"accept failed: {e}")
         round += 1
 
-    r1 = c1.await()
+    r1 = c1.await()  # block until the client future completes
     r2 = c2.await()
     r3 = c3.await()
     r4 = c4.await()
@@ -81,6 +92,7 @@ def serve(ln: sock.TcpListener, port: PortNum) -> str:
     workers.shutdown()
     return f"accepted={accepted} ok={ok}"
 
+# Listen on an ephemeral port, serve the 4 requests, and close the listener.
 def main() -> int:
     match sock.listen_tcp("127.0.0.1", 0):
         Ok(ln) ->

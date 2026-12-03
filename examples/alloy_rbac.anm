@@ -3,6 +3,7 @@
 # reverse navigation (.~roles, .~perms), subset checks, cardinality predicates
 # (some), and bounded relational instance generation.
 
+# Signatures: permissions, roles with an inheritance hierarchy, and users.
 entity Perm:
     code: str
 
@@ -13,23 +14,25 @@ entity Role:
 
 entity User:
     handle: str
-    rel roles -> 1..* Role
+    rel roles -> 1..* Role  # every user has at least one role
 
+# Bounded relational model of role-based access control.
 model RBAC:
     scope User = 3
     scope Role = 4
     scope Perm = 4
 
     fact AcyclicHierarchy: acyclic(Role.inherits)
-    fact EveryPermAssigned: forall p: Perm => some(p.~perms)
+    fact EveryPermAssigned: forall p: Perm => some(p.~perms)  # `some` = at least one role grants this permission
 
     assert NoSelfInheritance: forall r: Role => r not in r.^inherits
-    assert EffectivePermsIncludeDirect: forall u: User => u.roles.perms subset u.roles.*inherits.perms
-    assert ReverseRoleMatch: forall u: User => forall r: Role => (r in u.roles <=> u in r.~roles)
+    assert EffectivePermsIncludeDirect: forall u: User => u.roles.perms subset u.roles.*inherits.perms  # `subset` = set inclusion
+    assert ReverseRoleMatch: forall u: User => forall r: Role => (r in u.roles <=> u in r.~roles)  # `<=>` = logical equivalence
     assert InheritanceSound: forall u: User => forall r: Role => (r in u.roles.*inherits => r.perms subset u.roles.*inherits.perms)
 
-    run TransitiveGrant: exists u: User => exists p: Perm => p in u.roles.^inherits.perms and p not in u.roles.perms
+    run TransitiveGrant: exists u: User => exists p: Perm => p in u.roles.^inherits.perms and p not in u.roles.perms  # an instance where a permission comes only through inheritance must exist
 
+# Reached only after the relational kernel has proved every assert.
 def main() -> int:
     print("Alloy RBAC verified: AcyclicHierarchy + EffectivePerms + TransitiveGrant")
     return 0

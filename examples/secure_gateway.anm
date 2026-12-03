@@ -6,21 +6,25 @@ import std.json as json
 import std.bytes as bytes
 import std.crypto as crypto
 
+# Refinement types and a sum type describing the outcome of fetching quotes.
 type PortNum = int[0..65535]
 type Score   = int[0..100]
-type FetchState = Fresh(score: Score) | Cached(score: Score) | Degraded
+type FetchState = Fresh(score: Score) | Cached(score: Score) | Degraded  # algebraic data type: three variants, one without payload
 
+# A quote from one upstream provider; the invariant bounds the weighted score.
 entity UpstreamQuote:
     provider: str
     score: Score
     weight: int[1..10]
     invariant: score * weight <= 1000
 
-def aggregate_quotes(quotes: list[UpstreamQuote, cap=8]) -> FetchState:
+# Average the usable quotes. The pipeline is bounded by `cap=8`, and the match
+# guard `n >= 1` is what lets SPARK prove the division cannot divide by zero.
+def aggregate_quotes(quotes: list[UpstreamQuote, cap=8]) -> FetchState:  # `cap=8` = statically bounded list length
     valid = quotes |> filter(q => q.score >= 10)
     match len(valid):
         0 -> return Degraded
-        n if n >= 1 ->
+        n if n >= 1 ->  # match arm with a guard
             total = valid |> map(q => q.score) |> fold(0, (a, b) => a + b)
             return Fresh(score=total / n)
 
@@ -29,23 +33,28 @@ def ping(conn: sock.TcpStream) -> Result[str, str]:
     _ = conn.send_text("PING")?
     return conn.recv_text(128)
 
+# Client: owns the connection, so it must close it before returning.
 def run_tcp_client(port: PortNum) -> Result[str, str]:
-    conn = sock.connect_tcp("127.0.0.1", port)?
+    conn = sock.connect_tcp("127.0.0.1", port)?  # `?` is safe here: nothing is owned yet if connect fails
     reply = ping(conn)
     conn.close()
     return reply
 
+# Server side of one exchange on a borrowed connection.
 def echo(conn: sock.TcpStream) -> Result[str, str]:
     msg = conn.recv_text(128)?
     _ = conn.send_text("ACK:" + msg)?
     return Ok(msg)
 
+# Accept one connection, echo once, and close it.
 def handle_echo_server(ln: sock.TcpListener) -> Result[str, str]:
     conn = ln.accept(timeout_ms=3000)?
     msg = echo(conn)
     conn.close()
     return msg
 
+# End-to-end demo: JSON decoding into a verified entity, ADT match, byte views,
+# constant-time HMAC, and a loopback TCP exchange on a thread pool.
 def main() -> int:
     # 1. Functional pipeline + SMT-verified division + exhaustive ADT match
     raw_inputs = [
@@ -54,8 +63,8 @@ def main() -> int:
         "{\"provider\":\"beta\",\"score\":100,\"weight\":10}"
     ]
     decoded = raw_inputs
-        |> map(raw => json.decode[UpstreamQuote](raw))
-        |> filter_ok()
+        |> map(raw => json.decode[UpstreamQuote](raw))  # decode into the entity; invalid input or a broken invariant gives Err
+        |> filter_ok()  # keep only the Ok values (the "rogue" quote is dropped)
     state = aggregate_quotes(decoded)
     badge = match state:
         Fresh(s) -> f"fresh:{s}"
@@ -64,10 +73,10 @@ def main() -> int:
 
     # 2. Safe ByteView + OpenSSL constant-time HMAC
     hdr = bytes.from_hex("cafe005a")
-    magic = hdr.read_u16_be(0)
+    magic = hdr.read_u16_be(0)  # bounds-checked read from the ByteView
     mac1 = crypto.hmac_sha256("gateway-secret", badge)
     mac2 = crypto.hmac_sha256("gateway-secret", badge)
-    if not crypto.constant_time_eq(mac1, mac2):
+    if not crypto.constant_time_eq(mac1, mac2):  # timing-safe comparison of MACs
         return 2
 
     # 3. Typestate-verified loopback TCP socket + ThreadPool client
