@@ -371,7 +371,7 @@ def main() -> int:
                     if g.player == 0:
                         print("  out of chips")
                         running = False
-                    if g.house == 0:
+                    if g.house < 2:  # house cannot cover even a 1-chip bet at 3:2
                         print("  you broke the bank!")
                         running = False
                 elif line == "chips":
