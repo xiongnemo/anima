@@ -143,14 +143,14 @@ def test_int_ok() -> int:
 
 	// Returning Err(...) from test_* or main() must fail.
 	failErrFn := filepath.Join(dir, "fail_err_fn_test.anm")
-	if err := os.WriteFile(failErrFn, []byte("def test_err() -> Result[int, string]:\n    return Err(\"boom\")\n"), 0644); err != nil {
+	if err := os.WriteFile(failErrFn, []byte("def test_err() -> Result[int, str]:\n    return Err(\"boom\")\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if code := cmdTest([]string{failErrFn}); code == 0 {
 		t.Fatalf("expected Err-returning test function to fail")
 	}
 	failErrMain := filepath.Join(dir, "fail_err_main_test.anm")
-	if err := os.WriteFile(failErrMain, []byte("def main() -> Result[int, string]:\n    return Err(\"boom\")\n"), 0644); err != nil {
+	if err := os.WriteFile(failErrMain, []byte("def main() -> Result[int, str]:\n    return Err(\"boom\")\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	if code := cmdTest([]string{failErrMain}); code == 0 {
