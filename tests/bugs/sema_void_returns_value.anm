@@ -1,0 +1,4 @@
+# A function with no return type annotation (void) must not return a value.
+def main():
+    print("Hello, World!")
+    return 0

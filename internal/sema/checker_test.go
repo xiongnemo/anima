@@ -1700,6 +1700,23 @@ def f(xs: list[int]) -> str:
 `,
 			want: "",
 		},
+		{
+			name: "void function cannot return an int",
+			src: `def main():
+    print("Hello, World!")
+    return 0
+`,
+			want: "cannot return value of type int[0..0] from void function",
+		},
+		{
+			name: "void function may use bare return",
+			src: `def f(x: int):
+    if x > 0:
+        return
+    print("x")
+`,
+			want: "",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

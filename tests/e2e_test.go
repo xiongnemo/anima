@@ -169,6 +169,7 @@ func TestE2ENegativeBugSuiteAndDeterministicReplay(t *testing.T) {
 		{"../tests/bugs/sema_untyped_channel_value.anm", "!= on a value of unknown type"},
 		{"../tests/bugs/sema_unknown_value_in_typed_variable.anm", "cannot be given a value of unknown type"},
 		{"../tests/bugs/sema_void_value_in_typed_variable.anm", "holds what a function with no return type gives"},
+		{"../tests/bugs/sema_void_returns_value.anm", "cannot return value of type int[0..0] from void function"},
 		{"../tests/bugs/sema_bare_option_payload.anm", "cannot assign unknown to k (int)"},
 		{"../tests/bugs/sema_handle_element_type.anm", "expects conc.Channel[int], got conc.Channel[int[1..9]]"},
 		{"../tests/bugs/sema_open_type_assigned_in_branch.anm", "declare the type of o where it is first assigned"},
