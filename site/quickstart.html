@@ -39,9 +39,10 @@
         <li><a href="#pipelines">4. Result, Match &amp; Pipelines</a></li>
         <li><a href="#concurrency">5. Concurrency (FSP / LTS)</a></li>
         <li><a href="#workflows">6. Sound Workflows (Petri)</a></li>
-        <li><a href="#models-protocols">7. Alloy &amp; Protocols</a></li>
-        <li><a href="#modules-tools">8. Modules, UML &amp; Studio</a></li>
-        <li><a href="#next">9. Next Steps</a></li>
+        <li><a href="#all-three">7. All Three Kernels: TCP Connection</a></li>
+        <li><a href="#models-protocols">8. Alloy &amp; Protocols</a></li>
+        <li><a href="#modules-tools">9. Modules, UML &amp; Studio</a></li>
+        <li><a href="#next">10. Next Steps</a></li>
       </ul>
     </aside>
 
@@ -295,8 +296,119 @@ def main() -&gt; int:
 # order_ok=True paid=True shipped=True</code></pre>
       </section>
 
+      <section id="all-three" class="section-block">
+        <h2>7. All Three Kernels Together: A Verified TCP Connection</h2>
+        <p>Real systems need several proofs at once. This small TCP-style sender (save as <code>tcp.anm</code>) is checked by <strong>SPARK</strong> (bytes in flight never exceed the peer window), <strong>FSP/LTS</strong> (no data before the SYN / SYN-ACK handshake, no deadlock, and every opened connection is closed), and <strong>Petri / WF-Net</strong> (the concurrent send/ACK pipeline always completes and never leaks the socket) in a single <code>anima check</code>.</p>
+<pre><code class="language-anima"># tcp.anm: one TCP-style connection checked by SPARK + FSP/LTS + Petri at once
+type Bytes = int[0..65_535]  # refinement type: a byte count that fits in 16 bits
+type Chunk = int[1..1_460]  # one segment payload (1..MSS bytes, never empty)
+
+entity Window:  # UML class: the sender's sliding window
+    size: Bytes  # receive window advertised by the peer
+    in_flight: Bytes  # bytes sent but not yet acknowledged
+    invariant: in_flight &lt;= size  # class invariant: never overrun the peer
+
+def send_chunk(mut w: Window, n: Chunk) -&gt; bool:  # try to put n bytes on the wire
+    requires: w.in_flight &lt;= w.size  # precondition: window is currently consistent
+    ensures: w.in_flight &lt;= w.size  # postcondition SPARK must prove on every path
+    if w.in_flight + n &lt;= w.size:  # only send if the segment fits in the window
+        w.in_flight += n  # account for the newly sent bytes
+        return True  # segment accepted
+    return False  # window full: caller must back off
+
+def on_ack(mut w: Window, n: Chunk):  # the peer acknowledged n bytes
+    requires: w.in_flight &lt;= w.size  # window consistent on entry
+    ensures: w.in_flight &lt;= w.size  # and still consistent on exit
+    if w.in_flight &gt;= n:  # ignore bogus ACKs for bytes we never sent
+        w.in_flight -= n  # free that part of the window
+
+monitor Conn:  # FSP/LTS state machine for the connection
+    open: control int[0..1] = 0  # 1 while the connection is established
+
+    state Closed:  # no connection yet
+        invariant: open == 0  # state invariant checked by the LTS kernel
+        on syn -&gt; SynSent  # client sends SYN
+    state SynSent:  # waiting for the server's reply
+        invariant: open == 0  # still not open
+        on syn_ack -&gt; Established:  # server answered SYN-ACK: handshake done
+            open = 1  # mark the connection open
+    state Established:  # data may flow only in this state
+        invariant: open == 1  # open while established
+        on data -&gt; Established  # send a data segment
+        on fin -&gt; Closed:  # orderly shutdown
+            open = 0  # mark the connection closed
+
+property NoDataBeforeHandshake:  # safety property: the only legal event orderings
+    state Idle:  # before the handshake
+        on syn -&gt; Opening  # the only legal first move is SYN
+    state Opening:  # SYN sent, data not allowed yet
+        on syn_ack -&gt; Open  # handshake completes
+    state Open:  # handshake done
+        on data -&gt; Open  # data only after SYN, SYN-ACK
+        on fin -&gt; Idle  # FIN closes and returns to the start
+
+workflow Transfer(mut w: Window, n: Chunk) -&gt; bool:  # Petri net: one send round
+    verify: sound, 1_safe  # prove: always completes, never duplicates a token
+    pool sockets: int[0..1] = 1  # a single socket resource that must be returned
+
+    start -&gt; try_send:  # entry step
+        ok = send_chunk(mut w, n)  # reserve window space (SPARK-checked call)
+
+    choice after try_send:  # exclusive branch on the result
+        when ok -&gt; exchange  # window had room: talk to the peer
+        when not ok -&gt; backoff  # window full: give up this round
+
+    fork exchange:  # two branches that run concurrently
+        branch wire:  # the packets, synchronised with the Conn monitor
+            sync Conn.syn  # 1. SYN
+            sync Conn.syn_ack  # 2. SYN-ACK
+            sync Conn.data  # 3. data segment
+            sync Conn.fin  # 4. FIN
+        branch ack_path:  # meanwhile, wait for the ACK on the socket
+            acquire sockets  # take the socket (Petri checks it is free)
+            step wait_ack  # block until the ACK arrives
+            release sockets  # give the socket back (leaks are rejected)
+    join acked  # both branches must finish before continuing
+
+    step finish after acked -&gt; done:  # success path
+        on_ack(mut w, n)  # ACK received: release window space
+        return True  # report success
+    step backoff -&gt; done:  # failure path
+        return False  # report that nothing was sent
+
+system TcpCell:  # compose the workflow with the monitor and model-check them
+    compose:  # the processes that run side by side
+        xfer: Transfer  # the Petri workflow as one process
+        conn: Conn  # the connection state machine
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable state where everything is stuck
+        satisfies NoDataBeforeHandshake  # every trace obeys the safety property
+        ltl: always (syn -&gt; eventually fin)  # every opened connection gets closed
+
+def main() -&gt; int:  # program entry point
+    w = Window(size=4_096, in_flight=0)  # 4 KiB window, nothing in flight
+    ok = run_workflow Transfer(mut w, 1_460)  # run one verified send round
+    print(f"sent={ok} in_flight={w.in_flight} window={w.size}")  # show the result
+    if ok and w.in_flight == 0:  # sent and fully acknowledged?
+        return 0  # exit code 0 = success
+    return 1  # anything else is a failure</code></pre>
+<pre><code>anima check tcp.anm
+# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 46 proved, 0 failed, 0 unknown
+#       - System TcpCell            states=25    edges=37     SCCs=25   checks=3 -&gt; PASS
+#       - Workflow Transfer         places=16 trans=14 markings=26 bounded=true 1_safe=true sound=true short_circuit_L4=true
+# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+anima run tcp.anm
+# sent=True in_flight=0 window=4096</code></pre>
+        <p>Now break it on purpose. Each mistake below is caught by a different kernel, and <code>anima run</code> / <code>anima build</code> refuse to execute the program:</p>
+        <ul>
+          <li><strong>SPARK:</strong> delete the <code>if w.in_flight + n &lt;= w.size:</code> guard in <code>send_chunk</code> &rarr; <code>SPARK FAILED [def:send_chunk.assign_bounds]</code> with counterexample <code>w.in_flight=64076, w.size=64076, n=1460</code>.</li>
+          <li><strong>FSP/LTS:</strong> move <code>sync Conn.data</code> above <code>sync Conn.syn_ack</code> &rarr; <code>DEADLOCK at state 11 [xfer=exchange:1_3, conn=SynSent[open=0]]</code>, plus a Mermaid sequence diagram of the failing trace.</li>
+          <li><strong>Petri:</strong> delete <code>release sockets</code> &rarr; <code>PETRI ERROR (Transfer): IMPROPER COMPLETION</code> and <code>sound=false</code>: the socket token is leaked.</li>
+        </ul>
+      </section>
+
       <section id="models-protocols" class="section-block">
-        <h2>7. Alloy Relational Models &amp; Distributed Protocols</h2>
+        <h2>8. Alloy Relational Models &amp; Distributed Protocols</h2>
         <p>For structural invariants (trees, RBAC, ownership graphs) use a <code>model</code> block (compiled to CNF and solved by Anima's CDCL SAT solver). For network protocols under packet drops, reordering, duplication, or crashes, use a <code>protocol</code> block.</p>
 <pre><code class="language-anima">entity Dir:
     name: str
@@ -350,7 +462,7 @@ def main() -&gt; int:
       </section>
 
       <section id="modules-tools" class="section-block">
-        <h2>8. Multi-File Modules, UML &amp; Web Studio</h2>
+        <h2>9. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
 <pre><code class="language-anima"># math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:
@@ -383,7 +495,7 @@ anima run --replay trace.json broken.anm</code></pre>
       </section>
 
       <section id="next" class="section-block">
-        <h2>9. Next Steps</h2>
+        <h2>10. Next Steps</h2>
         <div class="cards-grid">
           <div class="card">
             <span class="tag">SYNTAX &amp; KERNELS</span>
