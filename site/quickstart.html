@@ -568,9 +568,12 @@ def main() -&gt; int:  # program entry point
                     running = False  # stop the loop
                 elif line != "":  # anything else that is not empty
                     print(f"  unknown command: {line} (try help)")  # say so
-            Err(e) -&gt;  # stdin closed (Ctrl-D), a NUL byte, or an overlong line
-                print(f"\nbye ({e})")  # say why
-                running = False  # stop the loop
+            Err(e) -&gt;  # an input error
+                if e == "end of input":  # stdin closed (Ctrl-D)
+                    print(f"\nbye ({e})")  # say why
+                    running = False  # stop the loop
+                else:
+                    print(f"  {e}")  # a NUL byte or an overlong line: skip it
         turns = turns + 1  # count the turn
     print(f"{car.trips} trip(s) served")  # summary
     return 0  # success</code></pre>

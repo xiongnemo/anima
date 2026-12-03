@@ -178,9 +178,12 @@ def main() -> int:
                     running = False
                 elif line != "":
                     print(f"  unknown command: {line} (try help)")
-            Err(e) ->  # stdin closed (Ctrl-D), a NUL byte, or an overlong line
-                print(f"\nbye ({e})")
-                running = False
+            Err(e) ->
+                if e == "end of input":  # stdin closed (Ctrl-D)
+                    print(f"\nbye ({e})")
+                    running = False
+                else:
+                    print(f"  {e}")  # a NUL byte or an overlong line: skip it
         turns = turns + 1
     print(f"{car.trips} trip(s) served")
     return 0

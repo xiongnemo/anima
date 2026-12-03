@@ -53,5 +53,5 @@ All three verification kernels pass (`424` SPARK VCs, `0` failed, `0` unknown; `
 ## What is not proved
 
 - **Binary keys/values with NUL bytes**: Anima `str` and `map[str, str]` reject embedded NUL bytes; only raw binary `ECHO` payloads bypass `str` conversion.
-- **Persistence, TTL/expiration, transactions (`MULTI`/`EXEC`), Pub/Sub, Lua scripting, and RESP3**: not implemented.
+- **Persistence, TTL/expiration, transactions (`MULTI`/`EXEC`), Pub/Sub, Lua scripting, and RESP3**: not implemented. The verified transaction core for `MULTI`/`EXEC`/`DISCARD` is in [`examples/txn_kv.anm`](txn_kv.md).
 - **Memory limits on stored keys**: the in-memory map grows with client writes; only per-request buffer sizes (`<= 1_000_000` bytes) and inline argument counts (`<= 64`) are bounded.

@@ -38,7 +38,7 @@ All three kernels pass (`94` SPARK VCs, `0` failed, `0` unknown; system `Control
 - **SPARK**: the car never leaves `0..9` (each step is proved inside `Floor`), both travel loops and the command loop terminate, `travel` is only called with doors shut, and `trips` stays in `0..1_000`.
 - **FSP/LTS**: `Moving` is only reachable with `door == 0` (state invariants), `Controller` is `deadlock_free`, `satisfies DoorInterlock`, and `ltl: always (depart -> eventually open)`.
 - **Petri / WF-Net**: `Request` is bounded, 1-safe and sound: every request completes and the motor token is always returned.
-- **I/O**: end of input, a NUL byte and a line over 65536 bytes are `Err` values that `main` handles; the VM and the native binary print the same bytes for the same input.
+- **I/O**: end of input, a NUL byte and a line over 65536 bytes are `Err` values that `main` handles (end of input exits; the other two are reported and skipped); the VM and the native binary print the same bytes for the same input.
 
 Each of these edits is rejected before the program runs:
 

@@ -1,0 +1,287 @@
+# Interactive transactional key-value store: a REPL with BEGIN / COMMIT /
+# ROLLBACK, checked by SPARK + FSP/LTS + Petri before it runs.
+#
+#   anima run examples/txn_kv.anm
+#   > begin
+#   > set user:1 Ada Lovelace
+#   > get user:1
+#   > commit
+#
+# This is a single-client, in-memory store with the transactions that
+# examples/mini_redis.anm does not have yet. Behind std.socket and the RESP2
+# parser of mini_redis.anm, BEGIN / COMMIT / ROLLBACK become Redis's MULTI /
+# EXEC / DISCARD for redis-cli; examples/mini_redis_raft.anm then shows how to
+# replicate the committed writes.
+#
+# SPARK proves a transaction never stages more than 32 writes and that a
+# closed transaction holds nothing; FSP/LTS proves COMMIT and ROLLBACK only
+# happen inside BEGIN, with no deadlock and a transaction that can always end;
+# Petri/WF-Net proves the commit pipeline always completes and returns both the
+# write-ahead-log slot and the store lock.
+import std.bytes as bytes  # byte views, used to split a command line into words
+import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
+
+type OpCount = int[0..32]  # refinement type: at most 32 staged writes per transaction
+
+# UML class for the database. `puts` and `dels` are the staged writes of the
+# open transaction; they reach `store` only on commit. The invariant says a
+# closed transaction holds no staged writes.
+entity Db:
+    store: map[str, str]  # committed data
+    puts: map[str, str]  # staged SET k v
+    dels: map[str, str]  # staged DEL k (the value is unused)
+    open: int[0..1]  # 1 inside BEGIN ... COMMIT / ROLLBACK
+    ops: OpCount  # staged writes so far
+    commits: int[0..1_000_000]  # committed transactions (bounded counter)
+    invariant: open == 1 or ops == 0  # a closed transaction stages nothing
+
+# Start a transaction. Only legal when none is open (the caller checks).
+def begin(mut db: Db):
+    requires: db.open == 0
+    ensures: db.open == 1 and db.ops == 0
+    db.open = 1
+    db.ops = 0
+
+# Stage one write. `?`-free: a full transaction is reported, never overflowed.
+def stage(mut db: Db, k: str, v: str, is_del: bool) -> bool:
+    requires: db.open == 1
+    ensures: db.open == 1  # staging never closes the transaction
+    if db.ops >= 32:  # the guard keeps ops inside OpCount
+        return False
+    if is_del:
+        db.dels[k] = ""
+        _ = db.puts.delete(k)
+    else:
+        db.puts[k] = v
+        _ = db.dels.delete(k)
+    db.ops = db.ops + 1
+    return True
+
+# Throw the staged writes away.
+def rollback(mut db: Db):
+    requires: db.open == 1
+    ensures: db.open == 0 and db.ops == 0  # closed and empty, as the invariant needs
+    db.puts = {}
+    db.dels = {}
+    db.open = 0
+    db.ops = 0
+
+# Apply the staged writes to the store, all of them, then close.
+def apply(mut db: Db):
+    requires: db.open == 1
+    ensures: db.open == 0 and db.ops == 0
+    for k in db.puts.keys():
+        if k in db.puts:  # the read is proved to find its key
+            db.store[k] = db.puts[k]
+    for k in db.dels.keys():
+        _ = db.store.delete(k)
+    db.puts = {}
+    db.dels = {}
+    db.open = 0
+    db.ops = 0
+    if db.commits < 1_000_000:
+        db.commits = db.commits + 1
+
+# Read a key as the open transaction sees it: staged writes first.
+def read(db: Db, k: str) -> Option[str]:
+    if db.open == 1 and k in db.dels:
+        return None
+    if db.open == 1 and k in db.puts:
+        return Some(db.puts[k])
+    if k in db.store:
+        return Some(db.store[k])
+    return None
+
+# FSP/LTS model of one client session. Outside a transaction every write is
+# applied at once (autocommit); inside one it is staged.
+monitor Session:
+    in_txn: control int[0..1] = 0
+
+    state Auto:
+        invariant: in_txn == 0
+        on write -> Auto  # autocommit write
+        on begin -> InTxn:
+            in_txn = 1
+    state InTxn:
+        invariant: in_txn == 1
+        on write -> InTxn  # staged write
+        on commit -> Auto:
+            in_txn = 0
+        on rollback -> Auto:
+            in_txn = 0
+
+# Safety property: COMMIT and ROLLBACK only inside BEGIN, never two BEGINs.
+property TxnBrackets:
+    state Outside:
+        on begin -> Inside
+    state Inside:
+        on commit -> Outside
+        on rollback -> Outside
+
+# Petri/WF-Net for COMMIT. The log record and the store update are two
+# resources: a write-ahead-log slot and the store lock. The kernel proves every
+# path returns both, never holds two tokens in one place, and always ends.
+workflow Commit(mut db: Db) -> bool:
+    verify: sound, 1_safe
+    pool wal: int[0..1] = 1  # one write-ahead-log slot
+    pool lock: int[0..1] = 1  # the store lock
+
+    start -> validate:
+        ok = db.open == 1
+
+    choice after validate:  # exclusive choice: exactly one branch runs
+        when ok -> persist
+        when not ok -> refuse
+
+    fork persist:  # concurrent branches, joined below
+        branch log:  # write the redo record while the store is locked
+            acquire wal
+            step append_wal
+            release wal  # a leaked slot is rejected
+        branch locking:  # take the store lock and announce the commit
+            acquire lock
+            sync Session.commit  # joint event with the Session monitor
+            release lock
+    join durable
+
+    step install after durable -> done:  # make the staged writes visible
+        apply(mut db)
+        return True
+    step refuse -> done:
+        return False
+
+# The user may type any command at any time; the Session monitor decides which
+# ones are legal right now. The REPL itself never needs to track the session.
+machine Repl:
+    state Ready:
+        on Session.write -> Ready  # SET or DEL
+        on Session.begin -> Ready  # BEGIN
+        on Session.rollback -> Ready  # ROLLBACK
+
+# Progress: from every reachable state a transaction can still end.
+progress CanFinish = {commit, rollback}
+
+# The REPL, the session protocol and the commit pipeline, model-checked together.
+system Client:
+    compose:
+        repl: Repl
+        c: Commit
+        s: Session
+    check:
+        deadlock_free
+        satisfies TxnBrackets
+        satisfies CanFinish  # an open transaction can always still end
+
+# Split a line into at most 3 words: the command, the key, and the rest (so a
+# value may hold spaces, leading ones included: only the one space after the
+# key separates them). For any command but `set`, trailing spaces are ignored. Every byte read is proved inside the view.
+def words(line: str) -> list[str]:
+    bv = bytes.from_str(line)
+    n = bv.len()
+    out: list[str] = []
+    pos = 0
+    while pos < n and len(out) < 2:
+        invariant: pos >= 0 and pos <= n
+        decreases: n - pos
+        if bv.read_u8(pos) == 32:  # skip spaces between words
+            pos = pos + 1
+        else:
+            start = pos
+            pos = pos + 1  # this byte is not a space: the word has at least one
+            while pos < n and bv.read_u8(pos) != 32:
+                invariant: pos > start and pos <= n
+                decreases: n - pos
+                pos = pos + 1
+            match bv.slice(start, pos).to_str():
+                Ok(w) -> out = out.append(w)
+                Err(_) -> pos = n
+    if len(out) == 2 and pos < n:  # bv[pos] is the space after the key
+        start = pos + 1
+        if out[0] != "set":  # only a value may be blank: other commands ignore trailing spaces
+            while start < n and bv.read_u8(start) == 32:
+                invariant: start > pos and start <= n
+                decreases: n - start
+                start = start + 1
+        if out[0] == "set" or start < n:
+            match bv.slice(start, n).to_str():
+                Ok(w) -> out = out.append(w)
+                Err(_) -> pos = n
+    return out
+
+def run(mut db: Db, w: list[str]) -> bool:
+    n = len(w)
+    if n == 0:
+        return True
+    cmd = w[0]
+    if cmd == "quit":
+        return False
+    if cmd == "begin" and n == 1:
+        if db.open == 1:
+            print("ERR transaction already open")
+        else:
+            begin(mut db)
+            print("OK")
+    elif cmd == "commit" and n == 1:
+        if run_workflow Commit(mut db):
+            print("OK")
+        else:
+            print("ERR no transaction")
+    elif cmd == "rollback" and n == 1:
+        if db.open == 1:
+            rollback(mut db)
+            print("OK")
+        else:
+            print("ERR no transaction")
+    elif (cmd == "set" and n == 3) or (cmd == "del" and n == 2):
+        k = w[1]
+        v = ""
+        if n == 3:
+            v = w[2]
+        if db.open == 1:
+            if stage(mut db, k, v, cmd == "del"):
+                print(f"QUEUED ({db.ops}/32)")
+            else:
+                print("ERR transaction full (32 writes)")
+        elif cmd == "set":
+            db.store[k] = v
+            print("OK")
+        else:
+            _ = db.store.delete(k)
+            print("OK")
+    elif cmd == "get" and n == 2:
+        match read(db, w[1]):
+            Some(v) -> print(v)
+            None -> print("(nil)")
+    elif cmd == "keys" and n == 1:
+        print(f"{len(db.store)} committed key(s): {db.store.keys()}")
+    elif cmd == "help":
+        print("  set K V | get K | del K | begin | commit | rollback | keys | quit")
+    else:
+        print(f"ERR unknown command: {cmd} (try help)")
+    return True
+
+def main() -> int:
+    db = Db(store={}, puts={}, dels={}, open=0, ops=0, commits=0)
+    print("Verified transactional KV. Commands: set K V, get K, del K, begin, commit, rollback, keys, help, quit")
+    turns: int[0..100_000] = 0  # bounded session so the main loop provably terminates
+    running = True
+    while running and turns < 100_000:
+        invariant: turns >= 0 and turns <= 100_000 and (db.open == 1 or db.ops == 0)
+        decreases: 100_000 - turns
+        prompt = "kv> "
+        if db.open == 1:
+            prompt = "kv(txn)> "
+        match io.prompt(prompt):
+            Ok(line) -> running = run(mut db, words(line))
+            Err(e) ->
+                if e == "end of input":
+                    print(f"\nbye ({e})")
+                    running = False
+                else:
+                    print(f"ERR {e}")  # a NUL or an overlong line: skip it, keep the store
+        turns = turns + 1
+    if db.open == 1:
+        rollback(mut db)  # leaving with an open transaction discards it
+        print("open transaction rolled back")
+    print(f"{db.commits} transaction(s) committed")
+    return 0
