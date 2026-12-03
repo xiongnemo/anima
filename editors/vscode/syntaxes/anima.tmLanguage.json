@@ -3,35 +3,396 @@
   "name": "Anima",
   "scopeName": "source.anima",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#numbers" },
-    { "include": "#declarations" },
-    { "include": "#verification" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#constants" },
-    { "include": "#operators" }
+    {
+      "include": "#statement"
+    }
   ],
   "repository": {
+    "statement": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#func-declaration"
+        },
+        {
+          "include": "#type-declaration"
+        },
+        {
+          "include": "#workflow-node"
+        },
+        {
+          "include": "#state-declaration"
+        },
+        {
+          "include": "#verification"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#modifiers"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#function-call"
+        },
+        {
+          "include": "#user-types"
+        },
+        {
+          "include": "#member-access"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#modifiers"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#builtins"
+        },
+        {
+          "include": "#function-call"
+        },
+        {
+          "include": "#user-types"
+        },
+        {
+          "include": "#member-access"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        },
+        {
+          "include": "#nested-braces"
+        },
+        {
+          "name": "variable.other.readwrite.anima",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "nested-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.begin.anima"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.braces.end.anima"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
+    },
     "comments": {
       "patterns": [
         {
           "name": "comment.line.number-sign.anima",
-          "match": "#.*$"
+          "begin": "#",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "keyword.other.todo.anima",
+              "match": "\\b(TODO|FIXME|XXX|NOTE|HACK)\\b"
+            }
+          ]
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\."
         }
       ]
     },
     "strings": {
       "patterns": [
         {
-          "name": "string.quoted.double.anima",
-          "begin": "f?\"",
-          "end": "\"",
+          "name": "string.interpolated.anima",
+          "begin": "(f)(\\\")",
+          "end": "\\\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.anima"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
           "patterns": [
             {
-              "name": "constant.character.escape.anima",
-              "match": "\\\\."
+              "include": "#fstring-dq-content"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.anima",
+          "begin": "(f)(')",
+          "end": "'",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.anima"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#fstring-sq-content"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.anima",
+          "begin": "\\\"",
+          "end": "\\\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.anima",
+          "begin": "'",
+          "end": "'",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        }
+      ]
+    },
+    "fstring-dq-content": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.anima",
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
+        },
+        {
+          "name": "meta.interpolation.anima",
+          "contentName": "source.anima.embedded",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=\")",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "string.quoted.anima",
+              "begin": "\\\\\"",
+              "end": "\\\\\"|(?=\")",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              }
+            },
+            {
+              "name": "string.quoted.anima",
+              "begin": "'",
+              "end": "'|(?=\")",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#escapes"
+                }
+              ]
+            },
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "fstring-sq-content": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.anima",
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
+        },
+        {
+          "name": "meta.interpolation.anima",
+          "contentName": "source.anima.embedded",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=')",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "string.quoted.anima",
+              "begin": "\\\\'",
+              "end": "\\\\'|(?=')",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              }
+            },
+            {
+              "name": "string.quoted.anima",
+              "begin": "\"",
+              "end": "\"|(?=')",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.begin.anima"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.string.end.anima"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "#escapes"
+                }
+              ]
+            },
+            {
+              "include": "#expression"
             }
           ]
         }
@@ -44,18 +405,152 @@
           "match": "\\b0[xX][0-9a-fA-F_]+\\b"
         },
         {
+          "name": "constant.numeric.binary.anima",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
           "name": "constant.numeric.integer.anima",
           "match": "\\b[0-9][0-9_]*\\b"
         }
       ]
     },
-    "declarations": {
+    "func-declaration": {
       "patterns": [
         {
-          "match": "\\b(def|entity|type|workflow|machine|monitor|port|system|property|progress|model|protocol|role)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
-            "1": { "name": "keyword.declaration.anima" },
-            "2": { "name": "entity.name.type.anima" }
+            "1": {
+              "name": "storage.type.function.anima"
+            },
+            "2": {
+              "name": "entity.name.function.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(extern)\\s+(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.extern.anima"
+            },
+            "2": {
+              "name": "storage.type.function.anima"
+            },
+            "3": {
+              "name": "entity.name.function.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(action)\\s+([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.anima"
+            },
+            "2": {
+              "name": "entity.name.type.anima"
+            },
+            "3": {
+              "name": "punctuation.accessor.anima"
+            },
+            "4": {
+              "name": "entity.name.function.anima"
+            }
+          }
+        }
+      ]
+    },
+    "type-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(entity|type|workflow|machine|monitor|port|system|property|progress|model|protocol|role|message|fact|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.anima"
+            },
+            "2": {
+              "name": "entity.name.type.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(rel)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.anima"
+            },
+            "2": {
+              "name": "variable.other.property.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(pool)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.anima"
+            },
+            "2": {
+              "name": "variable.other.constant.anima"
+            }
+          }
+        }
+      ]
+    },
+    "workflow-node": {
+      "patterns": [
+        {
+          "match": "\\b(step|fork|branch|join|choice|merge)\\s+(?!after\\b)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.flow.anima"
+            },
+            "2": {
+              "name": "entity.name.label.anima"
+            }
+          }
+        }
+      ]
+    },
+    "state-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(state)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.state.anima"
+            },
+            "2": {
+              "name": "entity.name.tag.state.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(on)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.state.anima"
+            },
+            "2": {
+              "name": "entity.name.function.event.anima"
+            }
+          }
+        },
+        {
+          "match": "\\b(sync)\\s+([A-Za-z_][A-Za-z0-9_]*)(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.verification.anima"
+            },
+            "2": {
+              "name": "entity.name.type.anima"
+            },
+            "3": {
+              "name": "punctuation.accessor.anima"
+            },
+            "4": {
+              "name": "entity.name.function.event.anima"
+            }
           }
         }
       ]
@@ -64,39 +559,150 @@
       "patterns": [
         {
           "name": "keyword.other.verification.anima",
-          "match": "\\b(requires|ensures|decreases|invariant|verify|compose|check|deadlock_free|satisfies|scope|fact|assert|run|forall|exists|subset|network|reachable|sound|1_safe|when|sync|acquire|release|call)\\b"
+          "match": "\\b(requires|ensures|decreases|invariant|verify|compose|check|deadlock_free|satisfies|scope|assert|run|forall|exists|subset|network|reachable|sound|1_safe|when|sync|acquire|release|call|ltl|always|eventually|never|nonempty|hide|old|iff|lone|one|some|no|max_states|max_crashes|priority_low|bound|cap|capacity)\\b"
         }
       ]
     },
     "keywords": {
       "patterns": [
         {
-          "name": "keyword.control.anima",
-          "match": "\\b(import|as|return|if|elif|else|while|for|in|not|and|or|match|with|mut|rel|state|on|extern|start|step|fork|branch|join|choice|merge|after|run_workflow|action|send|recv|init|crash|drop|duplicate|reorder|partition|async|max_inflight|bound)\\b"
+          "name": "keyword.control.import.anima",
+          "match": "\\b(import|from|as)\\b"
+        },
+        {
+          "name": "keyword.control.flow.anima",
+          "match": "\\b(return|if|elif|else|while|for|in|match|with|start|after|run_workflow|done)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.anima",
+          "match": "\\b(not|and|or|implies)\\b"
+        },
+        {
+          "name": "keyword.other.anima",
+          "match": "\\b(state|on|action|send|recv|broadcast|broadcast_others|init|crash|drop|duplicate|reorder|partition|async|fifo|max_inflight|empty|fn)\\b"
+        }
+      ]
+    },
+    "modifiers": {
+      "patterns": [
+        {
+          "name": "storage.modifier.anima",
+          "match": "\\b(mut|own|extern|control)\\b"
         }
       ]
     },
     "types": {
       "patterns": [
         {
-          "name": "storage.type.anima",
-          "match": "\\b(int|bool|str|void|list|map|Option|Result|ByteView|Channel|Mutex|Semaphore|ThreadPool|TcpListener|TcpStream|UdpSocket|File|Session|Future)\\b"
+          "name": "support.type.anima",
+          "match": "\\b(int|bool|str|void|list|map|set|Option|Result|ByteView|Bytes|Channel|Mutex|Semaphore|ThreadPool|TcpListener|TcpStream|UdpSocket|File|Session|Future)\\b"
         }
       ]
     },
     "constants": {
       "patterns": [
         {
+          "name": "constant.language.boolean.anima",
+          "match": "\\b(True|False)\\b"
+        },
+        {
           "name": "constant.language.anima",
-          "match": "\\b(True|False|None|Some|Ok|Err|self|result)\\b"
+          "match": "\\b(None)\\b"
+        },
+        {
+          "name": "support.function.constructor.anima",
+          "match": "\\b(Some|Ok|Err)\\b"
+        },
+        {
+          "name": "variable.language.anima",
+          "match": "\\b(self|result)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "match": "\\b(len|print|str|to_str|abs|min|max|filter|map|flat_map|fold|sum|any|all|find|take|drop|filter_ok|unwrap_or|and_then)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "support.function.builtin.anima"
+            }
+          }
+        }
+      ]
+    },
+    "function-call": {
+      "patterns": [
+        {
+          "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.anima"
+            }
+          }
+        }
+      ]
+    },
+    "user-types": {
+      "patterns": [
+        {
+          "name": "entity.name.type.anima",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+        }
+      ]
+    },
+    "member-access": {
+      "patterns": [
+        {
+          "match": "(\\.)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.anima"
+            },
+            "2": {
+              "name": "variable.other.member.anima"
+            }
+          }
         }
       ]
     },
     "operators": {
       "patterns": [
         {
-          "name": "keyword.operator.anima",
-          "match": "(->|=>|<=>|\\.\\.|==|!=|<=|>=|\\+|-|\\*|/|%|<|>|=|\\|)"
+          "name": "keyword.operator.arrow.anima",
+          "match": "<=>|->|=>|\\|>"
+        },
+        {
+          "name": "keyword.operator.range.anima",
+          "match": "\\.\\."
+        },
+        {
+          "name": "keyword.operator.comparison.anima",
+          "match": "==|!=|<=|>=|<<|>>|<|>"
+        },
+        {
+          "name": "keyword.operator.assignment.anima",
+          "match": "\\+=|-=|\\*=|="
+        },
+        {
+          "name": "keyword.operator.arithmetic.anima",
+          "match": "\\+|-|\\*|/|%|&|\\^|~|\\||\\?"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.separator.comma.anima",
+          "match": ","
+        },
+        {
+          "name": "punctuation.separator.colon.anima",
+          "match": ":"
+        },
+        {
+          "name": "punctuation.accessor.anima",
+          "match": "\\."
         }
       ]
     }
