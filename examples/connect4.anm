@@ -1,0 +1,273 @@
+# Interactive Connect Four against the computer: type a column, watch the disc
+# fall, and know from three independent proofs that the board stays legal.
+#
+#   anima run examples/connect4.anm
+#   anima build -o connect4 examples/connect4.anm && ./connect4
+#
+# SPARK proves every cell read or written is inside the 6 x 7 board, a disc
+# always lands on top of its column (never in a full one), only the player who
+# just moved can win, and every loop ends; FSP/LTS proves the two colours
+# strictly alternate and every game reaches a win or a draw within 42 moves;
+# Petri/WF-Net proves the move workflow always completes and returns the
+# column lock.
+import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
+
+type Col = int[0..6]
+type Row = int[0..5]  # 0 is the bottom row
+type Disc = int[0..2]  # 0 = empty, 1 = you (X), 2 = the computer (O)
+type Player = int[1..2]
+
+# UML class for the board: 42 cells stored row by row from the bottom, and
+# the height of each column. A disc is only ever written at
+# `cells[heights[c] * 7 + c]`, so gravity holds by construction.
+entity Board:
+    cells: list[Disc]
+    heights: list[int[0..6]]
+    moves: int[0..42]
+    winner: Disc  # 0 while the game is open
+    invariant: len(cells) == 42 and len(heights) == 7  # the board never changes shape
+
+# The disc at (r, c). The index is proved inside the 42 cells.
+def at(b: Board, r: Row, c: Col) -> Disc:
+    return b.cells[r * 7 + c]
+
+# How many of `who`'s discs follow (r, c) in direction (dr, dc), up to 3.
+# Every step is bounds-checked before the cell is read.
+def run_len(b: Board, r: Row, c: Col, dr: int[-1..1], dc: int[-1..1], who: Player) -> int[0..3]:
+    n = 0
+    k = 1
+    while k <= 3:
+        invariant: k >= 1 and k <= 4 and n >= 0 and n <= k - 1
+        decreases: 4 - k
+        rr = r + dr * k
+        cc = c + dc * k
+        if rr < 0 or rr > 5 or cc < 0 or cc > 6:
+            return n
+        if at(b, rr, cc) != who:
+            return n
+        n = n + 1
+        k = k + 1
+    return n
+
+# Would a disc of `who` at (r, c) complete four in a row? Checks the four
+# lines through (r, c) in both directions; the cell itself counts as `who`.
+def wins_at(b: Board, r: Row, c: Col, who: Player) -> bool:
+    if 1 + run_len(b, r, c, 0, 1, who) + run_len(b, r, c, 0, -1, who) >= 4:
+        return True
+    if 1 + run_len(b, r, c, 1, 0, who) + run_len(b, r, c, -1, 0, who) >= 4:
+        return True
+    if 1 + run_len(b, r, c, 1, 1, who) + run_len(b, r, c, -1, -1, who) >= 4:
+        return True
+    return 1 + run_len(b, r, c, 1, -1, who) + run_len(b, r, c, -1, 1, who) >= 4
+
+# Drop a disc of `who` into column c. A full column, a finished game or a
+# full board is refused with -1 and the board is unchanged; otherwise the
+# disc lands on top of the column and the row is returned. Only the mover
+# can become the winner, so two winners are impossible.
+def drop(mut b: Board, c: Col, who: Player) -> int[-1..5]:
+    ensures: b.winner == 0 or b.winner == who or b.winner == old(b.winner)
+    ensures: result == -1 or b.moves == old(b.moves) + 1
+    if b.winner != 0 or b.moves >= 42:
+        return -1
+    h = b.heights[c]
+    if h >= 6:
+        return -1
+    if wins_at(b, h, c, who):
+        b.winner = who
+    b.cells[h * 7 + c] = who  # h <= 5 and c <= 6: inside the board
+    b.heights[c] = h + 1
+    b.moves = b.moves + 1
+    return h
+
+# The computer's column: win now if it can, else block your win, else the
+# open column closest to the centre. Returns -1 only on a full board.
+def choose(b: Board) -> int[-1..6]:
+    c = 0
+    while c <= 6:
+        invariant: c >= 0 and c <= 7
+        decreases: 7 - c
+        h = b.heights[c]
+        if h < 6 and wins_at(b, h, c, 2):
+            return c
+        c = c + 1
+    c = 0
+    while c <= 6:
+        invariant: c >= 0 and c <= 7
+        decreases: 7 - c
+        h = b.heights[c]
+        if h < 6 and wins_at(b, h, c, 1):
+            return c
+        c = c + 1
+    k = 0
+    while k <= 6:  # centre first: 3, 2, 4, 1, 5, 0, 6
+        invariant: k >= 0 and k <= 7
+        decreases: 7 - k
+        c = 3 + (k + 1) / 2
+        if k % 2 == 1:
+            c = 3 - (k + 1) / 2
+        if c >= 0 and c <= 6:
+            if b.heights[c] < 6:
+                return c
+        k = k + 1
+    return -1
+
+def show(b: Board):
+    r = 5
+    while r >= 0:
+        invariant: r >= -1 and r <= 5
+        decreases: r + 1
+        line = " |"
+        c = 0
+        while c <= 6:
+            invariant: c >= 0 and c <= 7
+            decreases: 7 - c
+            d = at(b, r, c)
+            if d == 1:
+                line = f"{line}X|"
+            elif d == 2:
+                line = f"{line}O|"
+            else:
+                line = f"{line} |"
+            c = c + 1
+        print(line)
+        r = r - 1
+    print("  1 2 3 4 5 6 7")
+
+# FSP/LTS model of a game. `r` counts full rounds (your disc and the
+# computer's); after 21 rounds the 42 cells are full and the only move left is
+# `draw`, so every game ends within 42 moves. A win ends the game at once.
+monitor Game:
+    r: control int[0..21] = 0  # a control variable has at most 33 values
+
+    state YouMove:
+        on you when r < 21 -> ItMoves
+        on you_win when r < 21 -> Over  # a win needs a free cell
+        on draw when r == 21 -> Over
+    state ItMoves:
+        invariant: r < 21  # entered only by `you when r < 21`
+        on it -> YouMove:
+            r = r + 1
+        on it_wins -> Over
+    state Over:
+        on new_game -> YouMove:
+            r = 0
+
+# Safety property: the colours alternate, you move first, and nobody moves
+# after the game is over.
+property Alternate:
+    state Yours:
+        on you -> Its
+        on you_win -> Done
+        on draw -> Done
+    state Its:
+        on it -> Yours
+        on it_wins -> Done
+    state Done:
+        on new_game -> Yours
+
+# Progress: from every reachable state some game can still end.
+progress Ends = {you_win, it_wins, draw}
+
+# The two players may attempt any move at any time; `Game` decides which are
+# legal right now.
+machine Players:
+    state Seated:
+        on Game.you -> Seated
+        on Game.it -> Seated
+        on Game.you_win -> Seated
+        on Game.it_wins -> Seated
+        on Game.draw -> Seated
+        on Game.new_game -> Seated
+
+system Match:
+    compose:
+        players: Players
+        game: Game
+    check:
+        deadlock_free
+        satisfies Alternate
+        satisfies Ends
+
+# Petri/WF-Net for one move. The column is a pool with one token: the disc
+# branch locks it while the disc falls, the judge branch scans for four in a
+# row meanwhile; the kernel proves the lock is always handed back.
+workflow Move(mut b: Board, c: Col, who: Player) -> int:
+    verify: sound, 1_safe
+    pool column: int[0..1] = 1
+
+    start -> check:
+        open = b.winner == 0 and b.moves < 42
+
+    choice after check:
+        when open -> place
+        when not open -> refuse
+
+    fork place:
+        branch disc:
+            acquire column
+            step fall
+            release column
+        branch judge:
+            step scan
+    join placed
+
+    step commit after placed -> done:
+        return drop(mut b, c, who)
+    step refuse -> done:
+        return -1
+
+# Parse "1".."7" into a column 0..6; -1 for anything else.
+def parse_col(line: str) -> int[-1..6]:
+    i = 0
+    while i <= 6:
+        invariant: i >= 0 and i <= 7
+        decreases: 7 - i
+        if line == f"{i + 1}":
+            return i
+        i = i + 1
+    return -1
+
+def main() -> int:
+    b = Board(cells=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], heights=[0, 0, 0, 0, 0, 0, 0], moves=0, winner=0)
+    print("Verified Connect Four. You are X, the computer is O. Type a column 1-7, or quit.")
+    show(b)
+    turns = 0
+    playing = True
+    while playing and turns < 1_000:
+        invariant: turns >= 0 and turns <= 1_000
+        invariant: len(b.cells) == 42 and len(b.heights) == 7  # the Board invariant, restated for the loop
+        decreases: 1_000 - turns
+        turns = turns + 1
+        match io.prompt("your move> "):
+            Ok(line) ->
+                if line == "quit":
+                    playing = False
+                else:
+                    c = parse_col(line)
+                    if c < 0:
+                        print("  type a column 1-7")
+                    elif run_workflow Move(mut b, c, 1) < 0:
+                        print("  that column is full")
+                    else:
+                        if b.winner == 0 and b.moves < 42:
+                            k = choose(b)
+                            if k >= 0:
+                                run_workflow Move(mut b, k, 2)
+                                print(f"  computer plays {k + 1}")
+                        show(b)
+                        if b.winner == 1:
+                            print("You win!")
+                            playing = False
+                        elif b.winner == 2:
+                            print("The computer wins.")
+                            playing = False
+                        elif b.moves >= 42:
+                            print("Draw: the board is full.")
+                            playing = False
+            Err(e) ->
+                if e == "end of input":
+                    print(f"\nbye ({e})")
+                    playing = False
+                else:
+                    print(f"  {e}")  # a NUL byte or an overlong line: skip it
+    return 0

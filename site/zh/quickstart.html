@@ -607,6 +607,13 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
           <li><strong>FSP/LTS：</strong>把 <code>on arrive -&gt; Stopped</code> 下面改成 <code>moving = 1</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>。</li>
           <li><strong>Petri：</strong>删掉 <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>：电机令牌泄漏。</li>
         </ul>
+        <p>仓库里还有更多可以直接玩的交互式示例，每个都在启动前通过三大验证核：</p>
+        <ul>
+          <li><code>anima run examples/txn_kv.anm</code>：事务 KV REPL（<code>begin</code>、<code>set K V</code>、<code>commit</code>、<code>rollback</code>），暂存的写入只有提交后才进入存储（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">说明</a>）。</li>
+          <li><code>anima run examples/blackjack.anm</code>：和庄家玩 21 点，2000 枚筹码与 52 张牌始终守恒，庄家总能按 3:2 赔付（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">说明</a>）。</li>
+          <li><code>anima run examples/holdem.anm</code>：单挑限注德州扑克，底池永远恰好等于双方投入之和，各下注轮严格按顺序进行（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md">说明</a>）。</li>
+          <li><code>anima run examples/connect4.anm</code>：四子棋，棋子总落在该列最上方，双方严格轮流，每局最多 42 步必然结束（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md">说明</a>）。</li>
+        </ul>
       </section>
 
       <section id="models-protocols" class="section-block">

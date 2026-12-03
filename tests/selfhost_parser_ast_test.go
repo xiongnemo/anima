@@ -176,10 +176,10 @@ func TestSelfhostFullASTParserVerificationAndParity(t *testing.T) {
 		t.Fatalf("unexpected self_test output:\n%s", string(natSelf))
 	}
 
-	// 4. Full structural AST differential parity vs internal/parser.Parse across all 17 examples + all 5 selfhost files.
+	// 4. Full structural AST differential parity vs internal/parser.Parse across all 20 examples + all 5 selfhost files.
 	files, err := filepath.Glob("../examples/*.anm")
-	if err != nil || len(files) != 17 {
-		t.Fatalf("expected 17 examples, got %v (err=%v)", files, err)
+	if err != nil || len(files) != 20 {
+		t.Fatalf("expected 20 examples, got %v (err=%v)", files, err)
 	}
 	files = append(files,
 		"../selfhost/ast.anm",
