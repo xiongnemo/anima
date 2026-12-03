@@ -238,7 +238,7 @@ A `File` is an owned handle and is closed on every path: [ownership.md](ownershi
 - `Err("text holds a NUL")` for a line with a zero byte in it.
 - `Err("line too long")` for a line over 65536 bytes; the rest of that line is skipped, so the next call reads the next line.
 
-`io.prompt(text)` writes `text` without a newline and then reads a line. `io.write(text)` writes `text` without a newline and flushes it, where `print` adds one. Both backends read and answer the same bytes the same way.
+`io.prompt(text)` writes `text` without a newline and then reads a line. `io.write(text)` writes `text` without a newline and flushes it, where `print` adds one. Both backends read and answer the same bytes the same way; a Windows console is read as UTF-8 whatever its code page, and Ctrl-Z there is the end of input.
 
 ```anm
 import std.io as io  # interactive terminal I/O

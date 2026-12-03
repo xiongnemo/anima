@@ -4231,6 +4231,47 @@ static void io_write(const char *s) {
 #endif
 }
 
+#ifdef _WIN32
+// A console hands over UTF-16. Like Go's os.Stdin (internal/poll readConsole),
+// which the VM reads, it is turned into UTF-8 here, whatever the console code
+// page, so the same keys give the same bytes on both backends: a lone
+// surrogate is U+FFFD, a high surrogate at the end of a read waits for the
+// next one, and a Ctrl-Z is taken off the input as the end of it.
+static struct {
+    int kind;  // 0 not yet known, 1 a console, 2 anything else
+    wchar_t w[4096];
+    DWORD wpend;  // a high surrogate kept from the last read
+    char b[4 * 4096 + 4];
+    size_t len, pos;
+} io_con;
+
+static int io_getc(void) {
+    if (io_con.kind == 0) {
+        DWORD mode;
+        io_con.kind = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) ? 1 : 2;
+    }
+    if (io_con.kind == 2) return getc(stdin);
+    while (io_con.pos >= io_con.len) {
+        DWORD got = 0, have = io_con.wpend;
+        if (!ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), io_con.w + have, 4096 - have, &got, NULL)) return EOF;
+        DWORD n = have + got;
+        io_con.wpend = 0;
+        if (got > 0 && n > 0 && io_con.w[n - 1] >= 0xD800 && io_con.w[n - 1] <= 0xDBFF) {
+            io_con.wpend = 1;
+            n--;
+        }
+        int m = n > 0 ? WideCharToMultiByte(CP_UTF8, 0, io_con.w, (int)n, io_con.b, (int)sizeof io_con.b, NULL, NULL) : 0;
+        if (io_con.wpend) io_con.w[0] = io_con.w[n];
+        io_con.len = m > 0 ? (size_t)m : 0;
+        io_con.pos = 0;
+        if (got == 0) break;
+    }
+    if (io_con.pos >= io_con.len) return EOF;
+    unsigned char c = (unsigned char)io_con.b[io_con.pos++];
+    return c == 0x1A ? EOF : c;
+}
+#endif
+
 // The next line of standard input without its "\n" or "\r\n", as on the VM
 // (VM.readLine): a longer line than RT_MAX_LINE is read to its end and is an
 // Err, as is the end of input.
@@ -4241,7 +4282,7 @@ static AnimaVal io_read_line(void) {
     size_t n = 0;
 #ifdef _WIN32
     _lock_file(stdin);
-#define IO_GETC() getc(stdin)
+#define IO_GETC() io_getc()
 #else
     flockfile(stdin);
 #define IO_GETC() getc_unlocked(stdin)
