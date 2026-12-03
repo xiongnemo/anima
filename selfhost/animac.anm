@@ -10,6 +10,7 @@
 
 import std.cli as cli
 import std.fs as fs
+import "./ast.anm" as ast
 import "./lexer.anm" as lex
 import "./parser_ast.anm" as par
 import "./loader.anm" as loader
@@ -20,6 +21,36 @@ import "./petri.anm" as petri
 import "./lts.anm" as lts
 import "./rel.anm" as rel
 import "./dist.anm" as dist
+
+type ModFuel = int[0..32]
+
+entity ModUnit:
+    path: str
+    prog: ast.ProgramArena
+    toks: list[lex.Token]
+
+entity ModCollector:
+    visited: map[str, bool]
+    units: list[ModUnit]
+
+def collect_local_units(path: str, mut mc: ModCollector, fuel: ModFuel) -> Result[int, str]:
+    decreases: fuel
+    if fuel == 0:
+        return Err(f"import nesting limit exceeded at {path}")
+    cp = loader.clean_path(path)
+    if cp in mc.visited:
+        return Ok(0)
+    mc.visited[cp] = True
+    src = fs.read_text(cp)?
+    toks = lex.lex_source(src)?
+    prog = par.parse_tokens(toks)?
+    for d in prog.decls:
+        if d.kind == "import":
+            if not loader.is_std_import(d.name):
+                imp_file = loader.resolve_local_import_path(cp, d.name)
+                _r = collect_local_units(imp_file, mut mc, fuel - 1)?
+    mc.units = mc.units.append(ModUnit(path=cp, prog=prog, toks=toks))
+    return Ok(0)
 
 def cmd_check(path: str) -> Result[int, str]:
     a = loader.load_file(path)?
@@ -38,38 +69,84 @@ def cmd_verify(path: str) -> Result[int, str]:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    src = fs.read_text(path)?
-    toks = lex.lex_source(src)?
-    root_a = par.parse_tokens(toks)?
+    mc = ModCollector(visited={}, units=[])
+    _c = collect_local_units(path, mut mc, 32)?
 
     sr = spark.verify_program(a)
-    lr = lts.verify_program(root_a, toks)
-    pr = petri.verify_program(root_a, toks)
-    rr = rel.verify_program(root_a, toks)
-    dr = dist.verify_program(root_a, toks)
+    lts_ok = True
+    lts_sys = 0
+    petri_ok = True
+    petri_wf = 0
+    rel_ok = True
+    rel_models = 0
+    rel_proved = 0
+    rel_failed = 0
+    dist_ok = True
+    dist_protos = 0
+    dist_proved = 0
+    dist_failed = 0
+    dist_unknown = 0
+    err_lines: list[str] = []
+
+    for u in mc.units:
+        lr = lts.verify_program(u.prog, u.toks)
+        if not lr.ok:
+            lts_ok = False
+        if lts_sys < 1_000_000 and len(lr.systems) < 1_000_000:
+            lts_sys = lts_sys + len(lr.systems)
+        for sys_r in lr.systems:
+            for e in sys_r.errors:
+                err_lines = err_lines.append(f"  LTS [{u.path}:{sys_r.name}]: {e}")
+
+        pr = petri.verify_program(u.prog, u.toks)
+        if not pr.ok:
+            petri_ok = False
+        if petri_wf < 1_000_000 and len(pr.workflows) < 1_000_000:
+            petri_wf = petri_wf + len(pr.workflows)
+        for wf_r in pr.workflows:
+            for e in wf_r.errors:
+                err_lines = err_lines.append(f"  PETRI [{u.path}:{wf_r.name}]: {e}")
+
+        rr = rel.verify_program(u.prog, u.toks)
+        if not rr.ok:
+            rel_ok = False
+        if rel_models < 1_000_000 and len(rr.models) < 1_000_000:
+            rel_models = rel_models + len(rr.models)
+        if rel_proved < 1_000_000 and rr.proved >= 0 and rr.proved < 1_000_000:
+            rel_proved = rel_proved + rr.proved
+        if rel_failed < 1_000_000 and rr.failed >= 0 and rr.failed < 1_000_000:
+            rel_failed = rel_failed + rr.failed
+        for e in rr.errors:
+            err_lines = err_lines.append(f"  REL [{u.path}]: {e}")
+
+        dr = dist.verify_program(u.prog, u.toks)
+        if not dr.ok:
+            dist_ok = False
+        if dist_protos < 1_000_000 and len(dr.protocols) < 1_000_000:
+            dist_protos = dist_protos + len(dr.protocols)
+        if dist_proved < 1_000_000 and dr.proved >= 0 and dr.proved < 1_000_000:
+            dist_proved = dist_proved + dr.proved
+        if dist_failed < 1_000_000 and dr.failed >= 0 and dr.failed < 1_000_000:
+            dist_failed = dist_failed + dr.failed
+        if dist_unknown < 1_000_000 and dr.unknown >= 0 and dr.unknown < 1_000_000:
+            dist_unknown = dist_unknown + dr.unknown
+        for e in dr.errors:
+            err_lines = err_lines.append(f"  DIST [{u.path}]: {e}")
 
     print(f"=== Anima Self-Hosted Formal Verification: {path} ===")
     print(f"[1/5] SPARK + AnimaSMT: {sr.proved} proved, {sr.failed} failed, {sr.unknown} unknown")
-    print(f"[2/5] FSP/LTS: {len(lr.systems)} system(s), ok={lr.ok}")
-    print(f"[3/5] Petri/WF-Net: {len(pr.workflows)} workflow(s), ok={pr.ok}")
-    print(f"[4/5] Alloy/Relational: {len(rr.models)} model(s), {rr.proved} proved, {rr.failed} failed")
-    print(f"[5/5] Distributed Protocol: {len(dr.protocols)} protocol(s), {dr.proved} proved, {dr.failed} failed, {dr.unknown} unknown")
+    print(f"[2/5] FSP/LTS: {lts_sys} system(s), ok={lts_ok}")
+    print(f"[3/5] Petri/WF-Net: {petri_wf} workflow(s), ok={petri_ok}")
+    print(f"[4/5] Alloy/Relational: {rel_models} model(s), {rel_proved} proved, {rel_failed} failed")
+    print(f"[5/5] Distributed Protocol: {dist_protos} protocol(s), {dist_proved} proved, {dist_failed} failed, {dist_unknown} unknown")
 
-    all_ok = (sr.failed == 0 and sr.unknown == 0) and lr.ok and pr.ok and rr.ok and dr.ok
+    all_ok = (sr.failed == 0 and sr.unknown == 0) and lts_ok and petri_ok and rel_ok and dist_ok
     if not all_ok:
         for vc in sr.vcs:
             if vc.status != "PROVED":
                 print(f"  SPARK {vc.status} [{vc.name}]: {vc.reason}")
-        for sys_r in lr.systems:
-            for e in sys_r.errors:
-                print(f"  LTS [{sys_r.name}]: {e}")
-        for wf_r in pr.workflows:
-            for e in wf_r.errors:
-                print(f"  PETRI [{wf_r.name}]: {e}")
-        for e in rr.errors:
-            print(f"  REL: {e}")
-        for e in dr.errors:
-            print(f"  DIST: {e}")
+        for el in err_lines:
+            print(el)
         return Err("self-hosted formal verification failed")
     print("[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")
     return Ok(0)
