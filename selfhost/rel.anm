@@ -130,7 +130,7 @@ def parse_pos_int(s: str) -> int:
     acc: int = 0
     i: int[0..64] = start
     while i < n:
-        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 100_000_016
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 10_000_000_000_000_000
         decreases: n - i
         ch = bv.read_u8(i)
         if ch == 95:
@@ -145,7 +145,7 @@ def parse_pos_int(s: str) -> int:
                 d = ch - 55
             if d < 0 or d >= base:
                 return -1
-            if acc > 6_000_000:
+            if acc > 500_000_000_000_000:
                 return -1
             if base == 16:
                 acc = acc * 16 + d
