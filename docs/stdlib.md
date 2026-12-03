@@ -79,16 +79,16 @@ Every socket has one owner that closes it on every path; none is used after it i
 ### UDP
 
 ```
-match sock.bind_udp("0.0.0.0", 0):
-    Ok(s) ->
-        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "192.0.2.7", 3478):
-            Ok(sent) ->
-                match s.recv_from(1500, timeout_ms=500):
-                    Ok(d) -> print(d.host, d.port, d.data.to_hex())
-                    Err(e) -> print(e)
-            Err(e) -> print(e)
-        s.close()
-    Err(e) -> print(e)
+match sock.bind_udp("0.0.0.0", 0):  # bind a UDP socket on any free port; returns Result
+    Ok(s) ->  # bound successfully: s is the socket
+        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "192.0.2.7", 3478):  # send 4 bytes (two big-endian u16) to port 3478
+            Ok(sent) ->  # the datagram was sent
+                match s.recv_from(1500, timeout_ms=500):  # wait up to 500 ms for a reply of at most 1500 bytes
+                    Ok(d) -> print(d.host, d.port, d.data.to_hex())  # got a reply: print sender and payload as hex
+                    Err(e) -> print(e)  # timeout or receive error
+            Err(e) -> print(e)  # send failed
+        s.close()  # always close the socket (ownership requires it)
+    Err(e) -> print(e)  # bind failed
 ```
 
 - `bind_udp` takes `host` and `port` as `listen_tcp` does, and the socket is at the one address its host is: `0.0.0.0` hears every IPv4 address of the machine, `::` every IPv6 one and not the IPv4 ones too. At port `0` it is at a port the system picks, which `udp.port()` gives as an `int[1..65535]`. The address of a group is not bound at: `listen udp4 224.0.0.1:0: multicast address`.

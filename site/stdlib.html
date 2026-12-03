@@ -60,15 +60,15 @@
       <section id="overview" class="section-block">
         <h2>Overview &amp; calling rules</h2>
         <p>Every standard library module is imported by its <code>std.*</code> name (optionally aliased with <code>as</code>). Functions take positional arguments in exact order, with <code>timeout_ms=</code> passed as the trailing named argument where required. Optional parameters are marked <code>?</code> below.</p>
-<pre><code data-lang="anima">import std.concurrent as conc
-import std.socket as sock
-import std.requests as req
-import std.json as json
-import std.bytes as bytes
-import std.crypto as crypto
-import std.fs as fs
-import std.cli as cli
-import std.time as time</code></pre>
+<pre><code data-lang="anima">import std.concurrent as conc  # verified concurrency (mutex, channel, tasks)
+import std.socket as sock  # TCP/UDP sockets
+import std.requests as req  # HTTP client
+import std.json as json  # JSON encode/decode into entities
+import std.bytes as bytes  # byte buffers and big/little-endian helpers
+import std.crypto as crypto  # hashes and HMAC
+import std.fs as fs  # file system access
+import std.cli as cli  # command-line arguments
+import std.time as time  # clocks and sleeping</code></pre>
         <div class="callout">
           <strong>Compile-time proof obligations:</strong> Resource bounds (<code>workers</code>, <code>queue_cap</code>, <code>cap</code>, <code>permits</code>, <code>port</code>, <code>max_bytes</code>, <code>timeout_ms</code>, <code>ms</code>, and <code>ByteView</code> offsets/widths) are proved in range by the SPARK kernel before execution. Owned handles (<code>ThreadPool</code>, <code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>Session</code>, <code>Future</code>) are checked for single-owner cleanup on every path.
         </div>
@@ -85,9 +85,9 @@ import std.time as time</code></pre>
             <tr><td>Option / Result</td><td><code>filter_ok</code>, <code>unwrap_or</code>, <code>and_then</code></td><td>Total error/option chaining without panics.</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">def total_positive(xs: list[int[0..100]]) -&gt; int:
-    requires: len(xs) &lt;= 1000
-    return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()</code></pre>
+<pre><code data-lang="anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # sum of doubled positive values
+    requires: len(xs) &lt;= 1000  # precondition: bounded length keeps the sum bounded
+    return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()  # pipeline: keep x &gt; 0, double each, add them up</code></pre>
       </section>
 
       <section id="concurrent" class="section-block">
@@ -152,19 +152,19 @@ import std.time as time</code></pre>
             <tr><td><code>ip</code></td><td><code>bytes.ByteView</code></td><td>4 raw bytes on IPv4, 16 raw bytes on IPv6.</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">import std.socket as sock
-import std.bytes as bytes
+<pre><code data-lang="anima">import std.socket as sock  # socket module
+import std.bytes as bytes  # byte helpers
 
-match sock.bind_udp("127.0.0.1", 0):
-    Ok(s) -&gt;
-        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):
-            Ok(sent) -&gt;
-                match s.recv_from(1500, timeout_ms=500):
-                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())
-                    Err(e) -&gt; print(e)
-            Err(e) -&gt; print(e)
-        s.close()
-    Err(e) -&gt; print(e)</code></pre>
+match sock.bind_udp("127.0.0.1", 0):  # bind a UDP socket on any free port; returns Result
+    Ok(s) -&gt;  # bound successfully: s is the socket
+        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # send 4 bytes (two big-endian u16) to port 3478
+            Ok(sent) -&gt;  # the datagram was sent
+                match s.recv_from(1500, timeout_ms=500):  # wait up to 500 ms for a reply of at most 1500 bytes
+                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # got a reply: print sender and payload as hex
+                    Err(e) -&gt; print(e)  # timeout or receive error
+            Err(e) -&gt; print(e)  # send failed
+        s.close()  # always close the socket (ownership requires it)
+    Err(e) -&gt; print(e)  # bind failed</code></pre>
       </section>
 
       <section id="requests" class="section-block">
@@ -200,16 +200,16 @@ match sock.bind_udp("127.0.0.1", 0):
             <tr><td><code>json.decode[Entity]</code></td><td><code>text</code></td><td>Validates every field type, every <code>int[lo..hi]</code> bound, every <code>rel</code> multiplicity bound, and the entity <code>invariant</code> at the boundary.</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">import std.json as json
+<pre><code data-lang="anima">import std.json as json  # JSON module
 
-entity Order:
-    id: str
-    qty: int[1..1000]
-    invariant: qty &gt;= 1
+entity Order:  # target entity for decoding
+    id: str  # string field
+    qty: int[1..1000]  # refined integer field
+    invariant: qty &gt;= 1  # invariant enforced on decode
 
-match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):
-    Ok(o) -&gt; print(json.encode(o))
-    Err(e) -&gt; print(e)</code></pre>
+match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # decode JSON straight into a verified Order
+    Ok(o) -&gt; print(json.encode(o))  # success: re-encode it
+    Err(e) -&gt; print(e)  # invalid JSON or invariant violated</code></pre>
       </section>
 
       <section id="bytes" class="section-block">

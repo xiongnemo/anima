@@ -61,123 +61,123 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">type Money = int[0..1_000_000]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
 
-entity Account:
-    balance: Money
-    escrow:  Money
-    invariant: balance + escrow &lt;= 1_000_000
+entity Account:  # UML entity (class) holding an account's money
+    balance: Money  # spendable balance
+    escrow:  Money  # money reserved in escrow
+    invariant: balance + escrow &lt;= 1_000_000  # class invariant: the total never exceeds the cap
 
-def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False</code></pre>
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt from balance to escrow; mut = may modify acc
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: total money is conserved
+    if acc.balance &gt;= amt:  # only lock if there is enough balance
+        acc.balance = acc.balance - amt  # take the money out of the balance
+        acc.escrow = acc.escrow + amt  # put it into escrow
+        return True  # report success
+    return False  # not enough balance: change nothing</code></pre>
             <div class="code-caption">
               SPARK weakest-precondition prover checks ranges, overflow, invariants, and <code>ensures</code> with Anima's built-in SMT solver.
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">property OneWaySafety:
-    state Empty:
-        on red_enter  -&gt; RedBusy
-        on blue_enter -&gt; BlueBusy
-    state RedBusy:
-        on red_exit -&gt; Empty
-    state BlueBusy:
-        on blue_exit -&gt; Empty
+<pre><code class="language-anima">property OneWaySafety:  # safety property: the allowed order of bridge events
+    state Empty:  # bridge is empty
+        on red_enter  -&gt; RedBusy  # a red car may enter
+        on blue_enter -&gt; BlueBusy  # or a blue car may enter
+    state RedBusy:  # a red car is on the bridge
+        on red_exit -&gt; Empty  # only red may leave next
+    state BlueBusy:  # a blue car is on the bridge
+        on blue_exit -&gt; Empty  # only blue may leave next
 
-progress RedProgress = {red_enter}
+progress RedProgress = {red_enter}  # progress: red_enter must keep happening (no starvation)
 
-system SingleLaneBridge:
-    compose:
-        red:  RedCar
-        blue: BlueCar
-        ctrl: BridgeController
-    check:
-        deadlock_free
-        satisfies OneWaySafety
-        satisfies RedProgress
-        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+system SingleLaneBridge:  # compose processes and model-check them
+    compose:  # the processes running in parallel
+        red:  RedCar  # red car process
+        blue: BlueCar  # blue car process
+        ctrl: BridgeController  # the bridge controller monitor
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable deadlock
+        satisfies OneWaySafety  # every trace obeys OneWaySafety
+        satisfies RedProgress  # red cars are never starved
+        ltl: always (red_enter -&gt; eventually red_exit)  # LTL: every red car that enters eventually exits</code></pre>
             <div class="code-caption">
               FSP/LTSA-style composition checks deadlock freedom, safety, fair progress (Tarjan SCC), and bounded FLTL.
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:
-    verify: sound, 1_safe
-    pool verifier_slot: int[0..2] = 2
+<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # Petri/WF-Net workflow for one order
+    verify: sound, 1_safe  # prove: always completes, at most one token per place
+    pool verifier_slot: int[0..2] = 2  # resource pool with 2 slots that must be returned
 
-    start -&gt; check_and_lock:
-        ok = lock_funds(mut acc, amt)
+    start -&gt; check_and_lock:  # entry step
+        ok = lock_funds(mut acc, amt)  # SPARK-verified call that reserves the money
 
-    choice after check_and_lock:
-        when ok     -&gt; parallel_settle
-        when not ok -&gt; reject_tx
+    choice after check_and_lock:  # exclusive branch after check_and_lock
+        when ok     -&gt; parallel_settle  # funds locked: settle in parallel
+        when not ok -&gt; reject_tx  # not enough funds: reject
 
-    fork parallel_settle:
-        branch commit_vault:
-            sync VaultMutex.acquire
-            sync VaultMutex.release
-        branch risk_audit:
-            acquire verifier_slot
-            call AuditLog.open_log()
-            call AuditLog.write_entry(amt, True)
-            call AuditLog.close_log()
-            release verifier_slot
-    join settle_done</code></pre>
+    fork parallel_settle:  # split into branches that run concurrently
+        branch commit_vault:  # branch 1: take and release the vault lock
+            sync VaultMutex.acquire  # synchronise with the VaultMutex monitor's acquire
+            sync VaultMutex.release  # synchronise with its release
+        branch risk_audit:  # branch 2: risk audit
+            acquire verifier_slot  # take one slot from the pool
+            call AuditLog.open_log()  # port calls must follow AuditLog's typestate
+            call AuditLog.write_entry(amt, True)  # record the transaction
+            call AuditLog.close_log()  # close the log
+            release verifier_slot  # return the slot (a leak is rejected)
+    join settle_done  # wait for both branches</code></pre>
             <div class="code-caption">
               Verified as a Workflow Net (Petri net) for boundedness, 1-safety, and van der Aalst soundness.
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">entity File:
-    name: str
+<pre><code class="language-anima">entity File:  # UML entity: a file
+    name: str  # file name
 
-entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
-    rel files   -&gt; 0..* File
+entity Dir:  # UML entity: a directory
+    name: str  # directory name
+    rel subdirs -&gt; 0..* Dir  # association: zero or more child Dirs
+    rel files   -&gt; 0..* File  # association: zero or more Files
 
-model FileSystem:
-    scope Dir = 4
-    scope File = 4
-    fact AcyclicDirs: acyclic(Dir.subdirs)
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
-    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
+model FileSystem:  # Alloy-style bounded relational model
+    scope Dir = 4  # up to 4 Dirs per instance
+    scope File = 4  # up to 4 Files per instance
+    fact AcyclicDirs: acyclic(Dir.subdirs)  # fact: the directory graph has no cycles
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # fact: each Dir has at most one parent (~ = transpose)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs  # fact: one root reaches every Dir (* = reflexive closure)
 
-    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs
-    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))</code></pre>
+    assert NoSelfDir: forall d: Dir =&gt; d not in d.^subdirs  # assertion: no Dir is its own descendant (^ = closure)
+    assert Disjoint: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child</code></pre>
             <div class="code-caption">
               Alloy/Kodkod-style bounded relational analysis compiled to CNF and solved by Anima's built-in CDCL SAT solver.
             </div>
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">protocol TwoPhaseCommit:
-    role Coordinator(1):
-        state phase: int[0..2] = 0
-        state yes_mask: int[0..3] = 0
-    role Participant(2):
-        state phase: int[0..3] = 0
+<pre><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
+    role Coordinator(1):  # exactly one coordinator node
+        state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
+        state yes_mask: int[0..3] = 0  # bitmask of participants that voted yes
+    role Participant(2):  # two participant nodes
+        state phase: int[0..3] = 0  # 0 init, 1 voted, 2 committed, 3 aborted
 
-    message Prepare(r: int[0..0])
-    message VoteYes(from_id: int[0..1])
-    message Commit(r: int[0..0])
-    message Abort(r: int[0..0])
+    message Prepare(r: int[0..0])  # message: ask participants to prepare
+    message VoteYes(from_id: int[0..1])  # message: a participant votes yes
+    message Commit(r: int[0..0])  # message: decision to commit
+    message Abort(r: int[0..0])  # message: decision to abort
 
-    network: async, drop, duplicate, reorder, crash
-    max_inflight: 4
-    bound: 8
+    network: async, drop, duplicate, reorder, crash  # adversarial network: may drop, duplicate, reorder, crash
+    max_inflight: 4  # at most 4 messages in flight
+    bound: 8  # explore executions up to 8 steps
 
-    invariant Atomicity:
-        forall p1 in Participant, p2 in Participant:
-            not (p1.phase == 2 and p2.phase == 3)</code></pre>
+    invariant Atomicity:  # safety invariant over all reachable states
+        forall p1 in Participant, p2 in Participant:  # for every pair of participants
+            not (p1.phase == 2 and p2.phase == 3)  # never one committed while another aborted</code></pre>
             <div class="code-caption">
               Explicit-state BFS over async/drop/duplicate/reorder/crash/partition faults produces shortest Mermaid counterexamples.
             </div>

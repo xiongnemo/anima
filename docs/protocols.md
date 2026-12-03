@@ -7,67 +7,67 @@ The checker performs deterministic explicit-state breadth-first search (BFS) in 
 ## Syntax
 
 ```
-protocol TwoPhaseCommit:
-    role Coordinator(1):
-        state phase: int[0..2] = 0
-        state yes_mask: int[0..3] = 0
-        state prepared_sent: bool = False
+protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
+    role Coordinator(1):  # exactly one coordinator node
+        state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
+        state yes_mask: int[0..3] = 0  # bitmask of participants that voted yes
+        state prepared_sent: bool = False  # whether Prepare has been broadcast
 
-    role Participant(2):
-        state phase: int[0..3] = 0
+    role Participant(2):  # two participant nodes
+        state phase: int[0..3] = 0  # 0 init, 1 voted yes, 2 committed, 3 aborted
 
-    message Prepare(r: int[0..0])
-    message VoteYes(from_id: int[0..1])
-    message VoteNo(from_id: int[0..1])
-    message Commit(r: int[0..0])
-    message Abort(r: int[0..0])
+    message Prepare(r: int[0..0])  # message: ask participants to prepare
+    message VoteYes(from_id: int[0..1])  # message: a participant votes yes
+    message VoteNo(from_id: int[0..1])  # message: a participant votes no
+    message Commit(r: int[0..0])  # message: decision to commit
+    message Abort(r: int[0..0])  # message: decision to abort
 
-    network: async, drop, duplicate, reorder, crash
-    max_inflight: 4
-    bound: 8
+    network: async, drop, duplicate, reorder, crash  # adversarial network: may drop, duplicate, reorder, crash
+    max_inflight: 4  # at most 4 messages in flight
+    bound: 8  # explore executions up to 8 steps
 
-    action Coordinator.send_prepare(self):
-        when not self.prepared_sent and self.phase == 0
-        self.prepared_sent = True
-        broadcast Participant: Prepare(r=0)
+    action Coordinator.send_prepare(self):  # coordinator action: start the round
+        when not self.prepared_sent and self.phase == 0  # enabled only once, before any decision
+        self.prepared_sent = True  # remember that Prepare was sent
+        broadcast Participant: Prepare(r=0)  # send Prepare to every participant
 
-    action Participant.vote_yes(self) on recv Prepare(r):
-        when self.phase == 0
-        self.phase = 1
-        send Coordinator[0]: VoteYes(from_id=self.id)
+    action Participant.vote_yes(self) on recv Prepare(r):  # participant action: vote yes on Prepare
+        when self.phase == 0  # only vote once
+        self.phase = 1  # mark as voted yes
+        send Coordinator[0]: VoteYes(from_id=self.id)  # reply to coordinator 0 with this node's id
 
-    action Participant.vote_no(self) on recv Prepare(r):
-        when self.phase == 0
-        self.phase = 3
-        send Coordinator[0]: VoteNo(from_id=self.id)
+    action Participant.vote_no(self) on recv Prepare(r):  # participant action: vote no on Prepare (nondeterministic choice)
+        when self.phase == 0  # only vote once
+        self.phase = 3  # a no vote aborts locally
+        send Coordinator[0]: VoteNo(from_id=self.id)  # reply with a no vote
 
-    action Coordinator.on_yes(self) on recv VoteYes(from_id):
-        when self.phase == 0
-        self.yes_mask = self.yes_mask | (1 << from_id)
-        if self.yes_mask == 3:
-            self.phase = 1
-            broadcast Participant: Commit(r=0)
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):  # coordinator action: triggered by a yes vote
+        when self.phase == 0  # ignore votes after deciding
+        self.yes_mask = self.yes_mask | (1 << from_id)  # set this participant's bit
+        if self.yes_mask == 3:  # both participants voted yes
+            self.phase = 1  # decide commit
+            broadcast Participant: Commit(r=0)  # tell every participant
 
-    action Coordinator.on_no(self) on recv VoteNo(from_id):
-        when self.phase == 0
-        self.phase = 2
-        broadcast Participant: Abort(r=0)
+    action Coordinator.on_no(self) on recv VoteNo(from_id):  # coordinator action: triggered by a no vote
+        when self.phase == 0  # ignore votes after deciding
+        self.phase = 2  # decide abort
+        broadcast Participant: Abort(r=0)  # tell every participant
 
-    action Participant.on_commit(self) on recv Commit(r):
-        self.phase = 2
+    action Participant.on_commit(self) on recv Commit(r):  # participant action: apply Commit
+        self.phase = 2  # mark as committed
 
-    action Participant.on_abort(self) on recv Abort(r):
-        self.phase = 3
+    action Participant.on_abort(self) on recv Abort(r):  # participant action: apply Abort
+        self.phase = 3  # mark as aborted
 
-    invariant Atomicity:
-        forall p1 in Participant, p2 in Participant:
-            not (p1.phase == 2 and p2.phase == 3)
+    invariant Atomicity:  # safety invariant over all reachable states
+        forall p1 in Participant, p2 in Participant:  # for every pair of participants
+            not (p1.phase == 2 and p2.phase == 3)  # never one committed while another aborted
 
-    reachable CanCommit:
-        exists p in Participant: p.phase == 2
+    reachable CanCommit:  # reachability check: commit is actually possible
+        exists p in Participant: p.phase == 2  # some participant can commit
 
-    reachable CanAbort:
-        exists p in Participant: p.phase == 3
+    reachable CanAbort:  # reachability check: abort is actually possible
+        exists p in Participant: p.phase == 3  # some participant can abort
 ```
 
 ## Roles, state, and messages

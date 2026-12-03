@@ -78,10 +78,10 @@ run_workflow  and  or  not  implies  True  False  None  with</code></pre>
       <section id="modules" class="section-block">
         <h2>2. Modules &amp; imports</h2>
         <p>Standard modules and local <code>.anm</code> files are imported at the top of a file. Circular local imports are rejected, and all imported modules are verified together before execution.</p>
-<pre><code class="language-anima">import std.socket as sock
-import std.json as json
-import std.concurrent as conc
-import "./lexer.anm" as lex</code></pre>
+<pre><code class="language-anima">import std.socket as sock  # standard library module, used as `sock.`
+import std.json as json  # JSON encode/decode, used as `json.`
+import std.concurrent as conc  # verified concurrency primitives, used as `conc.`
+import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`</code></pre>
       </section>
 
       <section id="types" class="section-block">
@@ -101,13 +101,13 @@ import "./lexer.anm" as lex</code></pre>
             <tr><td><code>ByteView</code></td><td>Immutable zero-copy byte slice (<code>std.bytes</code>).</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">type Money = int[0..1_000_000]
-type Port  = int[1..65535]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # type alias with a range refinement
+type Port  = int[1..65535]  # a TCP/UDP port number
 
-i: int[0..10] = 0
-while i &lt; 10:
-    decreases: 10 - i
-    i = i + 1</code></pre>
+i: int[0..10] = 0  # annotated variable: SPARK tracks its range
+while i &lt; 10:  # loop while i is below 10
+    decreases: 10 - i  # termination measure: must shrink each iteration
+    i = i + 1  # advance the counter</code></pre>
       </section>
 
       <section id="expressions" class="section-block">
@@ -125,44 +125,44 @@ while i &lt; 10:
             <tr><td>14–15</td><td><code>-x ~x</code>, <code>e? e[i] e.f e(...)</code></td><td>Unary ops, error propagation, indexing, calls</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">double = (x) =&gt; x * 2
-total = [1, -2, 3, 4]
-    |&gt; filter((x) =&gt; x &gt; 0)
-    |&gt; map((x) =&gt; x * 10)
-    |&gt; fold(0, (acc, x) =&gt; acc + x)</code></pre>
+<pre><code class="language-anima">double = (x) =&gt; x * 2  # lambda bound to a name
+total = [1, -2, 3, 4]  # start the pipeline with a list literal
+    |&gt; filter((x) =&gt; x &gt; 0)  # keep only positive values
+    |&gt; map((x) =&gt; x * 10)  # multiply each by 10
+    |&gt; fold(0, (acc, x) =&gt; acc + x)  # add them up, starting from 0</code></pre>
       </section>
 
       <section id="statements" class="section-block">
         <h2>5. Statements &amp; control flow</h2>
 <pre><code class="language-anima"># Bounded for loops
-for i in 0..10:
-    total += i
-for item in items:
-    print(item)
+for i in 0..10:  # iterate over the half-open range 0..10
+    total += i  # add i to the running total
+for item in items:  # iterate over the elements of a list
+    print(item)  # print each element
 
 # Verified while loop
-while n &gt; 0:
-    invariant: n &gt;= 0
-    decreases: n
-    n = n - 1
+while n &gt; 0:  # loop while n is positive
+    invariant: n &gt;= 0  # loop invariant: holds before and after each iteration
+    decreases: n  # termination measure: n strictly decreases
+    n = n - 1  # count down
 
 # Exhaustive match (statement or expression)
-label = match res:
-    Ok(v)  -&gt; f"ok:{v}"
-    Err(e) -&gt; f"err:{e}"</code></pre>
+label = match res:  # match used as an expression
+    Ok(v)  -&gt; f"ok:{v}"  # success: bind the payload to v
+    Err(e) -&gt; f"err:{e}"  # failure: bind the error to e</code></pre>
       </section>
 
       <section id="functions" class="section-block">
         <h2>6. Functions &amp; SPARK contracts</h2>
         <p>Functions support <code>requires</code>, <code>ensures</code>, <code>decreases</code>, <code>old(...)</code>, and <code>result</code>. Every arithmetic operation, index, map lookup, and byte slice is proved safe; vacuous contracts are rejected.</p>
-<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    requires: acc.balance + acc.escrow &lt;= 1_000_000
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False</code></pre>
+<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt into escrow; mut = may modify acc
+    requires: acc.balance + acc.escrow &lt;= 1_000_000  # precondition the caller must establish
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: old(...) is the value on entry
+    if acc.balance &gt;= amt:  # only lock if there is enough balance
+        acc.balance = acc.balance - amt  # take the money out of the balance
+        acc.escrow = acc.escrow + amt  # put it into escrow
+        return True  # report success
+    return False  # not enough balance: change nothing</code></pre>
         <ul>
           <li><strong><code>mut</code> parameters:</strong> caller writes <code>mut arg</code>; the variable cannot be read elsewhere in the same statement to prevent aliasing bugs.</li>
           <li><strong><code>own</code> parameters:</strong> transfers linear ownership of a handle into the callee.</li>
@@ -171,20 +171,20 @@ label = match res:
 
       <section id="entities" class="section-block">
         <h2>7. Entities, relations &amp; algebraic types</h2>
-<pre><code class="language-anima">entity Customer:
-    id: int[1..100_000]
+<pre><code class="language-anima">entity Customer:  # UML entity (class)
+    id: int[1..100_000]  # attribute with a refined type
 
-entity Order:
-    amount: int[1..1_000_000]
-    rel buyer  -&gt; 1 Customer
-    rel backup -&gt; 0..1 Customer
-    rel items  -&gt; 1..* LineItem
-    invariant: amount &gt; 0
+entity Order:  # another entity
+    amount: int[1..1_000_000]  # order total, never zero or negative
+    rel buyer  -&gt; 1 Customer  # association: exactly one buyer
+    rel backup -&gt; 0..1 Customer  # association: optional backup contact
+    rel items  -&gt; 1..* LineItem  # association: one or more line items
+    invariant: amount &gt; 0  # class invariant checked by SPARK
 
-type Shape =
-    | Circle(radius: int[1..1000])
-    | Rect(w: int[1..1000], h: int[1..1000])
-    | Empty</code></pre>
+type Shape =  # algebraic data type (sum type)
+    | Circle(radius: int[1..1000])  # variant with one field
+    | Rect(w: int[1..1000], h: int[1..1000])  # variant with two fields
+    | Empty  # variant with no payload</code></pre>
         <ul>
           <li><strong>Multiplicities:</strong> <code>1 T</code> is <code>T</code>; <code>0..1 T</code> is <code>Option[T]</code>; <code>*</code>, <code>0..*</code>, <code>1..*</code>, <code>n</code>, <code>n..m</code>, <code>n..*</code> are <code>list[T]</code> with length bounds enforced at construction, update (<code>with</code> / assignment), and <code>json.decode</code>.</li>
         </ul>
@@ -193,103 +193,103 @@ type Shape =
       <section id="ownership" class="section-block">
         <h2>8. Ownership &amp; ports</h2>
         <p>System handles (<code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code>) have a single linear owner and must be closed or transferred on every path, including early returns via <code>?</code>.</p>
-<pre><code class="language-anima">port AuditLog:
-    extern def open_log() -&gt; unit
-    extern def write_entry(amt: int, ok: bool) -&gt; unit
-    extern def close_log() -&gt; unit
-    protocol:
-        state Closed:
-            on open_log -&gt; Open
-        state Open:
-            on write_entry -&gt; Open
-            on close_log -&gt; Closed</code></pre>
+<pre><code class="language-anima">port AuditLog:  # boundary to the outside world (UML port)
+    extern def open_log() -&gt; unit  # foreign function, implemented outside Anima
+    extern def write_entry(amt: int, ok: bool) -&gt; unit  # another foreign function
+    extern def close_log() -&gt; unit  # another foreign function
+    protocol:  # typestate: the legal call order
+        state Closed:  # initial state: log not open
+            on open_log -&gt; Open  # calling open_log moves to Open
+        state Open:  # the log is open
+            on write_entry -&gt; Open  # writing is allowed repeatedly
+            on close_log -&gt; Closed  # closing returns to Closed</code></pre>
       </section>
 
       <section id="concurrency" class="section-block">
         <h2>9. Concurrency models (FSP / LTS)</h2>
         <p>Processes (<code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>) are composed in a <code>system</code> and model-checked for <code>deadlock_free</code>, safety, fair progress (Tarjan SCC), and bounded FLTL (<code>ltl: always ...</code>, <code>ltl: always (a -&gt; eventually b)</code>). Export to LTSA via <code>anima export --fsp</code>.</p>
-<pre><code class="language-anima">monitor BridgeController:
-    var red:  int[0..2] = 0
-    var blue: int[0..2] = 0
-    invariant: red == 0 or blue == 0
-    state Active:
-        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:
-            red = red + 1
-        on red_exit when red &gt; 0 -&gt; Active:
-            red = red - 1
-        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:
-            blue = blue + 1
-        on blue_exit when blue &gt; 0 -&gt; Active:
-            blue = blue - 1
+<pre><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
+    var red:  int[0..2] = 0  # red cars currently on the bridge
+    var blue: int[0..2] = 0  # blue cars currently on the bridge
+    invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
+    state Active:  # the single control state
+        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:  # red may enter only if no blue and room left
+            red = red + 1  # count the red car in
+        on red_exit when red &gt; 0 -&gt; Active:  # a red car leaves
+            red = red - 1  # count it out
+        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:  # blue may enter only if no red and room left
+            blue = blue + 1  # count the blue car in
+        on blue_exit when blue &gt; 0 -&gt; Active:  # a blue car leaves
+            blue = blue - 1  # count it out
 
-system SingleLaneBridge:
-    compose:
-        red:  RedCar
-        blue: BlueCar
-        ctrl: BridgeController
-    check:
-        deadlock_free
-        satisfies OneWaySafety
-        satisfies RedProgress
-        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+system SingleLaneBridge:  # compose processes and model-check them
+    compose:  # the processes running in parallel
+        red:  RedCar  # red car process
+        blue: BlueCar  # blue car process
+        ctrl: BridgeController  # the controller above
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable deadlock
+        satisfies OneWaySafety  # safety property: one direction at a time
+        satisfies RedProgress  # progress property for red cars
+        ltl: always (red_enter -&gt; eventually red_exit)  # LTL: every red car that enters eventually exits</code></pre>
       </section>
 
       <section id="workflows" class="section-block">
         <h2>10. Workflows (Petri / WF-nets)</h2>
         <p>A <code>workflow</code> is checked as a Workflow Net for boundedness, 1-safety, and van der Aalst soundness, plus per-path SPARK contracts and handle ownership. Invoke with <code>run_workflow Name(args...)</code>; export ISO PNML with <code>anima export --pnml</code>.</p>
-<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    verify: sound, 1_safe
-    pool slot: int[0..2] = 2
+<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # Petri/WF-Net workflow for one payment
+    verify: sound, 1_safe  # prove: always completes, at most one token per place
+    pool slot: int[0..2] = 2  # resource pool with 2 slots that must be returned
 
-    start -&gt; validate:
-        ok = lock_funds(mut acc, amt)
+    start -&gt; validate:  # entry step
+        ok = lock_funds(mut acc, amt)  # SPARK-verified call that reserves the money
 
-    choice after validate:
-        when ok     -&gt; settle
-        when not ok -&gt; reject
+    choice after validate:  # exclusive branch after validate
+        when ok     -&gt; settle  # funds locked: settle
+        when not ok -&gt; reject  # not enough funds: reject
 
-    fork settle:
-        branch vault:
-            sync VaultMutex.acquire
-            sync VaultMutex.release
-        branch audit:
-            acquire slot
-            call AuditLog.open_log()
-            call AuditLog.write_entry(amt, True)
-            call AuditLog.close_log()
-            release slot
-    join settled
+    fork settle:  # split into branches that run concurrently
+        branch vault:  # branch 1: take and release the vault lock
+            sync VaultMutex.acquire  # synchronise with the VaultMutex monitor's acquire
+            sync VaultMutex.release  # synchronise with its release
+        branch audit:  # branch 2: write the audit log
+            acquire slot  # take one slot from the pool
+            call AuditLog.open_log()  # port calls must follow AuditLog's typestate
+            call AuditLog.write_entry(amt, True)  # record the payment
+            call AuditLog.close_log()  # close the log
+            release slot  # return the slot (a leak is rejected)
+    join settled  # wait for both branches
 
-    step finish after settled -&gt; done:
-        return True
-    step reject -&gt; done:
-        return False</code></pre>
+    step finish after settled -&gt; done:  # runs after the join, then reaches done
+        return True  # workflow result: success
+    step reject -&gt; done:  # the rejection path also ends at done
+        return False  # workflow result: failure</code></pre>
       </section>
 
       <section id="relational" class="section-block">
         <h2>11. Bounded relational models (Alloy)</h2>
         <p>A <code>model</code> compiles Alloy-style relational constraints over <code>entity</code> / <code>rel</code> graphs (<code>scope 1..8</code>, default 4) directly to CNF and solves them with Anima's built-in CDCL SAT solver.</p>
-<pre><code class="language-anima">entity File:
-    name: str
+<pre><code class="language-anima">entity File:  # UML entity: a file
+    name: str  # file name
 
-entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
-    rel files   -&gt; 0..* File
+entity Dir:  # UML entity: a directory
+    name: str  # directory name
+    rel subdirs -&gt; 0..* Dir  # association: zero or more child Dirs
+    rel files   -&gt; 0..* File  # association: zero or more Files
 
-model FileSystem:
-    scope Dir = 4
-    scope File = 4
+model FileSystem:  # Alloy-style bounded relational model
+    scope Dir = 4  # up to 4 Dirs per instance
+    scope File = 4  # up to 4 Files per instance
 
-    fact AcyclicDirs: acyclic(Dir.subdirs)
-    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)
-    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
-    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)
+    fact AcyclicDirs: acyclic(Dir.subdirs)  # fact: the directory graph has no cycles
+    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)  # fact: each Dir has at most one parent (~ = transpose)
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs  # fact: one root reaches every Dir (* = reflexive closure)
+    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)  # fact: every File belongs to exactly one Dir
 
-    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs  # assertion: no Dir is its own descendant (^ = closure)
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child
 
-    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files</code></pre>
+    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files  # run: the facts allow a nested file (not vacuous)</code></pre>
         <ul>
           <li><strong>Built-in predicates:</strong> <code>acyclic</code>, <code>irreflexive</code>, <code>reflexive</code>, <code>symmetric</code>, <code>antisymmetric</code>, <code>transitive</code>, <code>injective</code>, <code>surjective</code>, <code>functional</code>, <code>total</code>.</li>
           <li><strong>Navigation &amp; closure:</strong> <code>.r</code>, <code>.~r</code> (transpose), <code>.^r</code> (transitive closure), <code>.*r</code> (reflexive-transitive closure).</li>
@@ -300,49 +300,49 @@ model FileSystem:
       <section id="protocols" class="section-block">
         <h2>12. Distributed protocols (BMC)</h2>
         <p>A <code>protocol</code> runs deterministic explicit-state BFS over finite-state roles and typed messages under configurable network faults (<code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code>, <code>partition</code>). Exhausting <code>max_states</code> fails verification as <code>UNKNOWN</code>.</p>
-<pre><code class="language-anima">protocol TwoPhaseCommit:
-    role Coordinator(1):
-        state phase: int[0..2] = 0
-        state yes_mask: int[0..3] = 0
-        state sent: bool = False
-    role Participant(2):
-        state phase: int[0..3] = 0
+<pre><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
+    role Coordinator(1):  # exactly one coordinator node
+        state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
+        state yes_mask: int[0..3] = 0  # bitmask of participants that voted yes
+        state sent: bool = False  # whether Prepare has been broadcast
+    role Participant(2):  # two participant nodes
+        state phase: int[0..3] = 0  # 0 init, 1 voted, 2 committed, 3 aborted
 
-    message Prepare(r: int[0..0])
-    message VoteYes(from_id: int[0..1])
-    message Commit(r: int[0..0])
-    message Abort(r: int[0..0])
+    message Prepare(r: int[0..0])  # message: ask participants to prepare
+    message VoteYes(from_id: int[0..1])  # message: a participant votes yes
+    message Commit(r: int[0..0])  # message: decision to commit
+    message Abort(r: int[0..0])  # message: decision to abort
 
-    network: async, drop, duplicate, reorder, crash
-    max_inflight: 4
-    bound: 8
+    network: async, drop, duplicate, reorder, crash  # adversarial network: may drop, duplicate, reorder, crash
+    max_inflight: 4  # at most 4 messages in flight
+    bound: 8  # explore executions up to 8 steps
 
-    action Coordinator.send_prepare(self):
-        when not self.sent and self.phase == 0
-        self.sent = True
-        broadcast Participant: Prepare(r=0)
+    action Coordinator.send_prepare(self):  # coordinator action: start the round
+        when not self.sent and self.phase == 0  # enabled only once, before any decision
+        self.sent = True  # remember that Prepare was sent
+        broadcast Participant: Prepare(r=0)  # send Prepare to every participant
 
-    action Participant.vote_yes(self) on recv Prepare(r):
-        when self.phase == 0
-        self.phase = 1
-        send Coordinator[0]: VoteYes(from_id=self.id)
+    action Participant.vote_yes(self) on recv Prepare(r):  # participant action: triggered by receiving Prepare
+        when self.phase == 0  # only vote once
+        self.phase = 1  # mark as voted
+        send Coordinator[0]: VoteYes(from_id=self.id)  # reply to coordinator 0 with this node's id
 
-    action Coordinator.on_yes(self) on recv VoteYes(from_id):
-        when self.phase == 0
-        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)
-        if self.yes_mask == 3:
-            self.phase = 1
-            broadcast Participant: Commit(r=0)
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):  # coordinator action: triggered by a yes vote
+        when self.phase == 0  # ignore votes after deciding
+        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)  # set this participant's bit
+        if self.yes_mask == 3:  # both participants voted yes
+            self.phase = 1  # decide commit
+            broadcast Participant: Commit(r=0)  # tell every participant
 
-    action Participant.on_commit(self) on recv Commit(r):
-        self.phase = 2
+    action Participant.on_commit(self) on recv Commit(r):  # participant action: triggered by Commit
+        self.phase = 2  # mark as committed
 
-    invariant Atomicity:
-        forall p1 in Participant, p2 in Participant:
-            not (p1.phase == 2 and p2.phase == 3)
+    invariant Atomicity:  # safety invariant over all reachable states
+        forall p1 in Participant, p2 in Participant:  # for every pair of participants
+            not (p1.phase == 2 and p2.phase == 3)  # never one committed while another aborted
 
-    reachable CanCommit:
-        exists p in Participant: p.phase == 2</code></pre>
+    reachable CanCommit:  # reachability check: guards against a vacuous model
+        exists p in Participant: p.phase == 2  # some participant can actually commit</code></pre>
       </section>
 
       <section id="stdlib" class="section-block">

@@ -78,10 +78,10 @@ run_workflow  and  or  not  implies  True  False  None  with</code></pre>
       <section id="modules" class="section-block">
         <h2>2. 模块与导入</h2>
         <p>标准库模块与本地 <code>.anm</code> 文件均在文件顶部导入。循环本地导入会被拒绝；所有导入模块在执行前联合完成全部验证。</p>
-<pre><code class="language-anima">import std.socket as sock
-import std.json as json
-import std.concurrent as conc
-import "./lexer.anm" as lex</code></pre>
+<pre><code class="language-anima">import std.socket as sock  # 标准库模块，以 sock. 访问
+import std.json as json  # JSON 编解码，以 json. 访问
+import std.concurrent as conc  # 经过验证的并发原语，以 conc. 访问
+import "./lexer.anm" as lex  # 相对当前文件的本地模块，以 lex. 访问</code></pre>
       </section>
 
       <section id="types" class="section-block">
@@ -101,13 +101,13 @@ import "./lexer.anm" as lex</code></pre>
             <tr><td><code>ByteView</code></td><td>不可变零拷贝字节视图（<code>std.bytes</code>）。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">type Money = int[0..1_000_000]
-type Port  = int[1..65535]
+<pre><code class="language-anima">type Money = int[0..1_000_000]  # 带区间细化的类型别名
+type Port  = int[1..65535]  # TCP/UDP 端口号
 
-i: int[0..10] = 0
-while i &lt; 10:
-    decreases: 10 - i
-    i = i + 1</code></pre>
+i: int[0..10] = 0  # 带类型标注的变量：SPARK 会追踪其范围
+while i &lt; 10:  # i 小于 10 时继续循环
+    decreases: 10 - i  # 终止度量：每次迭代必须减小
+    i = i + 1  # 计数器加一</code></pre>
       </section>
 
       <section id="expressions" class="section-block">
@@ -125,44 +125,44 @@ while i &lt; 10:
             <tr><td>14–15</td><td><code>-x ~x</code>、<code>e? e[i] e.f e(...)</code></td><td>一元运算、错误传播、下标索引、成员与调用</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">double = (x) =&gt; x * 2
-total = [1, -2, 3, 4]
-    |&gt; filter((x) =&gt; x &gt; 0)
-    |&gt; map((x) =&gt; x * 10)
-    |&gt; fold(0, (acc, x) =&gt; acc + x)</code></pre>
+<pre><code class="language-anima">double = (x) =&gt; x * 2  # 绑定到名字的 lambda
+total = [1, -2, 3, 4]  # 用列表字面量开始管道
+    |&gt; filter((x) =&gt; x &gt; 0)  # 只保留正数
+    |&gt; map((x) =&gt; x * 10)  # 每个乘以 10
+    |&gt; fold(0, (acc, x) =&gt; acc + x)  # 从 0 开始累加</code></pre>
       </section>
 
       <section id="statements" class="section-block">
         <h2>5. 语句与控制流</h2>
 <pre><code class="language-anima"># 有界 for 循环
-for i in 0..10:
-    total += i
-for item in items:
-    print(item)
+for i in 0..10:  # 遍历半开区间 0..10
+    total += i  # 把 i 累加到 total
+for item in items:  # 遍历列表中的每个元素
+    print(item)  # 打印每个元素
 
 # 带不变式与终止函数的 while 循环
-while n &gt; 0:
-    invariant: n &gt;= 0
-    decreases: n
-    n = n - 1
+while n &gt; 0:  # n 为正时循环
+    invariant: n &gt;= 0  # 循环不变式：每次迭代前后都成立
+    decreases: n  # 终止度量：n 严格递减
+    n = n - 1  # 递减
 
 # 穷尽式 match（可作语句或表达式）
-label = match res:
-    Ok(v)  -&gt; f"ok:{v}"
-    Err(e) -&gt; f"err:{e}"</code></pre>
+label = match res:  # 作为表达式使用的 match
+    Ok(v)  -&gt; f"ok:{v}"  # 成功：把载荷绑定到 v
+    Err(e) -&gt; f"err:{e}"  # 失败：把错误绑定到 e</code></pre>
       </section>
 
       <section id="functions" class="section-block">
         <h2>6. 函数与 SPARK 契约</h2>
         <p>函数支持 <code>requires</code>、<code>ensures</code>、<code>decreases</code>、<code>old(...)</code> 与 <code>result</code>。所有算术运算、数组下标、Map 查找与字节切片均静态证明安全；空洞（不可满足）契约会被自动拒收。</p>
-<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    requires: acc.balance + acc.escrow &lt;= 1_000_000
-    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
-    if acc.balance &gt;= amt:
-        acc.balance = acc.balance - amt
-        acc.escrow = acc.escrow + amt
-        return True
-    return False</code></pre>
+<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 转入托管；mut 表示可以修改 acc
+    requires: acc.balance + acc.escrow &lt;= 1_000_000  # 调用方必须满足的前置条件
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：old(...) 表示进入函数时的值
+    if acc.balance &gt;= amt:  # 余额足够时才冻结
+        acc.balance = acc.balance - amt  # 从余额中扣除
+        acc.escrow = acc.escrow + amt  # 存入托管
+        return True  # 返回成功
+    return False  # 余额不足：不做任何修改</code></pre>
         <ul>
           <li><strong><code>mut</code> 参数：</strong>调用处须显式写 <code>mut arg</code>；同一语句中禁止别处再读取该变量，杜绝别名错误。</li>
           <li><strong><code>own</code> 参数：</strong>将句柄的线性所有权转移给被调函数。</li>
@@ -171,20 +171,20 @@ label = match res:
 
       <section id="entities" class="section-block">
         <h2>7. 实体、关系与代数类型</h2>
-<pre><code class="language-anima">entity Customer:
-    id: int[1..100_000]
+<pre><code class="language-anima">entity Customer:  # UML 实体（类）
+    id: int[1..100_000]  # 带细化类型的属性
 
-entity Order:
-    amount: int[1..1_000_000]
-    rel buyer  -&gt; 1 Customer
-    rel backup -&gt; 0..1 Customer
-    rel items  -&gt; 1..* LineItem
-    invariant: amount &gt; 0
+entity Order:  # 另一个实体
+    amount: int[1..1_000_000]  # 订单金额，不可能为零或负数
+    rel buyer  -&gt; 1 Customer  # 关联：恰好一个买家
+    rel backup -&gt; 0..1 Customer  # 关联：可选的备用联系人
+    rel items  -&gt; 1..* LineItem  # 关联：一个或多个订单项
+    invariant: amount &gt; 0  # 由 SPARK 检查的类不变式
 
-type Shape =
-    | Circle(radius: int[1..1000])
-    | Rect(w: int[1..1000], h: int[1..1000])
-    | Empty</code></pre>
+type Shape =  # 代数数据类型（和类型）
+    | Circle(radius: int[1..1000])  # 带一个字段的变体
+    | Rect(w: int[1..1000], h: int[1..1000])  # 带两个字段的变体
+    | Empty  # 不带载荷的变体</code></pre>
         <ul>
           <li><strong>多重性：</strong><code>1 T</code> 对应 <code>T</code>；<code>0..1 T</code> 对应 <code>Option[T]</code>；<code>*</code>、<code>0..*</code>、<code>1..*</code>、<code>n</code>、<code>n..m</code>、<code>n..*</code> 对应 <code>list[T]</code>，其长度上下界在构造、更新（<code>with</code> / 赋值）与 <code>json.decode</code> 处作为实体不变式强制检查。</li>
         </ul>
@@ -193,103 +193,103 @@ type Shape =
       <section id="ownership" class="section-block">
         <h2>8. 所有权与 Port 协议</h2>
         <p>系统句柄（<code>TcpListener</code>、<code>TcpStream</code>、<code>UdpSocket</code>、<code>File</code>、<code>ThreadPool</code>、<code>Future[T]</code>、<code>Mutex[T]</code>）具有唯一线性所有者，必须在所有执行路径（含 <code>?</code> 提前返回路径）上关闭或转移。</p>
-<pre><code class="language-anima">port AuditLog:
-    extern def open_log() -&gt; unit
-    extern def write_entry(amt: int, ok: bool) -&gt; unit
-    extern def close_log() -&gt; unit
-    protocol:
-        state Closed:
-            on open_log -&gt; Open
-        state Open:
-            on write_entry -&gt; Open
-            on close_log -&gt; Closed</code></pre>
+<pre><code class="language-anima">port AuditLog:  # 与外部世界交互的边界（UML 端口）
+    extern def open_log() -&gt; unit  # 外部函数，在 Anima 之外实现
+    extern def write_entry(amt: int, ok: bool) -&gt; unit  # 另一个外部函数
+    extern def close_log() -&gt; unit  # 另一个外部函数
+    protocol:  # 类型状态：合法的调用顺序
+        state Closed:  # 初始状态：日志未打开
+            on open_log -&gt; Open  # 调用 open_log 进入 Open
+        state Open:  # 日志已打开
+            on write_entry -&gt; Open  # 可以重复写入
+            on close_log -&gt; Closed  # 关闭后回到 Closed</code></pre>
       </section>
 
       <section id="concurrency" class="section-block">
         <h2>9. 并发模型（FSP / LTS）</h2>
         <p>将 <code>machine</code>、<code>monitor</code>、<code>property</code> 与 <code>progress</code> 组合在 <code>system</code> 中，自动检查 <code>deadlock_free</code>、安全性、公平进展性（Tarjan SCC）与有界 FLTL（<code>ltl: always ...</code>、<code>ltl: always (a -&gt; eventually b)</code>）。可用 <code>anima export --fsp</code> 导出到 LTSA。</p>
-<pre><code class="language-anima">monitor BridgeController:
-    var red:  int[0..2] = 0
-    var blue: int[0..2] = 0
-    invariant: red == 0 or blue == 0
-    state Active:
-        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:
-            red = red + 1
-        on red_exit when red &gt; 0 -&gt; Active:
-            red = red - 1
-        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:
-            blue = blue + 1
-        on blue_exit when blue &gt; 0 -&gt; Active:
-            blue = blue - 1
+<pre><code class="language-anima">monitor BridgeController:  # 守护桥的 FSP/LTS 监视器
+    var red:  int[0..2] = 0  # 桥上的红车数量
+    var blue: int[0..2] = 0  # 桥上的蓝车数量
+    invariant: red == 0 or blue == 0  # 安全不变式：两种颜色永远不会同时在桥上
+    state Active:  # 唯一的控制状态
+        on red_enter when blue == 0 and red &lt; 2 -&gt; Active:  # 仅当没有蓝车且仍有空位时红车可进入
+            red = red + 1  # 红车计数加一
+        on red_exit when red &gt; 0 -&gt; Active:  # 一辆红车离开
+            red = red - 1  # 红车计数减一
+        on blue_enter when red == 0 and blue &lt; 2 -&gt; Active:  # 仅当没有红车且仍有空位时蓝车可进入
+            blue = blue + 1  # 蓝车计数加一
+        on blue_exit when blue &gt; 0 -&gt; Active:  # 一辆蓝车离开
+            blue = blue - 1  # 蓝车计数减一
 
-system SingleLaneBridge:
-    compose:
-        red:  RedCar
-        blue: BlueCar
-        ctrl: BridgeController
-    check:
-        deadlock_free
-        satisfies OneWaySafety
-        satisfies RedProgress
-        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+system SingleLaneBridge:  # 组合进程并进行模型检查
+    compose:  # 并行运行的进程
+        red:  RedCar  # 红车进程
+        blue: BlueCar  # 蓝车进程
+        ctrl: BridgeController  # 上面的控制器
+    check:  # LTS 验证核必须证明的内容
+        deadlock_free  # 不存在可达的死锁
+        satisfies OneWaySafety  # 安全属性：同一时间只允许一个方向
+        satisfies RedProgress  # 红车的进展属性
+        ltl: always (red_enter -&gt; eventually red_exit)  # LTL：每辆进入的红车最终都会离开</code></pre>
       </section>
 
       <section id="workflows" class="section-block">
         <h2>10. 工作流（Petri / WF-Net）</h2>
         <p><code>workflow</code> 编译为 Workflow Net，静态检查有界性、1-安全性与 van der Aalst 健全性，并对每条分支验证 SPARK 契约与句柄所有权。通过 <code>run_workflow Name(args...)</code> 调用，可用 <code>anima export --pnml</code> 导出 ISO PNML。</p>
-<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
-    verify: sound, 1_safe
-    pool slot: int[0..2] = 2
+<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 处理一次支付的 Petri/WF-Net 工作流
+    verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
+    pool slot: int[0..2] = 2  # 有 2 个槽位的资源池，用完必须归还
 
-    start -&gt; validate:
-        ok = lock_funds(mut acc, amt)
+    start -&gt; validate:  # 入口步骤
+        ok = lock_funds(mut acc, amt)  # 调用经 SPARK 验证的函数冻结资金
 
-    choice after validate:
-        when ok     -&gt; settle
-        when not ok -&gt; reject
+    choice after validate:  # validate 之后的互斥分支
+        when ok     -&gt; settle  # 资金已冻结：进入结算
+        when not ok -&gt; reject  # 资金不足：拒绝
 
-    fork settle:
-        branch vault:
-            sync VaultMutex.acquire
-            sync VaultMutex.release
-        branch audit:
-            acquire slot
-            call AuditLog.open_log()
-            call AuditLog.write_entry(amt, True)
-            call AuditLog.close_log()
-            release slot
-    join settled
+    fork settle:  # 拆分为并发执行的分支
+        branch vault:  # 分支 1：获取并释放金库锁
+            sync VaultMutex.acquire  # 与 VaultMutex 监视器的 acquire 同步
+            sync VaultMutex.release  # 与其 release 同步
+        branch audit:  # 分支 2：写审计日志
+            acquire slot  # 从资源池取一个槽位
+            call AuditLog.open_log()  # 端口调用必须遵守 AuditLog 的类型状态
+            call AuditLog.write_entry(amt, True)  # 记录这笔支付
+            call AuditLog.close_log()  # 关闭日志
+            release slot  # 归还槽位（泄漏会被拒绝）
+    join settled  # 等待两个分支都完成
 
-    step finish after settled -&gt; done:
-        return True
-    step reject -&gt; done:
-        return False</code></pre>
+    step finish after settled -&gt; done:  # 在汇合后执行，然后到达 done
+        return True  # 工作流结果：成功
+    step reject -&gt; done:  # 拒绝路径同样到达 done
+        return False  # 工作流结果：失败</code></pre>
       </section>
 
       <section id="relational" class="section-block">
         <h2>11. 有界关系模型（Alloy）</h2>
         <p><code>model</code> 将 <code>entity</code> / <code>rel</code> 图上的 Alloy 风格关系约束（<code>scope 1..8</code>，默认 4）直接编码为 CNF，并由内置 CDCL SAT 求解器求解。</p>
-<pre><code class="language-anima">entity File:
-    name: str
+<pre><code class="language-anima">entity File:  # UML 实体：文件
+    name: str  # 文件名
 
-entity Dir:
-    name: str
-    rel subdirs -&gt; 0..* Dir
-    rel files   -&gt; 0..* File
+entity Dir:  # UML 实体：目录
+    name: str  # 目录名
+    rel subdirs -&gt; 0..* Dir  # 关联：零个或多个子目录
+    rel files   -&gt; 0..* File  # 关联：零个或多个文件
 
-model FileSystem:
-    scope Dir = 4
-    scope File = 4
+model FileSystem:  # Alloy 风格的有界关系模型
+    scope Dir = 4  # 每个实例最多 4 个目录
+    scope File = 4  # 每个实例最多 4 个文件
 
-    fact AcyclicDirs: acyclic(Dir.subdirs)
-    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)
-    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs
-    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)
+    fact AcyclicDirs: acyclic(Dir.subdirs)  # 事实：目录图中没有环
+    fact SingleParentDir: forall d: Dir =&gt; lone(d.~subdirs)  # 事实：每个目录至多一个父目录（~ 表示转置）
+    fact UniqueRoot: one r: Dir =&gt; forall d: Dir =&gt; d in r.*subdirs  # 事实：存在唯一根目录可到达所有目录（* 表示自反传递闭包）
+    fact EveryFileOwnedOnce: forall f: File =&gt; one(f.~files)  # 事实：每个文件恰好属于一个目录
 
-    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+    assert NoDirContainsSelf: forall d: Dir =&gt; d not in d.^subdirs  # 断言：没有目录是自己的后代（^ 表示传递闭包）
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同目录不会共享子目录
 
-    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files</code></pre>
+    run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files  # run：事实允许出现嵌套文件（规格不空洞）</code></pre>
         <ul>
           <li><strong>内置关系谓词：</strong><code>acyclic</code>、<code>irreflexive</code>、<code>reflexive</code>、<code>symmetric</code>、<code>antisymmetric</code>、<code>transitive</code>、<code>injective</code>、<code>surjective</code>、<code>functional</code>、<code>total</code>。</li>
           <li><strong>导航与闭包：</strong><code>.r</code>、<code>.~r</code>（转置）、<code>.^r</code>（传递闭包）、<code>.*r</code>（自反传递闭包）。</li>
@@ -300,49 +300,49 @@ model FileSystem:
       <section id="protocols" class="section-block">
         <h2>12. 分布式协议（BMC）</h2>
         <p><code>protocol</code> 在可配置网络故障模型（<code>async</code>、<code>fifo</code>、<code>drop</code>、<code>duplicate</code>、<code>reorder</code>、<code>crash</code>、<code>partition</code>）下对有限状态角色与类型化消息做确定性显式状态 BFS。状态预算 <code>max_states</code> 耗尽时会诚实报 <code>UNKNOWN</code> 失败。</p>
-<pre><code class="language-anima">protocol TwoPhaseCommit:
-    role Coordinator(1):
-        state phase: int[0..2] = 0
-        state yes_mask: int[0..3] = 0
-        state sent: bool = False
-    role Participant(2):
-        state phase: int[0..3] = 0
+<pre><code class="language-anima">protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
+    role Coordinator(1):  # 恰好一个协调者节点
+        state phase: int[0..2] = 0  # 0 收集投票、1 已提交、2 已中止
+        state yes_mask: int[0..3] = 0  # 已投赞成票的参与者位掩码
+        state sent: bool = False  # 是否已广播 Prepare
+    role Participant(2):  # 两个参与者节点
+        state phase: int[0..3] = 0  # 0 初始、1 已投票、2 已提交、3 已中止
 
-    message Prepare(r: int[0..0])
-    message VoteYes(from_id: int[0..1])
-    message Commit(r: int[0..0])
-    message Abort(r: int[0..0])
+    message Prepare(r: int[0..0])  # 消息：请求参与者准备
+    message VoteYes(from_id: int[0..1])  # 消息：参与者投赞成票
+    message Commit(r: int[0..0])  # 消息：决定提交
+    message Abort(r: int[0..0])  # 消息：决定中止
 
-    network: async, drop, duplicate, reorder, crash
-    max_inflight: 4
-    bound: 8
+    network: async, drop, duplicate, reorder, crash  # 对抗性网络：可能丢包、重复、乱序、崩溃
+    max_inflight: 4  # 同时在途的消息最多 4 条
+    bound: 8  # 探索最多 8 步的执行
 
-    action Coordinator.send_prepare(self):
-        when not self.sent and self.phase == 0
-        self.sent = True
-        broadcast Participant: Prepare(r=0)
+    action Coordinator.send_prepare(self):  # 协调者动作：开始一轮
+        when not self.sent and self.phase == 0  # 只能触发一次，且在做出决定之前
+        self.sent = True  # 记录已发送 Prepare
+        broadcast Participant: Prepare(r=0)  # 向所有参与者发送 Prepare
 
-    action Participant.vote_yes(self) on recv Prepare(r):
-        when self.phase == 0
-        self.phase = 1
-        send Coordinator[0]: VoteYes(from_id=self.id)
+    action Participant.vote_yes(self) on recv Prepare(r):  # 参与者动作：收到 Prepare 时触发
+        when self.phase == 0  # 只投一次票
+        self.phase = 1  # 标记为已投票
+        send Coordinator[0]: VoteYes(from_id=self.id)  # 带上本节点 id 回复 0 号协调者
 
-    action Coordinator.on_yes(self) on recv VoteYes(from_id):
-        when self.phase == 0
-        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)
-        if self.yes_mask == 3:
-            self.phase = 1
-            broadcast Participant: Commit(r=0)
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):  # 协调者动作：收到赞成票时触发
+        when self.phase == 0  # 做出决定后忽略投票
+        self.yes_mask = self.yes_mask | (1 &lt;&lt; from_id)  # 设置该参与者对应的位
+        if self.yes_mask == 3:  # 两个参与者都投了赞成票
+            self.phase = 1  # 决定提交
+            broadcast Participant: Commit(r=0)  # 通知所有参与者
 
-    action Participant.on_commit(self) on recv Commit(r):
-        self.phase = 2
+    action Participant.on_commit(self) on recv Commit(r):  # 参与者动作：收到 Commit 时触发
+        self.phase = 2  # 标记为已提交
 
-    invariant Atomicity:
-        forall p1 in Participant, p2 in Participant:
-            not (p1.phase == 2 and p2.phase == 3)
+    invariant Atomicity:  # 对所有可达状态成立的安全不变式
+        forall p1 in Participant, p2 in Participant:  # 对每一对参与者
+            not (p1.phase == 2 and p2.phase == 3)  # 不可能一个已提交而另一个已中止
 
-    reachable CanCommit:
-        exists p in Participant: p.phase == 2</code></pre>
+    reachable CanCommit:  # 可达性检查：防止模型空洞
+        exists p in Participant: p.phase == 2  # 确实存在能提交的参与者</code></pre>
       </section>
 
       <section id="stdlib" class="section-block">
