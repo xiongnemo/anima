@@ -691,13 +691,16 @@ def parse_rel_program(prog: ast.ProgramArena, toks: list[lex.Token]) -> RelAst:
 entity CnfBuilder:
     num_vars: int
     clauses: list[smt.RawClause]
+    overflowed: bool
 
 def cnf_new() -> CnfBuilder:
-    return CnfBuilder(num_vars=1, clauses=[smt.RawClause(lits=[smt.RawLit(lit=1)])])
+    return CnfBuilder(num_vars=1, clauses=[smt.RawClause(lits=[smt.RawLit(lit=1)])], overflowed=False)
 
 def cnf_new_var(mut cb: CnfBuilder) -> int:
     if cb.num_vars < 49_999:
         cb.num_vars = cb.num_vars + 1
+    else:
+        cb.overflowed = True
     return cb.num_vars
 
 def cnf_add(mut cb: CnfBuilder, lits: list[int]) -> int:
@@ -1975,7 +1978,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
     else:
         _ = cnf_add(mut enc0.cb, any_atom)
         sr0 = solve_cnf_builder(enc0.cb)
-        if sr0.sat:
+        if enc0.cb.overflowed:
+            checks = checks.append(RelCheckResult(
+                name=f"{m.name}.satisfiable",
+                kind="satisfiable",
+                proved=False,
+                explain=f"SAT variable limit exceeded within scope {def_scope}",
+                witness="",
+            ))
+        elif sr0.sat:
             checks = checks.append(RelCheckResult(
                 name=f"{m.name}.satisfiable",
                 kind="satisfiable",
@@ -2011,7 +2022,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [cnf_neg(lit)])
                 sr = solve_cnf_builder(enc.cb)
-                if not sr.sat:
+                if enc.cb.overflowed:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="assert",
+                        proved=False,
+                        explain=f"SAT variable limit exceeded within scope {def_scope}",
+                        witness="",
+                    ))
+                elif not sr.sat:
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
                         kind="assert",
@@ -2043,7 +2062,15 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [lit])
                 sr = solve_cnf_builder(enc.cb)
-                if sr.sat:
+                if enc.cb.overflowed:
+                    checks = checks.append(RelCheckResult(
+                        name=f"{m.name}.{it.name}",
+                        kind="run",
+                        proved=False,
+                        explain=f"SAT variable limit exceeded within scope {def_scope}",
+                        witness="",
+                    ))
+                elif sr.sat:
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
                         kind="run",
