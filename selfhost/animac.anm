@@ -22,7 +22,7 @@ import "./lts.anm" as lts
 import "./rel.anm" as rel
 import "./dist.anm" as dist
 
-type ModFuel = int[0..32]
+type ModFuel = int[0..64]
 
 entity ModUnit:
     path: str
@@ -82,7 +82,7 @@ def cmd_check(path: str) -> Result[int, str]:
 
 def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result[int, str]:
     mc = ModCollector(visited={}, units=[])
-    _c = collect_local_units_with_src(path, entry_src, mut mc, 32)?
+    _c = collect_local_units_with_src(path, entry_src, mut mc, 60)?
 
     sr = spark.verify_program(a)
     lts_ok = True
