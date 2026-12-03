@@ -41,6 +41,12 @@ func main() {
 		code = cmdRun(args)
 	case "build":
 		code = cmdBuild(args)
+	case "init":
+		code = cmdInit(args)
+	case "fmt":
+		code = cmdFmt(args)
+	case "test":
+		code = cmdTest(args)
 	case "disasm":
 		code = cmdDisasm(args)
 	case "uml":
@@ -74,6 +80,9 @@ func printUsage() {
 	fmt.Print(`Anima — Executable Formally Verified Unified Modeling & Systems Language
 
 Usage:
+  anima init    [--force] [dir]
+  anima fmt     [--check] [--stdout] [path...]
+  anima test    [-v] [--filter substr] [--seed N] [path...]
   anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
   anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
   anima build   [-o out_bin] [--emit-c out.c] <file.anm>

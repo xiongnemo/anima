@@ -124,13 +124,20 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
     return 0</code></pre>
 
         <p>Verify, run on the deterministic VM, or compile to a native C11 binary:</p>
-<pre><code># 1. Run all built-in formal verification kernels:
+<pre><code># 0. Or scaffold a starter project (main.anm + main_test.anm) in one command:
+anima init myproj &amp;&amp; cd myproj
+
+# 1. Run all built-in formal verification kernels:
 anima check hello.anm
 
 # 2. Verify and run on the deterministic bytecode VM (shorthand: `anima hello.anm`):
 anima run hello.anm
 
-# 3. Verify and compile to a native executable:
+# 3. Format code and run verified unit tests (*_test.anm):
+anima fmt .
+anima test
+
+# 4. Verify and compile to a native executable:
 anima build -o hello hello.anm
 ./hello</code></pre>
 

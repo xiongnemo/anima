@@ -611,6 +611,12 @@ func (vm *VM) callFuncByName(name string, args []Value, presetLocals []Value) (V
 	return vm.execProto(vm.prog.Module.Funcs[fIdx], args, nil, presetLocals)
 }
 
+// CallFunction invokes a named top-level function in the VM.
+func (vm *VM) CallFunction(name string, args ...Value) (Value, error) {
+	val, _, _, err := vm.callFuncByName(name, args, nil)
+	return val, err
+}
+
 func (vm *VM) callClosure(cl *ClosureValue, args []Value) (Value, error) {
 	val, _, _, err := vm.execProto(vm.prog.Module.Funcs[cl.FuncIdx], args, cl.Upvals, nil)
 	return val, err

@@ -123,14 +123,21 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
     print("Hello, Anima!")
     return 0</code></pre>
 
-        <p>分别执行形式化验证、字节码 VM 运行与原生 C11 编译：</p>
-<pre><code># 1. 运行内置形式化验证核：
+        <p>分别执行形式化验证、字节码 VM 运行、格式化/测试与原生 C11 编译：</p>
+<pre><code># 0. 或一键初始化带测试的最小工程（生成 main.anm + main_test.anm）：
+anima init myproj &amp;&amp; cd myproj
+
+# 1. 运行内置形式化验证核：
 anima check hello.anm
 
 # 2. 验证通过后在确定性字节码 VM 中运行（也可简写为 `anima hello.anm`）：
 anima run hello.anm
 
-# 3. 验证通过后编译为原生可执行文件：
+# 3. 格式化代码并运行经过形式化验证的单元测试（*_test.anm）：
+anima fmt .
+anima test
+
+# 4. 验证通过后编译为原生可执行文件：
 anima build -o hello hello.anm
 ./hello</code></pre>
 
