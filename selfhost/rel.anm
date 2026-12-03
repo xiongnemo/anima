@@ -110,23 +110,45 @@ def safe_mul(a: int, b: int) -> int:
 def parse_pos_int(s: str) -> int:
     bv = bytes.from_str(s)
     n = bv.len()
-    if n == 0 or n > 12:
+    if n == 0 or n > 64:
+        return -1
+    base: int[2..16] = 10
+    start: int[0..2] = 0
+    if n >= 2 and bv.read_u8(0) == 48:
+        c1 = bv.read_u8(1)
+        if c1 == 120 or c1 == 88:
+            base = 16
+            start = 2
+        elif c1 == 98 or c1 == 66:
+            base = 2
+            start = 2
+        elif c1 == 111 or c1 == 79:
+            base = 8
+            start = 2
+    if start >= n:
         return -1
     acc: int = 0
-    i: int[0..12] = 0
+    i: int[0..64] = start
     while i < n:
-        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 100_000_010
+        invariant: i >= 0 and i <= n and acc >= 0 and acc <= 100_000_016
         decreases: n - i
         ch = bv.read_u8(i)
         if ch == 95:
             i = i + 1
-        elif ch >= 48 and ch <= 57:
-            if acc > 10_000_000:
-                return -1
-            acc = acc * 10 + (ch - 48)
-            i = i + 1
         else:
-            return -1
+            d = -1
+            if ch >= 48 and ch <= 57:
+                d = ch - 48
+            elif ch >= 97 and ch <= 102:
+                d = ch - 87
+            elif ch >= 65 and ch <= 70:
+                d = ch - 55
+            if d < 0 or d >= base:
+                return -1
+            if acc > 6_000_000:
+                return -1
+            acc = acc * base + d
+            i = i + 1
     return acc
 
 def str_in_list(xs: list[str], s: str) -> bool:
