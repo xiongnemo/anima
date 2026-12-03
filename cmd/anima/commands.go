@@ -284,13 +284,9 @@ func cmdTest(args []string) int {
 				var outBuf bytes.Buffer
 				machine := vm.NewVM(compiled, vm.RunOptions{Seed: *seed, Stdout: &outBuf})
 				val, rerr := machine.Run()
-				if rerr != nil || (val.Kind == vm.ValInt && val.Int != 0) {
-					fmt.Fprintf(os.Stderr, "FAIL  %s::main (%s)\n", file, time.Since(fileStart).Round(time.Millisecond))
-					if rerr != nil {
-						fmt.Fprintf(os.Stderr, "      runtime error: %v\n", rerr)
-					} else {
-						fmt.Fprintf(os.Stderr, "      main() returned non-zero status %d\n", val.Int)
-					}
+				mainFailed, reason := checkTestResult(val, rerr, true)
+				if mainFailed {
+					fmt.Fprintf(os.Stderr, "FAIL  %s::main (%s)\n      %s\n", file, time.Since(fileStart).Round(time.Millisecond), reason)
 					if outBuf.Len() > 0 {
 						fmt.Fprint(os.Stderr, indentLines(outBuf.String(), "      "))
 					}
@@ -311,17 +307,10 @@ func cmdTest(args []string) int {
 			var outBuf bytes.Buffer
 			machine := vm.NewVM(compiled, vm.RunOptions{Seed: *seed, Stdout: &outBuf})
 			val, rerr := machine.CallFunction(fnName)
-			failedReason := ""
-			if rerr != nil {
-				failedReason = rerr.Error()
-			} else if val.Kind == vm.ValBool && !val.Bool {
-				failedReason = "returned False"
-			} else if val.Kind == vm.ValInt && val.Int != 0 {
-				failedReason = fmt.Sprintf("returned non-zero int %d", val.Int)
-			}
+			failed, failedReason := checkTestResult(val, rerr, false)
 
 			elapsed := time.Since(tStart).Round(time.Millisecond)
-			if failedReason != "" {
+			if failed {
 				fmt.Fprintf(os.Stderr, "FAIL  %s::%s (%s)\n      %s\n", file, fnName, elapsed, failedReason)
 				if outBuf.Len() > 0 {
 					fmt.Fprint(os.Stderr, indentLines(outBuf.String(), "      "))
@@ -344,6 +333,35 @@ func cmdTest(args []string) int {
 	}
 	fmt.Printf("\nPASS: %d passed, 0 failed (%s)\n", totalPassed, elapsedAll)
 	return 0
+}
+
+func checkTestResult(val vm.Value, rerr error, isMain bool) (bool, string) {
+	if rerr != nil {
+		msg := rerr.Error()
+		if msg == "" {
+			msg = "runtime error (empty message)"
+		}
+		if isMain {
+			return true, "runtime error: " + msg
+		}
+		return true, msg
+	}
+	if val.Kind == vm.ValVariant && val.Variant != nil && val.Variant.Name == "Err" {
+		if isMain {
+			return true, fmt.Sprintf("main() returned %s", val.String())
+		}
+		return true, fmt.Sprintf("returned %s", val.String())
+	}
+	if !isMain && val.Kind == vm.ValBool && !val.Bool {
+		return true, "returned False"
+	}
+	if val.Kind == vm.ValInt && val.Int != 0 {
+		if isMain {
+			return true, fmt.Sprintf("main() returned non-zero status %d", val.Int)
+		}
+		return true, fmt.Sprintf("returned non-zero int %d", val.Int)
+	}
+	return false, ""
 }
 
 func collectAnmFiles(targets []string, testsOnly bool) ([]string, error) {

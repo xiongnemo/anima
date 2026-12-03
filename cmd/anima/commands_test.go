@@ -132,6 +132,31 @@ def test_int_ok() -> int:
 		t.Fatalf("expected False-returning test to fail")
 	}
 
+	// Failing assertion with empty message must still fail.
+	failEmptyMsg := filepath.Join(dir, "fail_empty_assert_test.anm")
+	if err := os.WriteFile(failEmptyMsg, []byte("def test_empty_msg():\n    assert(False, \"\")\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{failEmptyMsg}); code == 0 {
+		t.Fatalf("expected failing assertion with empty message to fail")
+	}
+
+	// Returning Err(...) from test_* or main() must fail.
+	failErrFn := filepath.Join(dir, "fail_err_fn_test.anm")
+	if err := os.WriteFile(failErrFn, []byte("def test_err() -> Result[int, string]:\n    return Err(\"boom\")\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{failErrFn}); code == 0 {
+		t.Fatalf("expected Err-returning test function to fail")
+	}
+	failErrMain := filepath.Join(dir, "fail_err_main_test.anm")
+	if err := os.WriteFile(failErrMain, []byte("def main() -> Result[int, string]:\n    return Err(\"boom\")\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdTest([]string{failErrMain}); code == 0 {
+		t.Fatalf("expected Err-returning main() test to fail")
+	}
+
 	// Strict fail-closed: SPARK overflow violation must fail BEFORE running.
 	unverified := filepath.Join(dir, "unverified_test.anm")
 	unverifiedSrc := `def overflow(a: int, b: int) -> int:
