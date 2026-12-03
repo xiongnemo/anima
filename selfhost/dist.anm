@@ -2255,6 +2255,10 @@ def exec_dstmts(
                             fpos = ai
                             if sa.name != "":
                                 fpos = cp_find_msg_field(da, md, sa.name)
+                                if fpos < 0:
+                                    return ExecStmtsRes(st=cur, capped=capped, err=f"unknown message field {md.name}.{sa.name}")
+                            elif fpos < 0 or fpos >= md.flen:
+                                return ExecStmtsRes(st=cur, capped=capped, err=f"too many arguments to message {md.name}")
                             vr = eval_dexpr(da, cp, cur, sa.expr, nenv, venv, fuel - 1)
                             if vr.err != "":
                                 return ExecStmtsRes(st=cur, capped=capped, err=vr.err)
