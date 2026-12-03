@@ -1,6 +1,6 @@
 package stdlib
 
-// ModuleSpec describes each of the 8 formally-verified standard library modules.
+// ModuleSpec describes each formally-verified standard library modules.
 type ModuleSpec struct {
 	Path                  string
 	Description           string
@@ -47,5 +47,10 @@ var Modules = []ModuleSpec{
 		Path:                  "std.fs",
 		Description:           "File I/O (open, read_text, write_atomic), std.cli (args, env_get), and std.time (now_ms, sleep_ms)",
 		VerificationGuarantee: "Linear File Typestate close checks + atomic temp-rename writes",
+	},
+	{
+		Path:                  "std.io",
+		Description:           "Interactive terminal I/O: read_line and prompt return Result[str, str] (Err at end of input, on a NUL byte, or for a line over 65536 bytes); write prints text without a newline",
+		VerificationGuarantee: "End of input is an Err value the program must handle, so a closed stdin cannot crash it; every line is bounded and NUL-free, identically on the VM and native backends",
 	},
 }

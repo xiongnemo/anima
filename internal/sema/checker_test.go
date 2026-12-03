@@ -1192,6 +1192,7 @@ import std.crypto as crypto
 import std.bytes as bytes
 import std.fs as fs
 import std.cli as cli
+import std.io as io
 import std.json as json
 import std.requests as req
 
@@ -1212,6 +1213,8 @@ def use(conn: sock.TcpStream, ln: sock.TcpListener, file: fs.File, pool: conc.Th
 		"time.sleep_ms()":                          "std.time.sleep_ms takes 1 argument, got 0",
 		"time.sleep_ms(1, 2)":                      "std.time.sleep_ms takes 1 argument, got 2",
 		"t = time.now_ms(1)":                       "std.time.now_ms takes 0 arguments, got 1",
+		"r = io.read_line(\"x\")":                  "std.io.read_line takes 0 arguments, got 1",
+		"r = io.read_all()":                        "module std.io has no member \"read_all\"",
 		"s = crypto.sha256()":                      "std.crypto.sha256 takes 1 argument, got 0",
 		"s = crypto.hmac_sha256(\"k\")":            "std.crypto.hmac_sha256 takes 2 arguments, got 1",
 		"s = json.encode()":                        "std.json.encode takes 1 argument, got 0",
@@ -1237,6 +1240,8 @@ def use(conn: sock.TcpStream, ln: sock.TcpListener, file: fs.File, pool: conc.Th
 		"time.sleep_ms(\"a\")":                "argument 1 of std.time.sleep_ms is an int, got str",
 		"s = crypto.sha256(5)":                "argument 1 of std.crypto.sha256 is a str, got int",
 		"o = cli.env_get(5)":                  "argument 1 of std.cli.env_get is a str, got int",
+		"io.write(5)":                         "argument 1 of std.io.write is a str, got int",
+		"r = io.prompt(5)":                    "argument 1 of std.io.prompt is a str, got int",
 		"r = sock.listen_tcp(80, \"h\")":      "argument 1 of std.socket.listen_tcp is a str, got int",
 		"r = conn.send_text(5)":               "argument 1 of send_text() of a sock.TcpStream is a str, got int",
 		"r = conn.recv_text(\"a\")":           "argument 1 of recv_text() of a sock.TcpStream is an int, got str",
@@ -1310,6 +1315,7 @@ def use(conn: sock.TcpStream, ln: sock.TcpListener, file: fs.File, pool: conc.Th
 		"s = crypto.sha256(\"a\")\n    h = crypto.hmac_sha256(\"k\", \"a\")\n    b = crypto.constant_time_eq(s, h)",
 		"r = fs.open(\"p\")\n    w = fs.open(\"p\", \"w\")\n    t = fs.read_text(\"p\")\n    a = fs.write_atomic(\"p\", \"x\")",
 		"args = cli.args()\n    o = cli.env_get(\"HOME\")\n    s = json.encode(zs)",
+		"r = io.read_line()\n    p = io.prompt(\"> \")\n    io.write(\"x\")",
 		"p = conc.ThreadPool(workers=2, queue_cap=4)\n    c2 = conc.Channel[int](cap=n)\n    c3 = conc.Channel[int]()\n    s2 = req.Session()",
 		"r = conn.send_text(\"x\")\n    a = conn.recv_text()\n    b = conn.recv_text(16)\n    p = ln.port()",
 		"r = ln.accept(timeout_ms=10)\n    q = ln.accept(10)",

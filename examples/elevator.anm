@@ -1,0 +1,186 @@
+# Interactive elevator controller: type `call 7`, watch the car move, and know
+# from three independent proofs that the motor never runs with the doors open.
+#
+#   anima run examples/elevator.anm        # play on the bytecode VM
+#   anima build -o elevator examples/elevator.anm && ./elevator
+#
+# SPARK proves the car stays inside the shaft and only travels with doors shut;
+# FSP/LTS proves the controller's event order (no departure with doors open, and
+# every departure ends with the doors opening again); Petri/WF-Net proves the
+# per-request workflow always completes and hands the drive motor back.
+import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
+
+type Floor = int[0..9]  # refinement type: the building has floors 0..9
+type Door = int[0..1]  # 0 = doors shut, 1 = doors open
+
+# UML class for the physical car. The invariant ties the trip counter to its
+# range; the refinement types above already bound the floor and the door.
+entity Car:
+    floor: Floor  # where the car is now
+    door: Door  # door state
+    trips: int[0..1_000]  # completed trips (bounded, so it can never overflow)
+    invariant: trips >= 0
+
+# Shut the doors. The postcondition is what lets `travel` be called afterwards.
+def close_door(mut car: Car):
+    ensures: car.door == 0 and car.floor == old(car.floor)  # `old(x)`: x on entry
+    car.door = 0
+
+# Open the doors at the current floor.
+def open_door(mut car: Car):
+    ensures: car.door == 1 and car.floor == old(car.floor)
+    car.door = 1
+
+# Drive the car to `to`, one floor at a time. SPARK proves every step stays in
+# 0..9 (no overflow of `Floor`), that both loops terminate, and that the car
+# ends exactly at `to` with the doors still shut. A caller that forgets
+# `close_door` is rejected at compile time by the precondition.
+def travel(mut car: Car, to: Floor):
+    requires: car.door == 0  # precondition: the motor only runs with doors shut
+    ensures: car.floor == to and car.door == 0  # postcondition: arrived, still shut
+    while car.floor < to:  # going up
+        invariant: car.door == 0 and car.floor >= 0 and car.floor <= 9  # loop invariant: shut, inside the shaft
+        decreases: to - car.floor  # termination measure, proved to shrink and stay >= 0
+        car.floor = car.floor + 1  # proved <= 9 because car.floor < to <= 9
+        print(f"  ^ floor {car.floor}")
+    while car.floor > to:  # going down
+        invariant: car.door == 0 and car.floor >= to and car.floor <= 9
+        decreases: car.floor - to
+        car.floor = car.floor - 1  # proved >= 0 because car.floor > to >= 0
+        print(f"  v floor {car.floor}")
+
+# Serve one request: shut the doors, travel, open them. Contracts make the
+# order impossible to get wrong: travel's precondition needs close_door first.
+def serve(mut car: Car, to: Floor) -> bool:
+    ensures: car.floor == to and car.door == 1  # every request ends at `to`, doors open
+    if car.floor == to:  # already here: just open the doors
+        open_door(mut car)
+        return False
+    close_door(mut car)
+    print("  doors closing")
+    travel(mut car, to)
+    open_door(mut car)
+    if car.trips < 1_000:  # the guard keeps `trips` inside int[0..1_000]
+        car.trips = car.trips + 1
+    return True
+
+# FSP/LTS model of the controller. `control` variables are part of the model
+# state; every state invariant is checked in every reachable state.
+monitor Elevator:
+    door: control int[0..1] = 1  # the car starts parked with its doors open
+    moving: control int[0..1] = 0
+
+    state DoorsOpen:  # loading passengers
+        invariant: door == 1 and moving == 0  # never moving while open
+        on close -> Ready:
+            door = 0
+    state Ready:  # doors shut, motor off
+        invariant: door == 0 and moving == 0
+        on depart -> Moving:
+            moving = 1
+    state Moving:  # the only state in which the motor runs
+        invariant: door == 0 and moving == 1  # the interlock, as a model invariant
+        on arrive -> Stopped:
+            moving = 0
+    state Stopped:  # at the destination, doors still shut
+        invariant: door == 0 and moving == 0
+        on open -> DoorsOpen:
+            door = 1
+
+# Safety property: the only legal orders of door and motor events. A trace that
+# departs while the doors are open, or opens them mid-shaft, violates it.
+property DoorInterlock:
+    state Open:
+        on close -> Shut
+    state Shut:
+        on depart -> Running
+    state Running:
+        on arrive -> Arrived
+    state Arrived:
+        on open -> Open
+
+# Petri/WF-Net for one request. The drive motor is a pool with one token: the
+# motor branch must take it before moving and give it back, and the Petri kernel
+# rejects the workflow if any path leaks it or can deadlock.
+workflow Request(mut car: Car, to: Floor) -> bool:
+    verify: sound, 1_safe  # always completes; no place ever holds two tokens
+    pool motor: int[0..1] = 1  # the single drive motor, as a shared resource
+
+    start -> dispatch:  # entry step: is the car already at `to`?
+        away = car.floor != to
+
+    choice after dispatch:  # exclusive choice: exactly one branch runs
+        when away -> trip
+        when not away -> arrive_here  # checked with `away` false
+
+    fork trip:  # concurrent branches, joined below
+        branch drive:  # the motor protocol, synchronised with the Elevator monitor
+            acquire motor  # take the motor token
+            sync Elevator.close  # each `sync` is a joint event with the monitor
+            sync Elevator.depart
+            sync Elevator.arrive
+            sync Elevator.open
+            release motor  # hand it back (a leak is rejected)
+        branch display:  # meanwhile the hall display announces the trip
+            step announce
+    join moved  # wait for both branches
+
+    step ride after moved -> done:  # the real work, SPARK-checked like any function
+        return serve(mut car, to)
+    step arrive_here -> done:
+        return serve(mut car, to)
+
+# Compose the workflow with the monitor and model-check the whole controller.
+system Controller:
+    compose:
+        req: Request
+        ctl: Elevator
+    check:
+        deadlock_free  # no reachable state where nothing can move
+        satisfies DoorInterlock  # every trace obeys the interlock
+        ltl: always (depart -> eventually open)  # nobody stays trapped in the car
+
+# Parse `call N` or a bare `N` into a floor; -1 for anything else.
+def parse_floor(line: str) -> int[-1..9]:
+    i = 0
+    while i <= 9:
+        invariant: i >= 0 and i <= 10
+        decreases: 10 - i
+        if line == f"call {i}" or line == f"{i}":
+            return i
+        i = i + 1
+    return -1
+
+def main() -> int:
+    car = Car(floor=0, door=1, trips=0)
+    print("Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit")
+    turns: int[0..10_000] = 0  # bounded session so the main loop provably terminates
+    running = True
+    while running and turns < 10_000:
+        invariant: turns >= 0 and turns <= 10_000
+        decreases: 10_000 - turns
+        match io.prompt(f"[floor {car.floor}] > "):  # Result[str, str]: Err at end of input
+            Ok(line) ->
+                f = parse_floor(line)
+                if f >= 0:
+                    moved = run_workflow Request(mut car, f)  # run the verified workflow
+                    if moved:
+                        print(f"  doors open at floor {car.floor}")
+                    else:
+                        print(f"  already at floor {car.floor}, doors open")
+                elif line == "status":
+                    print(f"  floor={car.floor} door={car.door} trips={car.trips}")
+                elif line == "help":
+                    print("  call N | N   send the car to floor N (0..9)")
+                    print("  status       show floor, door and trip count")
+                    print("  quit         leave")
+                elif line == "quit":
+                    running = False
+                elif line != "":
+                    print(f"  unknown command: {line} (try help)")
+            Err(e) ->  # stdin closed (Ctrl-D), a NUL byte, or an overlong line
+                print(f"\nbye ({e})")
+                running = False
+        turns = turns + 1
+    print(f"{car.trips} trip(s) served")
+    return 0

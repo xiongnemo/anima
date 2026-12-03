@@ -479,6 +479,8 @@ type VM struct {
 	portLogs  []string
 	pools     map[string]chan struct{}
 	exitCode  int
+	inMu      sync.Mutex
+	in        *bufio.Reader
 }
 
 func NewVM(prog *CompiledProgram, opts RunOptions) *VM {

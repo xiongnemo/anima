@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -469,6 +470,17 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 			return VNone(), nil
 		}
 		return VSome(VStr(v)), nil
+
+	case "std.io.read_line":
+		return vm.readLine(), nil
+
+	case "std.io.prompt":
+		vm.printf("%s", args[0].Str)
+		return vm.readLine(), nil
+
+	case "std.io.write":
+		vm.printf("%s", args[0].Str)
+		return VVoid(), nil
 
 	case "std.time.now_ms":
 		return VInt(time.Now().UnixMilli()), nil
@@ -957,6 +969,51 @@ func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.C
 // A str holds no NUL: the native backend's strings end at one. What is read
 // from outside the program and holds one is refused, on both backends.
 const errTextNUL = "text holds a NUL"
+
+const (
+	errEOF      = "end of input"
+	errLongLine = "line too long"
+)
+
+// readLine is io.read_line: the next line of standard input without its
+// "\n" or "\r\n". A line of more than sema.MaxLine bytes is read to its
+// end and gives an Err, as does the end of input. The native runtime does
+// the same (io_read_line).
+func (vm *VM) readLine() Value {
+	vm.inMu.Lock()
+	defer vm.inMu.Unlock()
+	if vm.in == nil {
+		vm.in = bufio.NewReader(vm.opts.Stdin)
+	}
+	var line []byte
+	long, got, ended := false, false, false
+	for {
+		c, err := vm.in.ReadByte()
+		if err != nil {
+			if !got {
+				return VErr(errEOF)
+			}
+			break
+		}
+		got = true
+		if c == '\n' {
+			ended = true
+			break
+		}
+		if len(line) > sema.MaxLine {
+			long = true
+			continue
+		}
+		line = append(line, c)
+	}
+	if n := len(line); ended && n > 0 && line[n-1] == '\r' {
+		line = line[:n-1]
+	}
+	if long || len(line) > sema.MaxLine {
+		return VErr(errLongLine)
+	}
+	return textRead(line)
+}
 
 func textRead(b []byte) Value {
 	if bytes.IndexByte(b, 0) >= 0 {

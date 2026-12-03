@@ -40,9 +40,10 @@
         <li><a href="#concurrency">5. Concurrency (FSP / LTS)</a></li>
         <li><a href="#workflows">6. Sound Workflows (Petri)</a></li>
         <li><a href="#all-three">7. All Three Kernels: TCP Connection</a></li>
-        <li><a href="#models-protocols">8. Alloy &amp; Protocols</a></li>
-        <li><a href="#modules-tools">9. Modules, UML &amp; Studio</a></li>
-        <li><a href="#next">10. Next Steps</a></li>
+        <li><a href="#interactive">8. Interactive: A Verified Elevator</a></li>
+        <li><a href="#models-protocols">9. Alloy &amp; Protocols</a></li>
+        <li><a href="#modules-tools">10. Modules, UML &amp; Studio</a></li>
+        <li><a href="#next">11. Next Steps</a></li>
       </ul>
     </aside>
 
@@ -407,8 +408,206 @@ anima run tcp.anm
         </ul>
       </section>
 
+      <section id="interactive" class="section-block">
+        <h2>8. Interactive: A Verified Elevator (<code>std.io</code>)</h2>
+        <p>Programs read the terminal with <code>std.io</code>: <code>io.prompt(text)</code> and <code>io.read_line()</code> return <code>Result[str, str]</code>, so end of input (Ctrl-D) is an <code>Err</code> the program must handle instead of a crash (see the <a href="./stdlib.html#io">standard library</a>). This elevator (also in the repository as <code>examples/elevator.anm</code>) takes commands like <code>call 7</code>, and three kernels prove the property that matters for an elevator: <strong>the motor never runs with the doors open</strong>.</p>
+        <ul>
+          <li><strong>SPARK:</strong> the car never leaves floors <code>0..9</code>, both travel loops terminate, every request ends at the requested floor with doors open, and <code>travel</code> can only be called with doors shut.</li>
+          <li><strong>FSP/LTS:</strong> the controller can never be <code>Moving</code> with <code>door == 1</code>, every trace follows <code>close &rarr; depart &rarr; arrive &rarr; open</code>, there is no deadlock, and every departure ends with the doors opening.</li>
+          <li><strong>Petri / WF-Net:</strong> each request always completes and hands the single drive motor back.</li>
+        </ul>
+<pre><code class="language-anima"># elevator.anm: an interactive elevator checked by SPARK + FSP/LTS + Petri at once
+import std.io as io  # interactive stdin/stdout: end of input is an Err, not a crash
+
+type Floor = int[0..9]  # refinement type: the building has floors 0..9
+type Door = int[0..1]  # 0 = doors shut, 1 = doors open
+
+entity Car:  # UML class: the physical car
+    floor: Floor  # where the car is now (always inside the shaft)
+    door: Door  # door state
+    trips: int[0..1_000]  # completed trips, bounded so it can never overflow
+    invariant: trips &gt;= 0  # class invariant kept by every function
+
+def close_door(mut car: Car):  # shut the doors
+    ensures: car.door == 0 and car.floor == old(car.floor)  # shut, and the car did not move
+    car.door = 0  # doors shut
+
+def open_door(mut car: Car):  # open the doors at the current floor
+    ensures: car.door == 1 and car.floor == old(car.floor)  # open, and the car did not move
+    car.door = 1  # doors open
+
+def travel(mut car: Car, to: Floor):  # drive the car to `to`, one floor at a time
+    requires: car.door == 0  # precondition: the motor only runs with doors shut
+    ensures: car.floor == to and car.door == 0  # postcondition: arrived, doors still shut
+    while car.floor &lt; to:  # going up
+        invariant: car.door == 0 and car.floor &gt;= 0 and car.floor &lt;= 9  # shut, inside the shaft
+        decreases: to - car.floor  # termination measure: shrinks every iteration
+        car.floor = car.floor + 1  # proved &lt;= 9 because car.floor &lt; to &lt;= 9
+        print(f"  ^ floor {car.floor}")  # show the car passing a floor
+    while car.floor &gt; to:  # going down
+        invariant: car.door == 0 and car.floor &gt;= to and car.floor &lt;= 9  # shut, above the target
+        decreases: car.floor - to  # termination measure for the way down
+        car.floor = car.floor - 1  # proved &gt;= 0 because car.floor &gt; to &gt;= 0
+        print(f"  v floor {car.floor}")  # show the car passing a floor
+
+def serve(mut car: Car, to: Floor) -&gt; bool:  # serve one request; True if the car moved
+    ensures: car.floor == to and car.door == 1  # every request ends at `to` with doors open
+    if car.floor == to:  # already here
+        open_door(mut car)  # just open the doors
+        return False  # nothing moved
+    close_door(mut car)  # required: travel's precondition needs door == 0
+    print("  doors closing")  # tell the passengers
+    travel(mut car, to)  # move (SPARK-checked call)
+    open_door(mut car)  # let them out
+    if car.trips &lt; 1_000:  # the guard keeps trips inside int[0..1_000]
+        car.trips = car.trips + 1  # count the trip
+    return True  # the car moved
+
+monitor Elevator:  # FSP/LTS state machine of the controller
+    door: control int[0..1] = 1  # model variable: parked with doors open
+    moving: control int[0..1] = 0  # model variable: motor off
+
+    state DoorsOpen:  # loading passengers
+        invariant: door == 1 and moving == 0  # never moving while open
+        on close -&gt; Ready:  # doors shut
+            door = 0  # update the model
+    state Ready:  # doors shut, motor off
+        invariant: door == 0 and moving == 0  # safe to start
+        on depart -&gt; Moving:  # motor starts
+            moving = 1  # update the model
+    state Moving:  # the only state in which the motor runs
+        invariant: door == 0 and moving == 1  # the interlock, checked in every reachable state
+        on arrive -&gt; Stopped:  # reached the floor
+            moving = 0  # motor off
+    state Stopped:  # at the destination, doors still shut
+        invariant: door == 0 and moving == 0  # stopped and shut
+        on open -&gt; DoorsOpen:  # doors open again
+            door = 1  # update the model
+
+property DoorInterlock:  # safety property: the only legal order of door and motor events
+    state Open:  # doors open
+        on close -&gt; Shut  # the only legal move: close
+    state Shut:  # doors shut
+        on depart -&gt; Running  # only now may the car depart
+    state Running:  # moving
+        on arrive -&gt; Arrived  # no door event while moving
+    state Arrived:  # stopped at the floor
+        on open -&gt; Open  # open, and start over
+
+workflow Request(mut car: Car, to: Floor) -&gt; bool:  # Petri/WF-Net: one request
+    verify: sound, 1_safe  # prove: always completes, never two tokens in a place
+    pool motor: int[0..1] = 1  # the single drive motor, a resource that must be returned
+
+    start -&gt; dispatch:  # entry step
+        away = car.floor != to  # does the car have to move?
+
+    choice after dispatch:  # exclusive choice: exactly one branch runs
+        when away -&gt; trip  # far away: make the trip
+        when not away -&gt; arrive_here  # already there
+
+    fork trip:  # branches that run concurrently
+        branch drive:  # the motor protocol, synchronised with the Elevator monitor
+            acquire motor  # take the motor (Petri checks it is free)
+            sync Elevator.close  # 1. doors shut
+            sync Elevator.depart  # 2. motor starts
+            sync Elevator.arrive  # 3. motor stops
+            sync Elevator.open  # 4. doors open
+            release motor  # give the motor back (a leak is rejected)
+        branch display:  # meanwhile the hall display announces the trip
+            step announce  # one display update
+    join moved  # both branches must finish before continuing
+
+    step ride after moved -&gt; done:  # the real work, SPARK-checked like any function
+        return serve(mut car, to)  # move the car
+    step arrive_here -&gt; done:  # the car is already at `to`
+        return serve(mut car, to)  # just open the doors
+
+system Controller:  # compose the workflow with the monitor and model-check them
+    compose:  # processes that run side by side
+        req: Request  # the Petri workflow as one process
+        ctl: Elevator  # the controller state machine
+    check:  # what the LTS kernel must prove
+        deadlock_free  # no reachable state where nothing can move
+        satisfies DoorInterlock  # every trace obeys the interlock
+        ltl: always (depart -&gt; eventually open)  # nobody stays trapped in the car
+
+def parse_floor(line: str) -&gt; int[-1..9]:  # `call N` or `N` -&gt; N; anything else -&gt; -1
+    i = 0  # candidate floor
+    while i &lt;= 9:  # try every floor
+        invariant: i &gt;= 0 and i &lt;= 10  # loop invariant
+        decreases: 10 - i  # termination measure
+        if line == f"call {i}" or line == f"{i}":  # does the input name floor i?
+            return i  # yes
+        i = i + 1  # next floor
+    return -1  # not a floor
+
+def main() -&gt; int:  # program entry point
+    car = Car(floor=0, door=1, trips=0)  # parked at floor 0, doors open
+    print("Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit")  # banner
+    turns: int[0..10_000] = 0  # bounded session so the loop provably terminates
+    running = True  # cleared by quit or end of input
+    while running and turns &lt; 10_000:  # the command loop
+        invariant: turns &gt;= 0 and turns &lt;= 10_000  # loop invariant
+        decreases: 10_000 - turns  # termination measure
+        match io.prompt(f"[floor {car.floor}] &gt; "):  # show a prompt and read one line
+            Ok(line) -&gt;  # a line, without its newline
+                f = parse_floor(line)  # a floor, or -1
+                if f &gt;= 0:  # a request for floor f
+                    moved = run_workflow Request(mut car, f)  # run the verified workflow
+                    if moved:  # the car travelled
+                        print(f"  doors open at floor {car.floor}")  # report arrival
+                    else:  # it was already there
+                        print(f"  already at floor {car.floor}, doors open")  # report
+                elif line == "status":  # show the state
+                    print(f"  floor={car.floor} door={car.door} trips={car.trips}")  # print it
+                elif line == "help":  # list the commands
+                    print("  call N | N   send the car to floor N (0..9)")  # help line 1
+                    print("  status       show floor, door and trip count")  # help line 2
+                    print("  quit         leave")  # help line 3
+                elif line == "quit":  # leave
+                    running = False  # stop the loop
+                elif line != "":  # anything else that is not empty
+                    print(f"  unknown command: {line} (try help)")  # say so
+            Err(e) -&gt;  # stdin closed (Ctrl-D), a NUL byte, or an overlong line
+                print(f"\nbye ({e})")  # say why
+                running = False  # stop the loop
+        turns = turns + 1  # count the turn
+    print(f"{car.trips} trip(s) served")  # summary
+    return 0  # success</code></pre>
+<pre><code>anima check elevator.anm
+# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 94 proved, 0 failed, 0 unknown
+#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PASS
+#       - Workflow Request          places=16 trans=14 markings=20 bounded=true 1_safe=true sound=true short_circuit_L4=true
+# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p>Play it (<code>anima build -o elevator elevator.anm &amp;&amp; ./elevator</code> behaves the same natively):</p>
+<pre><code>$ anima run elevator.anm
+Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
+[floor 0] &gt; call 3
+  doors closing
+  ^ floor 1
+  ^ floor 2
+  ^ floor 3
+  doors open at floor 3
+[floor 3] &gt; 1
+  doors closing
+  v floor 2
+  v floor 1
+  doors open at floor 1
+[floor 1] &gt; status
+  floor=1 door=1 trips=2
+[floor 1] &gt; quit
+2 trip(s) served</code></pre>
+        <p>Break it on purpose; each change is rejected by a different kernel before anything runs:</p>
+        <ul>
+          <li><strong>SPARK:</strong> delete <code>close_door(mut car)</code> in <code>serve</code> &rarr; <code>SPARK FAILED [def:serve.call_travel_requires_1]</code> with counterexample <code>car.door=1</code>.</li>
+          <li><strong>FSP/LTS:</strong> swap <code>sync Elevator.close</code> and <code>sync Elevator.depart</code> &rarr; <code>DEADLOCK at state 7 [req=trip:1_1, ctl=DoorsOpen[door=1,moving=0]]</code>: the controller refuses to depart with the doors open.</li>
+          <li><strong>FSP/LTS:</strong> write <code>moving = 1</code> under <code>on arrive -&gt; Stopped</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>.</li>
+          <li><strong>Petri:</strong> delete <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>: the motor token is leaked.</li>
+        </ul>
+      </section>
+
       <section id="models-protocols" class="section-block">
-        <h2>8. Alloy Relational Models &amp; Distributed Protocols</h2>
+        <h2>9. Alloy Relational Models &amp; Distributed Protocols</h2>
         <p>For structural invariants (trees, RBAC, ownership graphs) use a <code>model</code> block (compiled to CNF and solved by Anima's CDCL SAT solver). For network protocols under packet drops, reordering, duplication, or crashes, use a <code>protocol</code> block.</p>
 <pre><code class="language-anima">entity Dir:  # UML entity used by the Alloy model
     name: str  # directory name
@@ -462,7 +661,7 @@ def main() -&gt; int:  # program entry point
       </section>
 
       <section id="modules-tools" class="section-block">
-        <h2>9. Multi-File Modules, UML &amp; Web Studio</h2>
+        <h2>10. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
 <pre><code class="language-anima"># math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # clamp x into [lo, hi]; parameters are refined integers
@@ -495,7 +694,7 @@ anima run --replay trace.json broken.anm</code></pre>
       </section>
 
       <section id="next" class="section-block">
-        <h2>10. Next Steps</h2>
+        <h2>11. Next Steps</h2>
         <div class="cards-grid">
           <div class="card">
             <span class="tag">SYNTAX &amp; KERNELS</span>

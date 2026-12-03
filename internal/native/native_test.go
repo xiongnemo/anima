@@ -326,6 +326,25 @@ def main() -> int:
 	}
 }
 
+// An f-string is a str however it starts: f"{n}" is the text of n on both
+// backends, so it has a length and equals the str it reads as.
+func TestFStringThatStartsWithAnExpressionIsAStr(t *testing.T) {
+	src := `def main() -> int:
+    n = 3
+    s = f"{n}"
+    t = "3"
+    nn = f"{n}{n}"
+    b = f"{True}x"
+    print(s, s.len(), s == t, f"{n}" == "3", nn.len(), b)
+    return 0
+`
+	const want = "3 1 True True 2 Truex\n"
+	onVM, onNative := run(t, "fstrfirst", src)
+	if onVM != want || onNative != want {
+		t.Errorf("VM printed %q, native %q, want %q", onVM, onNative, want)
+	}
+}
+
 // A count the machine does not have is held to one it has by both runtimes,
 // the same one: no thread for each of 1 << 40 workers, no queue of 1 << 40
 // places, a semaphore of no permit has one. No verified program gets there
