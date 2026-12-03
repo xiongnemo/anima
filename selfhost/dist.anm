@@ -183,7 +183,7 @@ def parse_int_text(s: str) -> int:
     bv = bytes.from_str(s)
     n = bv.len()
     if n == 0 or n > 64:
-        return 0
+        return -1
     base: int[2..16] = 10
     start: int[0..2] = 0
     if n >= 2 and bv.read_u8(0) == 48:
@@ -197,6 +197,8 @@ def parse_int_text(s: str) -> int:
         elif c1 == 111 or c1 == 79:
             base = 8
             start = 2
+    if start >= n:
+        return -1
     acc: int = 0
     i: int[0..64] = start
     while i < n:
@@ -214,9 +216,9 @@ def parse_int_text(s: str) -> int:
             elif ch >= 65 and ch <= 70:
                 d = ch - 55
             if d < 0 or d >= base:
-                return acc
-            if acc > 100_000_000_000_000:
-                return acc
+                return -1
+            if acc > 500_000_000_000_000:
+                return -1
             if base == 16:
                 acc = acc * 16 + d
             elif base == 8:
@@ -331,11 +333,12 @@ def parse_signed_int(toks: list[lex.Token], pos: int, hi: int) -> DParseRes:
     if tk_kind(toks, p, hi) != "INT":
         return DParseRes(id=0, pos=pos, ok=False)
     v = parse_int_text(tk_text(toks, p, hi))
+    if v < 0:
+        return DParseRes(id=0, pos=pos, ok=False)
     if neg:
-        if v > 1_000_000_000_000_000 or v < -1_000_000_000_000_000:
-            v = 0
-        else:
-            v = 0 - v
+        if v > 1_000_000_000_000_000:
+            return DParseRes(id=0, pos=pos, ok=False)
+        v = 0 - v
     return DParseRes(id=v, pos=safe_add(p, 1), ok=True)
 
 def parse_proto_type(aliases: list[DTypeAlias], toks: list[lex.Token], pos: int, hi: int) -> DTypeParseRes:
@@ -374,8 +377,13 @@ def parse_dexpr_primary(mut da: DistAst, toks: list[lex.Token], pos: int, hi: in
     k = tk_kind(toks, pos, hi)
     t = tk_text(toks, pos, hi)
     if k == "INT":
+        iv = parse_int_text(t)
+        if iv < 0:
+            if da.err == "":
+                da.err = f"integer literal overflow: {t}"
+            return DParseRes(id=-1, pos=pos, ok=False)
         nid = len(da.exprs)
-        da.exprs = da.exprs.append(DExprNode(kind="int", op="", name="", field="", ival=parse_int_text(t), bval=False, left=-1, right=-1))
+        da.exprs = da.exprs.append(DExprNode(kind="int", op="", name="", field="", ival=iv, bval=False, left=-1, right=-1))
         return DParseRes(id=nid, pos=safe_add(pos, 1), ok=True)
     if k == "True" or t == "True":
         nid = len(da.exprs)
@@ -1270,6 +1278,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
             if tk_kind(toks, p, hi) == ":":
                 p = safe_add(p, 1)
             max_inflight = parse_int_text(tk_text(toks, p, hi))
+            if max_inflight < 0:
+                if da.err == "":
+                    da.err = f"invalid max_inflight literal: {tk_text(toks, p, hi)}"
+                return 0
             p = tk_skip_eol(toks, safe_add(p, 1), hi)
             steps = steps + 1
         elif tk_is_word(toks, p, hi, "max_crashes"):
@@ -1278,6 +1290,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
                 p = safe_add(p, 1)
             has_max_crashes = True
             max_crashes = parse_int_text(tk_text(toks, p, hi))
+            if max_crashes < 0:
+                if da.err == "":
+                    da.err = f"invalid max_crashes literal: {tk_text(toks, p, hi)}"
+                return 0
             p = tk_skip_eol(toks, safe_add(p, 1), hi)
             steps = steps + 1
         elif tk_is_word(toks, p, hi, "bound"):
@@ -1285,6 +1301,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
             if tk_kind(toks, p, hi) == ":":
                 p = safe_add(p, 1)
             bound = parse_int_text(tk_text(toks, p, hi))
+            if bound < 0:
+                if da.err == "":
+                    da.err = f"invalid bound literal: {tk_text(toks, p, hi)}"
+                return 0
             p = tk_skip_eol(toks, safe_add(p, 1), hi)
             steps = steps + 1
         elif tk_is_word(toks, p, hi, "max_states"):
@@ -1292,6 +1312,10 @@ def parse_proto_decl(mut da: DistAst, toks: list[lex.Token], pos: int, hi: int) 
             if tk_kind(toks, p, hi) == ":":
                 p = safe_add(p, 1)
             max_states = parse_int_text(tk_text(toks, p, hi))
+            if max_states < 0:
+                if da.err == "":
+                    da.err = f"invalid max_states literal: {tk_text(toks, p, hi)}"
+                return 0
             p = tk_skip_eol(toks, safe_add(p, 1), hi)
             steps = steps + 1
         elif tk_is_word(toks, p, hi, "action"):
