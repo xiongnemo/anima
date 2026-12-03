@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima 快速开始 — 安装、Hello World 与五大验证核进阶教程</title>
+  <meta name="description" content="Anima 循序渐进教程：安装 CLI 与 VS Code / Cursor 插件、编写并运行 Hello World、SPARK 契约、FSP/LTS 并发、Petri 工作流、Alloy 关系模型与分布式协议验证。" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./quickstart.html" class="active">快速开始</a>
+        <a href="./index.html#kernels">验证核</a>
+        <a href="./index.html#bootstrap">自举</a>
+        <a href="./index.html#examples">示例</a>
+        <a href="./reference.html">语言参考</a>
+        <a href="./stdlib.html">标准库</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="../quickstart.html" data-lang-switch="en" lang="en">EN</a>
+        <button class="theme-btn" type="button" data-theme-toggle>浅色</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="筛选教程章节（按 / 聚焦）" aria-label="筛选快速开始章节" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#install">1. 安装 CLI 与编辑器插件</a></li>
+        <li><a href="#hello">2. Hello World</a></li>
+        <li><a href="#contracts">3. 契约与精化类型（SPARK）</a></li>
+        <li><a href="#pipelines">4. Result、模式匹配与管道</a></li>
+        <li><a href="#concurrency">5. 并发与状态机（FSP / LTS）</a></li>
+        <li><a href="#workflows">6. 完备工作流（Petri 网）</a></li>
+        <li><a href="#models-protocols">7. Alloy 关系与分布式协议</a></li>
+        <li><a href="#modules-tools">8. 多文件模块、UML 与 Studio</a></li>
+        <li><a href="#next">9. 下一步</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Anima 快速开始</h1>
+      <p class="section-sub">
+        10 分钟从安装到跑通形式化验证与原生编译。本页所有 <code>.anm</code> 代码片段均通过 <code>anima check</code>（严格 fail-closed：<code>0 failed, 0 unknown</code>），并在字节码 VM 与原生 C11 后端产出一致结果。
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        没有匹配的教程章节。按 <code>Esc</code> 或清空搜索框恢复全部内容。
+      </div>
+
+      <section id="install" class="section-block">
+        <h2>1. 安装 CLI 与编辑器插件</h2>
+        <p>Anima 以单文件静态二进制分发（零外部求解器依赖），同时提供适用于 VS Code、VS Code Insiders 与 Cursor 的通用 <code>.vsix</code> 插件（内置语法高亮与 <code>anima lsp</code> 实时诊断、悬停提示、跳转定义和补全）。</p>
+
+        <div class="code-card" data-tabs>
+          <div class="tabs-bar">
+            <button class="tab-btn active" type="button" data-tab-btn="vsix">VS Code / Insiders / Cursor</button>
+            <button class="tab-btn" type="button" data-tab-btn="release">GitHub Release 二进制</button>
+            <button class="tab-btn" type="button" data-tab-btn="linux">Linux (.deb / .rpm / .apk)</button>
+            <button class="tab-btn" type="button" data-tab-btn="source">源码编译</button>
+          </div>
+
+          <div class="tab-panel active" data-tab-panel="vsix">
+<pre><code># 1. 从 GitHub Releases 下载 anima-lang_&lt;version&gt;.vsix：
+#    https://github.com/xiongnemo/anima/releases
+
+# 2. 安装到你的编辑器：
+code --install-extension anima-lang_*.vsix
+code-insiders --install-extension anima-lang_*.vsix
+cursor --install-extension anima-lang_*.vsix
+
+# 或在编辑器里按 Ctrl+Shift+P -> "Extensions: Install from VSIX..."
+# 打开任意 .anm 文件后，插件优先使用 PATH 中的 `anima`，
+# 若未安装会自动下载匹配平台的最新 Release 并做 SHA-256 校验。</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="release">
+<pre><code># 从 GitHub Releases 下载对应平台的压缩包：
+# https://github.com/xiongnemo/anima/releases
+# （windows/linux/darwin × amd64/arm64 + checksums_&lt;version&gt;.txt）
+
+# 解压并将 `anima`（或 `anima.exe`）加入 PATH 后校验：
+anima --version</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="linux">
+<pre><code># Debian / Ubuntu：
+sudo dpkg -i anima_*_linux_amd64.deb
+
+# Fedora / Rocky / RHEL：
+sudo rpm -i anima_*_linux_amd64.rpm
+
+# Alpine：
+sudo apk add --allow-untrusted anima_*_linux_amd64.apk
+
+# 亦同步分发至 https://package.anzupop.com/</code></pre>
+          </div>
+
+          <div class="tab-panel" data-tab-panel="source">
+<pre><code>git clone https://github.com/xiongnemo/anima.git
+cd anima
+CGO_ENABLED=0 go build -o anima ./cmd/anima
+./anima --version</code></pre>
+          </div>
+        </div>
+
+        <div class="callout">
+          <strong>原生编译（<code>anima build</code>）：</strong>运行 <code>anima check</code> 和 <code>anima run</code> 只需要 <code>anima</code> 单二进制；使用 <code>anima build</code> 编译原生可执行文件时，需要系统 C11 编译器（GCC / Clang / MSVC）、Boehm GC（<code>libgc</code>）与 OpenSSL。
+        </div>
+      </section>
+
+      <section id="hello" class="section-block">
+        <h2>2. Hello World</h2>
+        <p>新建文件 <code>hello.anm</code>。Anima 程序采用 4 空格缩进，可执行入口为 <code>def main() -&gt; int:</code>。</p>
+<pre><code class="language-anima">def main() -&gt; int:
+    print("Hello, Anima!")
+    return 0</code></pre>
+
+        <p>分别执行形式化验证、字节码 VM 运行与原生 C11 编译：</p>
+<pre><code># 1. 运行内置形式化验证核：
+anima check hello.anm
+
+# 2. 验证通过后在确定性字节码 VM 中运行（也可简写为 `anima hello.anm`）：
+anima run hello.anm
+
+# 3. 验证通过后编译为原生可执行文件：
+anima build -o hello hello.anm
+./hello</code></pre>
+
+        <p>读取命令行参数与 <code>f"..."</code> 字符串插值（保存为 <code>greet.anm</code>）：</p>
+<pre><code class="language-anima">import std.cli as cli
+
+def greet(name: str) -&gt; str:
+    return f"Hello, {name}!"
+
+def main() -&gt; int:
+    argv = cli.args()
+    if len(argv) &gt; 1:
+        print(greet(argv[1]))
+    else:
+        print(greet("Anima"))
+    return 0</code></pre>
+<pre><code>anima run greet.anm -- World
+# 输出：Hello, World!</code></pre>
+
+        <div class="callout">
+          <strong>严格 Fail-Closed 门禁：</strong><code>anima run</code> 与 <code>anima build</code> 在执行或生成二进制前都会强制跑完五大验证核。只要有任意一条验证义务为 <code>failed</code> 或 <code>unknown</code>（求解器无法证明），Anima 一律拒绝运行。
+        </div>
+      </section>
+
+      <section id="contracts" class="section-block">
+        <h2>3. 契约与精化类型（SPARK 验证核）</h2>
+        <p>整数区间类型（<code>int[lo..hi]</code>）、实体不变量（<code>invariant</code>）、前置条件（<code>requires</code>）与后置条件（<code>ensures</code> 配合 <code>old(...)</code>）都会在运行前由内置 SMT 求解器静态证明，而不是留到运行时崩溃。</p>
+<pre><code class="language-anima">type Money = int[0..1_000_000]
+
+entity Account:
+    balance: Money
+    escrow:  Money
+    invariant: balance + escrow &lt;= 1_000_000
+
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance &gt;= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+
+def main() -&gt; int:
+    acc = Account(balance=500, escrow=0)
+    ok = lock_funds(mut acc, 200)
+    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")
+    return 0</code></pre>
+<pre><code>anima check --explain account.anm
+# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
+# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+
+anima run account.anm
+# locked=True balance=300 escrow=200</code></pre>
+        <p>你可以试着删掉 <code>if acc.balance &gt;= amt:</code> 再执行 <code>anima check</code>：Anima 会立刻给出具体反例并拒绝运行，指出 <code>acc.balance - amt</code> 可能跌破 <code>Money</code> 下界 <code>0</code>。</p>
+      </section>
+
+      <section id="pipelines" class="section-block">
+        <h2>4. Result、模式匹配与数据管道</h2>
+        <p>Anima 在过程式内核上提供代数数据类型（<code>Result[T, E]</code>、<code>Option[T]</code>）、穷尽 <code>match</code> 与必然终止的 <code>|&gt;</code> 管道，列表长度和元素区间界会沿管道自动传播给 SPARK 证明。</p>
+<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:
+    if b == 0:
+        return Err("division by zero")
+    return Ok(a / b)
+
+def total_positive(xs: list[int[0..100]]) -&gt; int:
+    requires: len(xs) &lt;= 100
+    return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()
+
+def main() -&gt; int:
+    nums: list[int[0..100]] = [0, 5, 10, 25]
+    total = total_positive(nums)
+    match safe_div(100, 4):
+        Ok(q) -&gt; print(f"total={total} q={q}")
+        Err(msg) -&gt; print(f"error: {msg}")
+    return 0</code></pre>
+<pre><code>anima run pipelines.anm
+# total=80 q=25</code></pre>
+      </section>
+
+      <section id="concurrency" class="section-block">
+        <h2>5. 并发与状态机（FSP / LTS 验证核）</h2>
+        <p>用 <code>machine</code> 描述并发参与者、用 <code>property</code> 声明安全规约，并在 <code>system</code> 中并行组合，静态验证无死锁、安全性、公平活性（Tarjan SCC）与时序性质（<code>ltl: always</code>）。</p>
+<pre><code class="language-anima">machine Worker:
+    state Idle:
+        on acquire -&gt; Busy
+    state Busy:
+        on release -&gt; Idle
+
+machine Lock:
+    state Free:
+        on acquire -&gt; Held
+    state Held:
+        on release -&gt; Free
+
+property MutualExclusion:
+    state Unlocked:
+        on acquire -&gt; Locked
+    state Locked:
+        on release -&gt; Unlocked
+
+system SafeLock:
+    compose:
+        w: Worker
+        l: Lock
+    check:
+        deadlock_free
+        satisfies MutualExclusion
+        ltl: always (acquire -&gt; eventually release)
+
+def main() -&gt; int:
+    print("SafeLock verified!")
+    return 0</code></pre>
+<pre><code>anima check safelock.anm
+# [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
+#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
+      </section>
+
+      <section id="workflows" class="section-block">
+        <h2>6. 完备工作流（Petri / WF-Net 验证核）</h2>
+        <p>多步骤业务编排可以直接声明为 <code>workflow</code>。Petri / WF-Net 核会在运行前证明有界性、1-安全性、必然完结与无死变迁，然后用 <code>run_workflow</code> 直接执行。</p>
+<pre><code class="language-anima">type Money = int[0..100_000]
+
+entity Order:
+    amount: Money
+    paid: bool
+    shipped: bool
+
+workflow ProcessOrder(mut ord: Order) -&gt; bool:
+    verify: sound, 1_safe
+
+    start -&gt; validate:
+        ok = ord.amount &gt; 0
+
+    choice after validate:
+        when ok     -&gt; charge
+        when not ok -&gt; reject
+
+    step charge:
+        ord.paid = True
+
+    step ship after charge -&gt; done:
+        ord.shipped = True
+        return True
+
+    step reject -&gt; done:
+        ord.paid = False
+        return False
+
+def main() -&gt; int:
+    ord = Order(amount=420, paid=False, shipped=False)
+    ok = run_workflow ProcessOrder(mut ord)
+    print(f"order_ok={ok} paid={ord.paid} shipped={ord.shipped}")
+    return 0</code></pre>
+<pre><code>anima run order.anm
+# order_ok=True paid=True shipped=True</code></pre>
+      </section>
+
+      <section id="models-protocols" class="section-block">
+        <h2>7. Alloy 关系模型与分布式协议</h2>
+        <p>需要验证结构化关系不变量（树结构、RBAC、所有权图）时使用 <code>model</code>（编译为 CNF 交由内置 CDCL SAT 求解器）；需要验证丢包、重排、重复、节点崩溃等故障下的分布式协议时使用 <code>protocol</code>。</p>
+<pre><code class="language-anima">entity Dir:
+    name: str
+    rel subdirs -&gt; 0..* Dir
+
+model FileSystem:
+    scope Dir = 3
+    fact Acyclic: acyclic(Dir.subdirs)
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))
+
+protocol PingPong:
+    role Client(1):
+        state phase: int[0..2] = 0
+    role Server(1):
+        state seen: int[0..1] = 0
+
+    message Ping(v: int[0..0])
+    message Pong(v: int[0..0])
+
+    network: async, drop
+    max_inflight: 2
+    bound: 6
+
+    action Client.send_ping(self):
+        when self.phase == 0
+        self.phase = 1
+        send Server[0]: Ping(v=0)
+
+    action Server.handle_ping(self) on recv Ping(v):
+        self.seen = 1
+        send Client[0]: Pong(v=0)
+
+    action Client.handle_pong(self) on recv Pong(v):
+        when self.phase == 1
+        self.phase = 2
+
+    invariant PongRequiresServerSeen:
+        forall c in Client, s in Server:
+            (c.phase == 2) =&gt; (s.seen == 1)
+
+def main() -&gt; int:
+    print("Alloy model &amp; distributed protocol verified!")
+    return 0</code></pre>
+<pre><code>anima check models.anm
+# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
+# [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
+# [RESULT] ALL 5 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+      </section>
+
+      <section id="modules-tools" class="section-block">
+        <h2>8. 多文件模块、UML 视图与 Web Studio</h2>
+        <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
+<pre><code class="language-anima"># math_utils.anm
+def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:
+    requires: lo &lt;= hi
+    ensures: result &gt;= lo and result &lt;= hi
+    if x &lt; lo:
+        return lo
+    if x &gt; hi:
+        return hi
+    return x</code></pre>
+<pre><code class="language-anima"># main.anm
+import "./math_utils.anm" as math
+
+def main() -&gt; int:
+    v = math.clamp(150, 0, 100)
+    print(f"clamped={v}")
+    return 0</code></pre>
+
+        <p>导出 UML 图表、启动内置 Web Studio，或输出面向 CI / AI 工具链的结构化 JSON 诊断与反例重放：</p>
+<pre><code># 导出 Mermaid UML（类图 / 状态图 / 活动图 / 时序图）：
+anima uml --format mermaid examples/escrow_service.anm
+
+# 启动内置交互式 Web Studio（无需 Node.js）：
+anima studio --addr 127.0.0.1:7788 examples/escrow_service.anm
+
+# 结构化 JSON 诊断（anima.diagnostics/v1）与确定性反例重放：
+anima check --json examples/escrow_service.anm
+anima check --save-cex trace.json broken.anm
+anima run --replay trace.json broken.anm</code></pre>
+      </section>
+
+      <section id="next" class="section-block">
+        <h2>9. 下一步</h2>
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">语法与验证核</span>
+            <h3><a href="./reference.html">语言参考 &rarr;</a></h3>
+            <p>完整语法、类型系统、SPARK / LTS / Petri / Alloy / 协议验证核规则、CLI 参数与 LSP 文档。</p>
+          </div>
+          <div class="card">
+            <span class="tag">标准库</span>
+            <h3><a href="./stdlib.html">标准库文档 &rarr;</a></h3>
+            <p>经过形式化验证的 <code>std.concurrent</code>、<code>std.socket</code>、<code>std.requests</code>、<code>std.json</code>、<code>std.bytes</code>、<code>std.crypto</code>、<code>std.fs</code>、<code>std.cli</code> 与 <code>std.time</code>。</p>
+          </div>
+          <div class="card">
+            <span class="tag">完整自举</span>
+            <h3><a href="./index.html#bootstrap">完整自验证自举 &rarr;</a></h3>
+            <p>了解 Anima 如何脱离 Go 完成 13 个自举模块的 Stage 0 &rarr; Stage 3 不动点自编译与自验证。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>Anima 快速开始 · MIT 协议 · <a href="./index.html">主页</a> · <a href="./reference.html">语言参考</a> · <a href="./stdlib.html">标准库</a></div>
+      <div><a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">github.com/xiongnemo/anima</a></div>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>
