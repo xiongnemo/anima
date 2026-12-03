@@ -1546,8 +1546,12 @@ func (c *checker) checkStmt(stmt ast.Stmt, sc *scope) error {
 		if err != nil {
 			return err
 		}
-		if c.curReturn != nil && c.curReturn.Kind() != KindVoid {
-			if !c.assignable(c.curReturn, vty, s.Value) {
+		if c.curReturn != nil {
+			if c.curReturn.Kind() == KindVoid {
+				if vty.Kind() != KindVoid {
+					return fmt.Errorf("%s: cannot return value of type %s from void function", s.Span, vty)
+				}
+			} else if !c.assignable(c.curReturn, vty, s.Value) {
 				return fmt.Errorf("%s: return type mismatch: expected %s, got %s", s.Span, c.curReturn, vty)
 			}
 		}

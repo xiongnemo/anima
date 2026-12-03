@@ -3,9 +3,6 @@
 # `!=` and is 0 to `/`. Both backends divided by zero.
 import std.concurrent as conc
 
-def pass():
-    return [1]
-
 def nothing():
     print("n")
 

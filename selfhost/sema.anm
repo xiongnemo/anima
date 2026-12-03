@@ -1258,8 +1258,14 @@ def check_stmt(
     if sk == "return":
         if st.expr1 >= 0:
             vt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
-            if ret_ty != "void" and not types_compatible(ret_ty, vt):
+            if ret_ty == "void":
+                if vt != "void" and vt != "any":
+                    _e = add_err(mut info, st.line, f"cannot return value of type {vt} from void function")
+            elif not types_compatible(ret_ty, vt):
                 _e = add_err(mut info, st.line, f"return value expects {ret_ty}, got {vt}")
+        else:
+            if ret_ty != "void":
+                _e = add_err(mut info, st.line, f"return needs a value of type {ret_ty}")
         return 0
 
     if sk == "expr":
