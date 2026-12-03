@@ -6,7 +6,7 @@ An in-memory key-value store with `BEGIN` / `COMMIT` / `ROLLBACK`, driven from t
 anima run examples/txn_kv.anm
 ```
 
-Commands: `set K V` (the value is the rest of the line, spaces included), `get K`, `del K`, `begin`, `commit`, `rollback`, `keys`, `help`, `quit`. Outside a transaction every write is applied at once (autocommit). End of input (Ctrl-D) rolls back an open transaction and exits with code `0`:
+Commands: `set K V` (the value is the rest of the line after the one space that follows `K`, spaces included), `get K`, `del K`, `begin`, `commit`, `rollback`, `keys`, `help`, `quit`. Outside a transaction every write is applied at once (autocommit). End of input (Ctrl-D) rolls back an open transaction and exits with code `0`:
 
 ```
 kv> set a 1
@@ -49,7 +49,7 @@ All three kernels pass (`112` SPARK VCs, `0` failed, `0` unknown; system `Client
 - **SPARK**: a transaction never stages more than 32 writes, a closed transaction stages nothing (the `Db` invariant holds after every call), every byte `words` reads is inside the line, and every loop terminates.
 - **FSP/LTS**: `Client` is `deadlock_free`, `satisfies TxnBrackets` (no `commit` or `rollback` outside `begin`, no nested `begin`), and `satisfies CanFinish` (`progress {commit, rollback}`: from every reachable state a transaction can still end).
 - **Petri / WF-Net**: `Commit` is bounded, 1-safe and sound: every commit completes and returns both the write-ahead-log slot and the store lock.
-- **I/O**: end of input, a NUL byte and a line over 65536 bytes are `Err` values that `main` handles; the VM and the native binary print the same bytes for the same input.
+- **I/O**: end of input, a NUL byte and a line over 65536 bytes are `Err` values that `main` handles (end of input exits; the other two print `ERR ...` and the REPL reads the next line); the VM and the native binary print the same bytes for the same input.
 
 Each of these edits is rejected before the program runs:
 

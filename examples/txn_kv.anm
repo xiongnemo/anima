@@ -173,13 +173,14 @@ system Client:
         satisfies CanFinish  # an open transaction can always still end
 
 # Split a line into at most 3 words: the command, the key, and the rest (so a
-# value may hold spaces). Every byte read is proved inside the view.
+# value may hold spaces, leading ones included: only the one space after the
+# key separates them). Every byte read is proved inside the view.
 def words(line: str) -> list[str]:
     bv = bytes.from_str(line)
     n = bv.len()
     out: list[str] = []
     pos = 0
-    while pos < n and len(out) < 3:
+    while pos < n and len(out) < 2:
         invariant: pos >= 0 and pos <= n
         decreases: n - pos
         if bv.read_u8(pos) == 32:  # skip spaces between words
@@ -187,16 +188,17 @@ def words(line: str) -> list[str]:
         else:
             start = pos
             pos = pos + 1  # this byte is not a space: the word has at least one
-            if len(out) == 2:  # the last word is the rest of the line
-                pos = n
-            else:
-                while pos < n and bv.read_u8(pos) != 32:
-                    invariant: pos > start and pos <= n
-                    decreases: n - pos
-                    pos = pos + 1
+            while pos < n and bv.read_u8(pos) != 32:
+                invariant: pos > start and pos <= n
+                decreases: n - pos
+                pos = pos + 1
             match bv.slice(start, pos).to_str():
                 Ok(w) -> out = out.append(w)
                 Err(_) -> pos = n
+    if len(out) == 2 and pos < n:  # bv[pos] is the space after the key
+        match bv.slice(pos + 1, n).to_str():
+            Ok(w) -> out = out.append(w)
+            Err(_) -> pos = n
     return out
 
 def run(mut db: Db, w: list[str]) -> bool:
@@ -265,8 +267,11 @@ def main() -> int:
         match io.prompt(prompt):
             Ok(line) -> running = run(mut db, words(line))
             Err(e) ->
-                print(f"\nbye ({e})")
-                running = False
+                if e == "end of input":
+                    print(f"\nbye ({e})")
+                    running = False
+                else:
+                    print(f"ERR {e}")  # a NUL or an overlong line: skip it, keep the store
         turns = turns + 1
     if db.open == 1:
         rollback(mut db)  # leaving with an open transaction discards it
