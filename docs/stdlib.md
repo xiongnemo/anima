@@ -224,6 +224,44 @@ A `File` is an owned handle and is closed on every path: [ownership.md](ownershi
 
 `ms` is an `int[0..86_400_000]`, a day at most; the kernel proves the value in range (`ms_bounds`).
 
+## `std.io`
+
+| Call | Parameters | Returns |
+|---|---|---|
+| `io.read_line` | | `Result[str, str]` |
+| `io.prompt` | `text` | `Result[str, str]` |
+| `io.write` | `text` | `void` |
+
+`io.read_line()` reads one line of standard input, without its `\n` or `\r\n`. It is an `Err` the program has to handle, never a crash:
+
+- `Err("end of input")` when stdin is closed and nothing is left; a last line without a newline is still `Ok`.
+- `Err("text holds a NUL")` for a line with a zero byte in it.
+- `Err("line too long")` for a line over 65536 bytes; the rest of that line is skipped, so the next call reads the next line.
+
+`io.prompt(text)` writes `text` without a newline and then reads a line. `io.write(text)` writes `text` without a newline and flushes it, where `print` adds one. Both backends read and answer the same bytes the same way.
+
+```anm
+import std.io as io  # interactive terminal I/O
+
+def main() -> int:  # entry point; the exit code is the return value
+    n: int[0..100] = 0  # turns taken, a refinement-bounded counter
+    running = True  # cleared by "quit" or by end of input
+    while running and n < 100:  # at most 100 turns
+        invariant: n >= 0 and n <= 100  # proved to hold on every iteration
+        decreases: 100 - n  # proves the loop terminates
+        match io.prompt("> "):  # write "> " and read one line
+            Ok(line) ->  # a line, without its newline
+                if line == "quit":  # the user asked to stop
+                    running = False  # leave the loop
+                else:  # any other line
+                    print(f"you said {line}")  # echo it back
+            Err(e) ->  # end of input, a NUL byte, or a line over 65536 bytes
+                print(f"bye: {e}")  # report why input stopped
+                running = False  # a closed stdin ends the program cleanly
+        n = n + 1  # count the turn
+    return 0  # success
+```
+
 ## A `str` holds no NUL
 
 A `str` is text, and no text holds a NUL byte. The native backend's strings end at one, so a text with a NUL in it was cut there: a shorter text than on the VM, with another length, other bytes and another hash. Where a text comes in from outside the program, one that holds a NUL is refused instead, the same way on both backends:

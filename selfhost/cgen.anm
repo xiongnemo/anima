@@ -981,6 +981,13 @@ def emit_stdlib_call(
         tmp = fresh_tmp(mut g, "env")
         _l = cg_line(mut g, f"const char *{tmp}_p = getenv(({a0}).u.s); AnimaVal {tmp} = {tmp}_p ? v_some(v_str({tmp}_p)) : v_none();")
         return tmp
+    elif full == "std.io.read_line":
+        return "io_read_line()"
+    elif full == "std.io.prompt":
+        return f"io_prompt(({a0}).u.s)"
+    elif full == "std.io.write":
+        _l = cg_line(mut g, f"io_write(({a0}).u.s);")
+        return "v_void()"
     elif full == "std.time.now_ms":
         return "time_now_ms()"
     elif full == "std.time.sleep_ms":

@@ -73,6 +73,7 @@ const (
 	MaxSleepMs  = 86_400_000 // a day
 	MaxRandom   = 1 << 16    // bytes one bytes.random makes
 	MaxDatagram = 65535      // bytes one recv_from reads: no datagram holds more
+	MaxLine     = 1 << 16    // bytes of one line io.read_line gives
 )
 
 // Within is v held to lo..hi.
@@ -115,6 +116,10 @@ var stdSigs = map[string]stdSig{
 
 	"std.cli.args":    sig(),
 	"std.cli.env_get": sig(strP("name")),
+
+	"std.io.read_line": sig(),
+	"std.io.prompt":    sig(strP("text")),
+	"std.io.write":     sig(strP("text")),
 
 	"std.time.now_ms":   sig(),
 	"std.time.sleep_ms": sig(intP("ms").within(0, MaxSleepMs)),

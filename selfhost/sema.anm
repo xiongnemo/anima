@@ -249,7 +249,7 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
-    return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.time")
+    return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
 
 def canonical_std(path: str) -> str:
     if path == "std.http":
@@ -411,6 +411,12 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "list[str]"
         if fn_name == "env_get":
             return "Option[str]"
+        return "any"
+    if mod_path == "std.io":
+        if fn_name == "read_line" or fn_name == "prompt":
+            return "Result[str,str]"
+        if fn_name == "write":
+            return "void"
         return "any"
     if mod_path == "std.time":
         if fn_name == "now_ms":

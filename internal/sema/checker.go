@@ -758,6 +758,7 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.crypto":     true,
 		"std.fs":         true,
 		"std.cli":        true,
+		"std.io":         true,
 		"std.time":       true,
 	}
 	canonical := imp.Path
@@ -3758,6 +3759,13 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
 		case "env_get":
 			return &FuncType{Return: c.instantiateADT("Option", []Type{StrType{}})}, nil
+		}
+	case "std.io":
+		switch member {
+		case "read_line", "prompt":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
+		case "write":
+			return &FuncType{Return: VoidType{}}, nil
 		}
 	case "std.time":
 		switch member {

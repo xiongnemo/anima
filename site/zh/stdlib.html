@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima 标准库参考</title>
-  <meta name="description" content="Anima 标准库完整参考：std.fp、std.concurrent、std.socket（TCP/UDP）、std.requests、std.json、std.bytes、std.crypto、std.fs、std.cli 与 std.time，附带形式化验证保证。" />
+  <meta name="description" content="Anima 标准库完整参考：std.fp、std.concurrent、std.socket（TCP/UDP）、std.requests、std.json、std.bytes、std.crypto、std.fs、std.cli、std.time 与 std.io，附带形式化验证保证。" />
   <link rel="stylesheet" href="../styles.css" />
 </head>
 <body>
@@ -43,7 +43,8 @@
         <li><a href="#crypto">7. std.crypto</a></li>
         <li><a href="#fs">8. std.fs</a></li>
         <li><a href="#cli-time">9. std.cli 与 std.time</a></li>
-        <li><a href="#nul-rules">10. 通用规则与双后端一致性</a></li>
+        <li><a href="#io">10. std.io</a></li>
+        <li><a href="#nul-rules">11. 通用规则与双后端一致性</a></li>
       </ul>
     </aside>
 
@@ -270,8 +271,40 @@ match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # 把 JSON 直接解码�
         </table>
       </section>
 
+      <section id="io" class="section-block">
+        <h2>10. <code>std.io</code></h2>
+        <p>交互式终端输入。输入结束是程序必须处理的 <code>Err</code>，stdin 关闭不会导致崩溃；VM 与原生后端对相同字节的读取与输出完全一致。</p>
+        <table>
+          <thead><tr><th>调用</th><th>参数</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td><code>io.read_line</code></td><td>—</td><td>返回 <code>Result[str, str]</code>：读取 stdin 的一行，去掉 <code>\n</code> 或 <code>\r\n</code>。stdin 已关闭且无剩余内容时返回 <code>Err("end of input")</code>（最后一行没有换行符仍为 <code>Ok</code>），含零字节返回 <code>Err("text holds a NUL")</code>，超过 65536 字节返回 <code>Err("line too long")</code>（并跳过该行剩余部分）。</td></tr>
+            <tr><td><code>io.prompt</code></td><td><code>text</code></td><td>先输出 <code>text</code>（不换行），再像 <code>io.read_line</code> 一样读取一行。</td></tr>
+            <tr><td><code>io.write</code></td><td><code>text</code></td><td>输出 <code>text</code> 并立即刷新，不追加换行（<code>print</code> 会追加）。</td></tr>
+          </tbody>
+        </table>
+<pre><code data-lang="anima">import std.io as io  # 交互式终端输入输出
+
+def main() -&gt; int:  # 程序入口，返回值即退出码
+    n: int[0..100] = 0  # 已进行的轮数，精化类型限定范围
+    running = True  # 输入 quit 或输入结束时置为 False
+    while running and n &lt; 100:  # 最多 100 轮
+        invariant: n &gt;= 0 and n &lt;= 100  # 每次迭代都被证明成立
+        decreases: 100 - n  # 证明循环必然终止
+        match io.prompt("&gt; "):  # 输出 "&gt; " 并读取一行
+            Ok(line) -&gt;  # 读到一行（不含换行符）
+                if line == "quit":  # 用户要求退出
+                    running = False  # 离开循环
+                else:  # 其他任意输入
+                    print(f"you said {line}")  # 原样回显
+            Err(e) -&gt;  # 输入结束、含 NUL 字节或单行超过 65536 字节
+                print(f"bye: {e}")  # 说明输入停止的原因
+                running = False  # stdin 关闭时程序正常结束
+        n = n + 1  # 计数本轮
+    return 0  # 成功</code></pre>
+      </section>
+
       <section id="nul-rules" class="section-block">
-        <h2>10. 通用规则与双后端一致性</h2>
+        <h2>11. 通用规则与双后端一致性</h2>
         <ul>
           <li><strong><code>str</code> 绝不含 NUL 字节：</strong>为确保 VM 与原生 C11 语义完全一致，<code>fs.read_text</code>、<code>file.read_text</code>、<code>stream.recv_text</code>、<code>bv.to_str</code>、HTTP 响应体与 <code>json.decode</code>（<code>\u0000</code>）遇 NUL 一律返回 <code>Err</code>。任意二进制数据请使用 <code>ByteView</code>（<code>stream.recv_bytes</code> / <code>std.bytes</code>）。</li>
           <li><strong>双后端错误文案一致：</strong>网络、TLS、HTTP 与 JSON 的错误字符串在 VM 与原生 C11 上保持与 Go 一致。</li>

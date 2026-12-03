@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima Standard Library Reference</title>
-  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, and std.time — with formal verification guarantees." />
+  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, std.time, and std.io — with formal verification guarantees." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -43,7 +43,8 @@
         <li><a href="#crypto">7. std.crypto</a></li>
         <li><a href="#fs">8. std.fs</a></li>
         <li><a href="#cli-time">9. std.cli &amp; std.time</a></li>
-        <li><a href="#nul-rules">10. Cross-cutting rules</a></li>
+        <li><a href="#io">10. std.io</a></li>
+        <li><a href="#nul-rules">11. Cross-cutting rules</a></li>
       </ul>
     </aside>
 
@@ -270,8 +271,40 @@ match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # decode JSON straight i
         </table>
       </section>
 
+      <section id="io" class="section-block">
+        <h2>10. <code>std.io</code></h2>
+        <p>Interactive terminal input. End of input is an <code>Err</code> the program must handle, so a closed stdin never crashes it; the VM and native backends read and answer the same bytes the same way.</p>
+        <table>
+          <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><code>io.read_line</code></td><td>—</td><td>Returns <code>Result[str, str]</code>: one line of stdin without its <code>\n</code> or <code>\r\n</code>. <code>Err("end of input")</code> when stdin is closed and nothing is left (a last line without a newline is still <code>Ok</code>), <code>Err("text holds a NUL")</code> for a zero byte, <code>Err("line too long")</code> over 65536 bytes (the rest of that line is skipped).</td></tr>
+            <tr><td><code>io.prompt</code></td><td><code>text</code></td><td>Writes <code>text</code> without a newline, then reads a line like <code>io.read_line</code>.</td></tr>
+            <tr><td><code>io.write</code></td><td><code>text</code></td><td>Writes <code>text</code> without a newline and flushes it (<code>print</code> adds one).</td></tr>
+          </tbody>
+        </table>
+<pre><code data-lang="anima">import std.io as io  # interactive terminal I/O
+
+def main() -&gt; int:  # entry point; the exit code is the return value
+    n: int[0..100] = 0  # turns taken, a refinement-bounded counter
+    running = True  # cleared by "quit" or by end of input
+    while running and n &lt; 100:  # at most 100 turns
+        invariant: n &gt;= 0 and n &lt;= 100  # proved to hold on every iteration
+        decreases: 100 - n  # proves the loop terminates
+        match io.prompt("&gt; "):  # write "&gt; " and read one line
+            Ok(line) -&gt;  # a line, without its newline
+                if line == "quit":  # the user asked to stop
+                    running = False  # leave the loop
+                else:  # any other line
+                    print(f"you said {line}")  # echo it back
+            Err(e) -&gt;  # end of input, a NUL byte, or a line over 65536 bytes
+                print(f"bye: {e}")  # report why input stopped
+                running = False  # a closed stdin ends the program cleanly
+        n = n + 1  # count the turn
+    return 0  # success</code></pre>
+      </section>
+
       <section id="nul-rules" class="section-block">
-        <h2>10. Cross-cutting rules</h2>
+        <h2>11. Cross-cutting rules</h2>
         <ul>
           <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
           <li><strong>Identical error strings:</strong> Network, TLS, HTTP, and JSON error texts match Go's wording on both VM and Native C11 backends.</li>

@@ -1058,7 +1058,9 @@ func (g *cgen) emitExprInline(expr ast.Expr) string {
 		if len(e.Parts) == 0 {
 			return `v_str("")`
 		}
-		var acc string
+		// An f-string is always a str: one that starts with `{x}` is
+		// built on "" so that f"{n}" is the text of n, not n itself.
+		acc := `v_str("")`
 		for i, p := range e.Parts {
 			var cur string
 			if !p.IsExpr {
@@ -1066,7 +1068,7 @@ func (g *cgen) emitExprInline(expr ast.Expr) string {
 			} else {
 				cur = g.emitExpr(p.Expr)
 			}
-			if i == 0 {
+			if i == 0 && !p.IsExpr {
 				acc = cur
 			} else {
 				tmp := g.freshTmp("fs")
@@ -1664,6 +1666,13 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		tmp := g.freshTmp("env")
 		g.line("const char *%s_p = getenv((%s).u.s); AnimaVal %s = %s_p ? v_some(v_str(%s_p)) : v_none();", tmp, args[0], tmp, tmp, tmp)
 		return tmp
+	case "std.io.read_line":
+		return "io_read_line()"
+	case "std.io.prompt":
+		return fmt.Sprintf("io_prompt((%s).u.s)", args[0])
+	case "std.io.write":
+		g.line("io_write((%s).u.s);", args[0])
+		return "v_void()"
 	case "std.time.now_ms":
 		return "time_now_ms()"
 	case "std.time.sleep_ms":

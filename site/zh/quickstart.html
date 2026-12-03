@@ -40,9 +40,10 @@
         <li><a href="#concurrency">5. 并发与状态机（FSP / LTS）</a></li>
         <li><a href="#workflows">6. 完备工作流（Petri 网）</a></li>
         <li><a href="#all-three">7. 三核联合：TCP 连接</a></li>
-        <li><a href="#models-protocols">8. Alloy 关系与分布式协议</a></li>
-        <li><a href="#modules-tools">9. 多文件模块、UML 与 Studio</a></li>
-        <li><a href="#next">10. 下一步</a></li>
+        <li><a href="#interactive">8. 交互式：经过验证的电梯</a></li>
+        <li><a href="#models-protocols">9. Alloy 关系与分布式协议</a></li>
+        <li><a href="#modules-tools">10. 多文件模块、UML 与 Studio</a></li>
+        <li><a href="#next">11. 下一步</a></li>
       </ul>
     </aside>
 
@@ -407,8 +408,206 @@ anima run tcp.anm
         </ul>
       </section>
 
+      <section id="interactive" class="section-block">
+        <h2>8. 交互式实战：经过验证的电梯（<code>std.io</code>）</h2>
+        <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面这个电梯（仓库中的 <code>examples/elevator.anm</code>）接受 <code>call 7</code> 这样的命令，三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
+        <ul>
+          <li><strong>SPARK：</strong>轿厢永远不会离开 <code>0..9</code> 层，两个移动循环都必然终止，每次呼叫都以停在目标楼层且开门结束，并且只有门关着才能调用 <code>travel</code>。</li>
+          <li><strong>FSP/LTS：</strong>控制器不可能在 <code>door == 1</code> 时处于 <code>Moving</code>，每条轨迹都遵循 <code>close &rarr; depart &rarr; arrive &rarr; open</code>，无死锁，且每次出发最终都会开门。</li>
+          <li><strong>Petri / WF-Net：</strong>每次呼叫的流程总能完成，并归还唯一的驱动电机。</li>
+        </ul>
+<pre><code class="language-anima"># elevator.anm：一个同时由 SPARK + FSP/LTS + Petri 三核验证的交互式电梯
+import std.io as io  # 交互式标准输入输出：输入结束是 Err，不会崩溃
+
+type Floor = int[0..9]  # 精化类型：楼层只有 0..9
+type Door = int[0..1]  # 0 = 门关，1 = 门开
+
+entity Car:  # UML 类：电梯轿厢
+    floor: Floor  # 当前楼层（始终在井道内）
+    door: Door  # 门的状态
+    trips: int[0..1_000]  # 已完成的行程数，有上界，永不溢出
+    invariant: trips &gt;= 0  # 类不变式，每个函数都必须保持
+
+def close_door(mut car: Car):  # 关门
+    ensures: car.door == 0 and car.floor == old(car.floor)  # 门已关，且轿厢没有移动
+    car.door = 0  # 关上门
+
+def open_door(mut car: Car):  # 在当前楼层开门
+    ensures: car.door == 1 and car.floor == old(car.floor)  # 门已开，且轿厢没有移动
+    car.door = 1  # 打开门
+
+def travel(mut car: Car, to: Floor):  # 把轿厢开到 `to`，一次一层
+    requires: car.door == 0  # 前置条件：只有门关着电机才能运行
+    ensures: car.floor == to and car.door == 0  # 后置条件：已到达，门仍关着
+    while car.floor &lt; to:  # 向上
+        invariant: car.door == 0 and car.floor &gt;= 0 and car.floor &lt;= 9  # 门关着，且在井道内
+        decreases: to - car.floor  # 终止度量：每次迭代都减小
+        car.floor = car.floor + 1  # 已证明 &lt;= 9，因为 car.floor &lt; to &lt;= 9
+        print(f"  ^ floor {car.floor}")  # 显示经过的楼层
+    while car.floor &gt; to:  # 向下
+        invariant: car.door == 0 and car.floor &gt;= to and car.floor &lt;= 9  # 门关着，且在目标楼层之上
+        decreases: car.floor - to  # 下行的终止度量
+        car.floor = car.floor - 1  # 已证明 &gt;= 0，因为 car.floor &gt; to &gt;= 0
+        print(f"  v floor {car.floor}")  # 显示经过的楼层
+
+def serve(mut car: Car, to: Floor) -&gt; bool:  # 处理一次呼叫；轿厢移动过则返回 True
+    ensures: car.floor == to and car.door == 1  # 每次呼叫都以停在 `to` 且开门结束
+    if car.floor == to:  # 已经在这一层
+        open_door(mut car)  # 只需开门
+        return False  # 没有移动
+    close_door(mut car)  # 必需：travel 的前置条件要求 door == 0
+    print("  doors closing")  # 提示乘客
+    travel(mut car, to)  # 移动（经 SPARK 检查的调用）
+    open_door(mut car)  # 让乘客出去
+    if car.trips &lt; 1_000:  # 这个判断让 trips 保持在 int[0..1_000] 内
+        car.trips = car.trips + 1  # 记一次行程
+    return True  # 轿厢移动过
+
+monitor Elevator:  # 控制器的 FSP/LTS 状态机
+    door: control int[0..1] = 1  # 模型变量：停靠时门开着
+    moving: control int[0..1] = 0  # 模型变量：电机关闭
+
+    state DoorsOpen:  # 乘客上下
+        invariant: door == 1 and moving == 0  # 开门时绝不移动
+        on close -&gt; Ready:  # 关门
+            door = 0  # 更新模型
+    state Ready:  # 门关、电机停
+        invariant: door == 0 and moving == 0  # 可以启动
+        on depart -&gt; Moving:  # 电机启动
+            moving = 1  # 更新模型
+    state Moving:  # 唯一允许电机运行的状态
+        invariant: door == 0 and moving == 1  # 门联锁，在每个可达状态中检查
+        on arrive -&gt; Stopped:  # 到达楼层
+            moving = 0  # 电机停止
+    state Stopped:  # 到达目的地，门仍关着
+        invariant: door == 0 and moving == 0  # 已停且门关
+        on open -&gt; DoorsOpen:  # 重新开门
+            door = 1  # 更新模型
+
+property DoorInterlock:  # 安全性质：门与电机事件唯一合法的顺序
+    state Open:  # 门开着
+        on close -&gt; Shut  # 唯一合法的动作：关门
+    state Shut:  # 门关着
+        on depart -&gt; Running  # 只有此时轿厢才能出发
+    state Running:  # 运行中
+        on arrive -&gt; Arrived  # 运行中不允许任何门事件
+    state Arrived:  # 停在楼层
+        on open -&gt; Open  # 开门，重新开始
+
+workflow Request(mut car: Car, to: Floor) -&gt; bool:  # Petri/WF-Net：一次呼叫
+    verify: sound, 1_safe  # 证明：总能完成，任何库所都不会有两个令牌
+    pool motor: int[0..1] = 1  # 唯一的驱动电机，用完必须归还的资源
+
+    start -&gt; dispatch:  # 入口步骤
+        away = car.floor != to  # 轿厢是否需要移动？
+
+    choice after dispatch:  # 互斥选择：恰好执行一个分支
+        when away -&gt; trip  # 不在本层：出发
+        when not away -&gt; arrive_here  # 已经在本层
+
+    fork trip:  # 并发执行的分支
+        branch drive:  # 电机协议，与 Elevator 监视器同步
+            acquire motor  # 占用电机（Petri 检查它空闲）
+            sync Elevator.close  # 1. 关门
+            sync Elevator.depart  # 2. 电机启动
+            sync Elevator.arrive  # 3. 电机停止
+            sync Elevator.open  # 4. 开门
+            release motor  # 归还电机（泄漏会被拒绝）
+        branch display:  # 同时厅外显示屏播报本次行程
+            step announce  # 更新一次显示屏
+    join moved  # 两个分支都完成后才继续
+
+    step ride after moved -&gt; done:  # 实际执行，和普通函数一样经过 SPARK 检查
+        return serve(mut car, to)  # 移动轿厢
+    step arrive_here -&gt; done:  # 轿厢已经在 `to`
+        return serve(mut car, to)  # 只需开门
+
+system Controller:  # 把工作流与监视器组合起来做模型检查
+    compose:  # 并行运行的进程
+        req: Request  # Petri 工作流作为一个进程
+        ctl: Elevator  # 控制器状态机
+    check:  # LTS 验证核必须证明的内容
+        deadlock_free  # 不存在所有进程都无法推进的可达状态
+        satisfies DoorInterlock  # 每条轨迹都遵守门联锁
+        ltl: always (depart -&gt; eventually open)  # 没有人会被困在轿厢里
+
+def parse_floor(line: str) -&gt; int[-1..9]:  # `call N` 或 `N` -&gt; N；其他输入 -&gt; -1
+    i = 0  # 候选楼层
+    while i &lt;= 9:  # 逐层尝试
+        invariant: i &gt;= 0 and i &lt;= 10  # 循环不变式
+        decreases: 10 - i  # 终止度量
+        if line == f"call {i}" or line == f"{i}":  # 输入是否指定了第 i 层？
+            return i  # 是
+        i = i + 1  # 下一层
+    return -1  # 不是楼层
+
+def main() -&gt; int:  # 程序入口
+    car = Car(floor=0, door=1, trips=0)  # 停在 0 层，门开着
+    print("Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit")  # 欢迎信息
+    turns: int[0..10_000] = 0  # 会话轮数有界，循环可证明终止
+    running = True  # 输入 quit 或输入结束时置为 False
+    while running and turns &lt; 10_000:  # 命令循环
+        invariant: turns &gt;= 0 and turns &lt;= 10_000  # 循环不变式
+        decreases: 10_000 - turns  # 终止度量
+        match io.prompt(f"[floor {car.floor}] &gt; "):  # 显示提示符并读取一行
+            Ok(line) -&gt;  # 读到一行（不含换行符）
+                f = parse_floor(line)  # 楼层号，或 -1
+                if f &gt;= 0:  # 呼叫第 f 层
+                    moved = run_workflow Request(mut car, f)  # 运行经过验证的工作流
+                    if moved:  # 轿厢移动过
+                        print(f"  doors open at floor {car.floor}")  # 报告到达
+                    else:  # 本来就在这一层
+                        print(f"  already at floor {car.floor}, doors open")  # 报告
+                elif line == "status":  # 显示状态
+                    print(f"  floor={car.floor} door={car.door} trips={car.trips}")  # 打印出来
+                elif line == "help":  # 列出命令
+                    print("  call N | N   send the car to floor N (0..9)")  # 帮助第 1 行
+                    print("  status       show floor, door and trip count")  # 帮助第 2 行
+                    print("  quit         leave")  # 帮助第 3 行
+                elif line == "quit":  # 退出
+                    running = False  # 结束循环
+                elif line != "":  # 其他非空输入
+                    print(f"  unknown command: {line} (try help)")  # 提示未知命令
+            Err(e) -&gt;  # stdin 已关闭（Ctrl-D）、含 NUL 字节或单行过长
+                print(f"\nbye ({e})")  # 说明原因
+                running = False  # 结束循环
+        turns = turns + 1  # 计数本轮
+    print(f"{car.trips} trip(s) served")  # 汇总
+    return 0  # 成功</code></pre>
+<pre><code>anima check elevator.anm
+# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 94 proved, 0 failed, 0 unknown
+#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PASS
+#       - Workflow Request          places=16 trans=14 markings=20 bounded=true 1_safe=true sound=true short_circuit_L4=true
+# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p>试玩一下（原生编译 <code>anima build -o elevator elevator.anm &amp;&amp; ./elevator</code> 行为完全一致）：</p>
+<pre><code>$ anima run elevator.anm
+Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
+[floor 0] &gt; call 3
+  doors closing
+  ^ floor 1
+  ^ floor 2
+  ^ floor 3
+  doors open at floor 3
+[floor 3] &gt; 1
+  doors closing
+  v floor 2
+  v floor 1
+  doors open at floor 1
+[floor 1] &gt; status
+  floor=1 door=1 trips=2
+[floor 1] &gt; quit
+2 trip(s) served</code></pre>
+        <p>故意改坏它，每处改动都会在运行前被不同的验证核拒绝：</p>
+        <ul>
+          <li><strong>SPARK：</strong>删掉 <code>serve</code> 里的 <code>close_door(mut car)</code> &rarr; <code>SPARK FAILED [def:serve.call_travel_requires_1]</code>，反例为 <code>car.door=1</code>。</li>
+          <li><strong>FSP/LTS：</strong>交换 <code>sync Elevator.close</code> 与 <code>sync Elevator.depart</code> &rarr; <code>DEADLOCK at state 7 [req=trip:1_1, ctl=DoorsOpen[door=1,moving=0]]</code>：控制器拒绝在门开着时出发。</li>
+          <li><strong>FSP/LTS：</strong>把 <code>on arrive -&gt; Stopped</code> 下面改成 <code>moving = 1</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>。</li>
+          <li><strong>Petri：</strong>删掉 <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>：电机令牌泄漏。</li>
+        </ul>
+      </section>
+
       <section id="models-protocols" class="section-block">
-        <h2>8. Alloy 关系模型与分布式协议</h2>
+        <h2>9. Alloy 关系模型与分布式协议</h2>
         <p>需要验证结构化关系不变量（树结构、RBAC、所有权图）时使用 <code>model</code>（编译为 CNF 交由内置 CDCL SAT 求解器）；需要验证丢包、重排、重复、节点崩溃等故障下的分布式协议时使用 <code>protocol</code>。</p>
 <pre><code class="language-anima">entity Dir:  # Alloy 模型使用的 UML 实体
     name: str  # 目录名
@@ -462,7 +661,7 @@ def main() -&gt; int:  # 程序入口
       </section>
 
       <section id="modules-tools" class="section-block">
-        <h2>9. 多文件模块、UML 视图与 Web Studio</h2>
+        <h2>10. 多文件模块、UML 视图与 Web Studio</h2>
         <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
 <pre><code class="language-anima"># math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # 把 x 限制在 [lo, hi] 内；参数都是细化整数
@@ -495,7 +694,7 @@ anima run --replay trace.json broken.anm</code></pre>
       </section>
 
       <section id="next" class="section-block">
-        <h2>10. 下一步</h2>
+        <h2>11. 下一步</h2>
         <div class="cards-grid">
           <div class="card">
             <span class="tag">语法与验证核</span>
