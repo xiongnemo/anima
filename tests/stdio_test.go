@@ -88,8 +88,8 @@ func TestE2EInteractiveExamplesParity(t *testing.T) {
 		file, in string
 		want     []string
 	}{
-		{"elevator.anm", "call 3\nnul\x00\n7\nstatus\nfoo\nquit\n",
-			[]string{"text holds a NUL", "doors open at floor 7", "floor=7 door=1 trips=2", "unknown command: foo", "2 trip(s) served"}},
+		{"elevator.anm", "up 2\ndown 7\ngo 0 5\ngo 2 3\nstatus\nrun\nauto 6\nnul\x00\nfoo\nquit\n",
+			[]string{"hall UP:[2] DN:[7]", "E0 opens at floor 2", "E2 opens at floor 7", "E0 opens at floor 5", "E2 opens at floor 3", "[auto] simulating 6 ticks", "text holds a NUL", "unknown command: foo", "stop(s) served"}},
 		{"txn_kv.anm", "set a 1\nbegin\nset a 2\nget a\nrollback\nget a\nbegin\nset b x y\ncommit\nkeys\ncommit\nnul\x00\nset c   lead\nget c  \ndel c \nget a b\n",
 			[]string{"QUEUED (1/32)", "kv(txn)> 2\n", "kv> 1\n", "2 committed key(s): [a, b]", "ERR no transaction", "ERR text holds a NUL", "kv>   lead\n", "kv> OK\nkv> ERR", "1 transaction(s) committed"}},
 	}
