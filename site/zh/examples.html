@@ -52,7 +52,7 @@
         没有匹配的示例。按 <code>Esc</code> 或清空搜索框恢复全部内容。
       </div>
 
-      <section id="interactive" class="section-block">
+      <section id="interactive" class="section-block" data-filter-items>
         <h2>1. 交互式终端程序与棋牌游戏</h2>
         <p>基于 <code>std.io</code>（<code>io.prompt</code> / <code>io.read_line</code> 返回 <code>Result[str, str]</code>），以下 5 个程序都可以直接在终端里玩，也可以用 <code>anima studio</code> 单步推演状态机。每个示例均由 <strong>SPARK</strong>、<strong>FSP/LTS</strong> 与 <strong>Petri / WF-Net</strong> 联合验证，并配有故意改坏规则的负例测试，确保违规版本在启动前被拒绝。</p>
 
@@ -100,7 +100,7 @@ anima run examples/connect4.anm
 anima studio examples/elevator.anm</code></pre>
       </section>
 
-      <section id="distributed" class="section-block">
+      <section id="distributed" class="section-block" data-filter-items>
         <h2>2. 分布式系统与网络服务</h2>
         <p>基于 <code>std.socket</code>、<code>std.bytes</code>、<code>std.concurrent</code> 与线性句柄所有权实现的真实网络服务与协议。所有报文切片与解析循环均由 SPARK 静态证明有界终止；分布式共识协议由 <strong>Protocol BMC</strong> 验证核在异步丢包/崩溃模型下检查。</p>
 
@@ -161,7 +161,7 @@ anima run examples/dns_server.anm
 anima run examples/p2p_chat.anm</code></pre>
       </section>
 
-      <section id="concurrency" class="section-block">
+      <section id="concurrency" class="section-block" data-filter-items>
         <h2>3. 并发、工作流与安全监控</h2>
         <p>涵盖 Magee &amp; Kramer 经典并发基准问题，以及带安全策略监控器与完备工作流的业务/AI 沙箱案例。</p>
 
@@ -199,7 +199,7 @@ anima run examples/p2p_chat.anm</code></pre>
         </div>
       </section>
 
-      <section id="alloy" class="section-block">
+      <section id="alloy" class="section-block" data-filter-items>
         <h2>4. Alloy 有界关系模型</h2>
         <p>声明式关系规格直接编译为 CNF，由内置 CDCL SAT 求解器在限定作用域内穷举检查结构不变量与非空洞性。</p>
 
@@ -227,7 +227,7 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
         <p>除 <code>examples/</code> 外，Anima 自身的编译器与全部五大验证核也都用 Anima 编写在 <a href="https://github.com/xiongnemo/anima/tree/main/selfhost" target="_blank" rel="noopener"><code>selfhost/</code></a>（共 13 个模块：词法、Arena AST、解析、加载、语义、C11 代码生成、SAT/SMT、SPARK、Petri、LTS、Alloy、分布式协议与驱动入口）。全量 13 模块通过 SPARK 自验证（<strong>12,922 proved, 0 failed, 0 unknown</strong>），并在 CI 中实现 Stage 2 == Stage 3 逐字节不动点自编译，详情见<a href="./index.html#bootstrap">完整自验证自举</a>。</p>
       </section>
 
-      <section id="catalog" class="section-block">
+      <section id="catalog" class="section-block" data-filter-items>
         <h2>6. 全部 20 个示例总表</h2>
         <div class="table-wrap">
           <table>

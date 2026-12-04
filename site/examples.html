@@ -52,7 +52,7 @@
         No examples match your filter. Press <code>Esc</code> or clear the search box.
       </div>
 
-      <section id="interactive" class="section-block">
+      <section id="interactive" class="section-block" data-filter-items>
         <h2>1. Interactive Terminal Programs &amp; Games</h2>
         <p>Built on <code>std.io</code> (<code>io.prompt</code> / <code>io.read_line</code> returning <code>Result[str, str]</code>), these five programs run directly in your terminal or step interactively inside <code>anima studio</code>. Each is verified by <strong>SPARK</strong>, <strong>FSP/LTS</strong>, and <strong>Petri / WF-Net</strong>, and ships with negative mutation tests proving broken rules are refused before launch.</p>
 
@@ -100,7 +100,7 @@ anima run examples/connect4.anm
 anima studio examples/elevator.anm</code></pre>
       </section>
 
-      <section id="distributed" class="section-block">
+      <section id="distributed" class="section-block" data-filter-items>
         <h2>2. Distributed Systems &amp; Network Services</h2>
         <p>Full networked servers and protocols using <code>std.socket</code>, <code>std.bytes</code>, <code>std.concurrent</code>, and linear handle ownership. Every datagram slice and frame loop is bounded statically by SPARK; cluster consensus is checked by the <strong>Distributed Protocol BMC</strong> kernel.</p>
 
@@ -161,7 +161,7 @@ anima run examples/dns_server.anm
 anima run examples/p2p_chat.anm</code></pre>
       </section>
 
-      <section id="concurrency" class="section-block">
+      <section id="concurrency" class="section-block" data-filter-items>
         <h2>3. Concurrency, Workflows &amp; Security</h2>
         <p>Classic concurrency models from Magee &amp; Kramer (FSP/LTSA) alongside practical safety monitors and business workflows checked for deadlock freedom, progress, and resource soundness.</p>
 
@@ -199,7 +199,7 @@ anima run examples/p2p_chat.anm</code></pre>
         </div>
       </section>
 
-      <section id="alloy" class="section-block">
+      <section id="alloy" class="section-block" data-filter-items>
         <h2>4. Alloy Bounded Relational Models</h2>
         <p>Declarative relational specifications compiled to CNF and exhaustively checked by Anima's built-in CDCL SAT solver over bounded scopes.</p>
 
@@ -227,7 +227,7 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
         <p>Beyond <code>examples/</code>, Anima's own compiler and all five verification kernels live in <a href="https://github.com/xiongnemo/anima/tree/main/selfhost" target="_blank" rel="noopener"><code>selfhost/</code></a> (13 modules: lexer, arena AST, parser, loader, sema, C11 codegen, SAT/SMT, SPARK, Petri, LTS, Alloy, Protocol BMC, and driver). All 13 modules are self-verified by SPARK (<strong>12,922 proved, 0 failed, 0 unknown</strong>) and compile themselves to a byte-identical Stage 2 == Stage 3 fixed point in CI. See <a href="./index.html#bootstrap">Self-Verifying Bootstrap</a> for exact reproduction steps.</p>
       </section>
 
-      <section id="catalog" class="section-block">
+      <section id="catalog" class="section-block" data-filter-items>
         <h2>6. Full 20-Example Reference Table</h2>
         <div class="table-wrap">
           <table>
