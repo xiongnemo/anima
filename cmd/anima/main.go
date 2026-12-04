@@ -211,9 +211,21 @@ func cmdCheck(args []string) int {
 		return 0
 	}
 
+	hasRel := res.relRep != nil && len(res.relRep.Models) > 0
+	hasDist := res.distRep != nil && len(res.distRep.Protocols) > 0
+	totalKernels := 3
+	if hasRel {
+		totalKernels++
+	}
+	if hasDist {
+		totalKernels++
+	}
+	step := 1
+
 	fmt.Printf("=== Anima Formal Verification: %s ===\n", file)
-	fmt.Printf("[1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): %d proved, %d failed, %d unknown\n",
-		res.sparkRep.Proved, res.sparkRep.Failed, res.sparkRep.Unknown)
+	fmt.Printf("[%d/%d] SPARK + AnimaSMT (Octagon + CDCL/LIA): %d proved, %d failed, %d unknown\n",
+		step, totalKernels, res.sparkRep.Proved, res.sparkRep.Failed, res.sparkRep.Unknown)
+	step++
 	if *explain {
 		for _, vc := range res.sparkRep.VCs {
 			fmt.Printf("      - [%s] %s (%s): %s | %s\n", vc.Status, vc.Name, vc.Span, vc.Formula, vc.Explain)
@@ -223,8 +235,9 @@ func cmdCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "      ERROR: %s\n", e)
 	}
 
-	fmt.Printf("[2/3] FSP/LTSA & Typestate: %d system(s), %d typestate error(s)\n",
-		len(res.ltsRep.Systems), len(res.ltsRep.TypestateErrors))
+	fmt.Printf("[%d/%d] FSP/LTSA & Typestate: %d system(s), %d typestate error(s)\n",
+		step, totalKernels, len(res.ltsRep.Systems), len(res.ltsRep.TypestateErrors))
+	step++
 	for _, sr := range res.ltsRep.Systems {
 		status := "PASS"
 		if len(sr.Failures) > 0 {
@@ -244,7 +257,9 @@ func cmdCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "      LTS BUILD ERROR: %s\n", be)
 	}
 
-	fmt.Printf("[3/3] Petri / WF-Net Soundness: %d workflow(s)\n", len(res.petriRep.Workflows))
+	fmt.Printf("[%d/%d] Petri / WF-Net Soundness: %d workflow(s)\n",
+		step, totalKernels, len(res.petriRep.Workflows))
+	step++
 	for _, wr := range res.petriRep.Workflows {
 		fmt.Printf("      - Workflow %-16s places=%d trans=%d markings=%d bounded=%v 1_safe=%v sound=%v short_circuit_L4=%v\n",
 			wr.Name, wr.Places, wr.Transitions, wr.ReachableMarkings, wr.Bounded, wr.OneSafe, wr.Sound, wr.ShortCircuitL4)
@@ -256,9 +271,10 @@ func cmdCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "      PETRI RESOURCE ERROR: %s\n", ce)
 	}
 
-	if res.relRep != nil && len(res.relRep.Models) > 0 {
-		fmt.Printf("[4/4] Bounded Relational (Alloy/Kodkod CDCL): %d model(s), %d proved, %d failed\n",
-			len(res.relRep.Models), res.relRep.Proved, res.relRep.Failed)
+	if hasRel {
+		fmt.Printf("[%d/%d] Bounded Relational (Alloy/Kodkod CDCL): %d model(s), %d proved, %d failed\n",
+			step, totalKernels, len(res.relRep.Models), res.relRep.Proved, res.relRep.Failed)
+		step++
 		for _, mr := range res.relRep.Models {
 			for _, chk := range mr.Checks {
 				if *explain || chk.Status == rel.StatusFailed {
@@ -276,9 +292,10 @@ func cmdCheck(args []string) int {
 		}
 	}
 
-	if res.distRep != nil && len(res.distRep.Protocols) > 0 {
-		fmt.Printf("[5/5] Distributed Protocol BMC: %d protocol(s), %d proved, %d failed, %d unknown\n",
-			len(res.distRep.Protocols), res.distRep.Proved, res.distRep.Failed, res.distRep.Unknown)
+	if hasDist {
+		fmt.Printf("[%d/%d] Distributed Protocol BMC: %d protocol(s), %d proved, %d failed, %d unknown\n",
+			step, totalKernels, len(res.distRep.Protocols), res.distRep.Proved, res.distRep.Failed, res.distRep.Unknown)
+		step++
 		for _, pr := range res.distRep.Protocols {
 			fmt.Printf("      - Protocol %-16s states=%-6d depth=%d/%d exhaustive=%v\n",
 				pr.Name, pr.StatesExplored, pr.MaxDepth, pr.Bound, pr.Exhaustive)
@@ -305,14 +322,7 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "\n[RESULT] VERIFICATION FAILED")
 		return 1
 	}
-	kernels := 3
-	if res.relRep != nil && len(res.relRep.Models) > 0 {
-		kernels++
-	}
-	if res.distRep != nil && len(res.distRep.Protocols) > 0 {
-		kernels++
-	}
-	fmt.Printf("\n[RESULT] ALL %d FORMAL VERIFICATION KERNELS PASSED\n", kernels)
+	fmt.Printf("\n[RESULT] ALL %d FORMAL VERIFICATION KERNELS PASSED\n", totalKernels)
 	return 0
 }
 
