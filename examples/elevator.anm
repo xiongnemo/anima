@@ -390,8 +390,38 @@ def run_until_idle(mut b: Bank, max_steps: int[1..200]):
         _ = run_workflow Tick(mut b)
         k = k + 1
 
+# Riders who just boarded from a hall call press a destination floor in that car.
+def auto_board_riders(mut b: Bank):
+    c = 0
+    while c < 3:
+        invariant: c >= 0 and c <= 3
+        invariant: len(b.floors) == 3 and len(b.doors) == 3 and len(b.dirs) == 3
+        invariant: len(b.hall_up) == 10 and len(b.hall_dn) == 10 and len(b.cabin) == 30 and len(b.picked_dir) == 3
+        decreases: 3 - c
+        pd = b.picked_dir[c]
+        cur = b.floors[c]
+        if pd == 1 and cur < 9:
+            pick = next_rand(mut b) % 10
+            dest: Floor = 9
+            if pick > cur and pick <= 9:
+                dest = pick
+            elif cur + 1 <= 9:
+                dest = cur + 1
+            press_cabin(mut b, c, dest)
+            print(f"  [auto] rider boards E{c} at floor {cur} -> presses {dest}")
+        elif pd == -1 and cur > 0:
+            pick = next_rand(mut b) % 10
+            dest: Floor = 0
+            if pick >= 0 and pick < cur:
+                dest = pick
+            elif cur - 1 >= 0:
+                dest = cur - 1
+            press_cabin(mut b, c, dest)
+            print(f"  [auto] rider boards E{c} at floor {cur} -> presses {dest}")
+        c = c + 1
+
 # Auto-run simulation: generates deterministic hall UP/DOWN calls and cabin
-# destination presses when riders board, then drains remaining calls.
+# destination presses when riders board, then drains all remaining trips.
 def auto_sim(mut b: Bank, rounds: int[1..50]):
     print(f"  [auto] simulating {rounds} ticks of hall + cabin traffic...")
     r = 0
@@ -417,36 +447,17 @@ def auto_sim(mut b: Bank, rounds: int[1..50]):
                     press_down(mut b, fl)
                     print(f"  [auto] hall DOWN pressed at floor {fl}")
         _ = run_workflow Tick(mut b)
-        # Riders who just boarded press a destination floor inside that car.
-        c = 0
-        while c < 3:
-            invariant: c >= 0 and c <= 3
-            invariant: len(b.floors) == 3 and len(b.doors) == 3 and len(b.dirs) == 3
-            invariant: len(b.hall_up) == 10 and len(b.hall_dn) == 10 and len(b.cabin) == 30 and len(b.picked_dir) == 3
-            decreases: 3 - c
-            pd = b.picked_dir[c]
-            cur = b.floors[c]
-            if pd == 1 and cur < 9:
-                pick = next_rand(mut b) % 10
-                dest: Floor = 9
-                if pick > cur and pick <= 9:
-                    dest = pick
-                elif cur + 1 <= 9:
-                    dest = cur + 1
-                press_cabin(mut b, c, dest)
-                print(f"  [auto] rider boards E{c} at floor {cur} -> presses {dest}")
-            elif pd == -1 and cur > 0:
-                pick = next_rand(mut b) % 10
-                dest: Floor = 0
-                if pick >= 0 and pick < cur:
-                    dest = pick
-                elif cur - 1 >= 0:
-                    dest = cur - 1
-                press_cabin(mut b, c, dest)
-                print(f"  [auto] rider boards E{c} at floor {cur} -> presses {dest}")
-            c = c + 1
+        auto_board_riders(mut b)
         r = r + 1
-    run_until_idle(mut b, 40)
+    d = 0
+    while d < 60 and has_any_request(b):
+        invariant: d >= 0 and d <= 60
+        invariant: len(b.floors) == 3 and len(b.doors) == 3 and len(b.dirs) == 3
+        invariant: len(b.hall_up) == 10 and len(b.hall_dn) == 10 and len(b.cabin) == 30 and len(b.picked_dir) == 3
+        decreases: 60 - d
+        _ = run_workflow Tick(mut b)
+        auto_board_riders(mut b)
+        d = d + 1
     print_status(b)
 
 # Parse `<prefix> <0..9>` into a floor; -1 otherwise.
