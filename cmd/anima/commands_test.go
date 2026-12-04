@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,5 +221,103 @@ func TestIndentLines(t *testing.T) {
 	got := indentLines("a\nb\n", "  ")
 	if !strings.HasPrefix(got, "  a\n  b\n") {
 		t.Fatalf("unexpected indentLines output: %q", got)
+	}
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	fn()
+	_ = w.Close()
+	os.Stdout = orig
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+func TestCheckKernelProgressPrefixes(t *testing.T) {
+	dir := t.TempDir()
+
+	modelSnippet := `entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+
+model FS:
+    scope Dir = 2
+    fact Acyclic: acyclic(Dir.subdirs)
+    assert NoSelf: forall d: Dir => d not in d.^subdirs
+`
+	protoSnippet := `protocol PingPong:
+    role Client(1):
+        state phase: int[0..1] = 0
+    role Server(1):
+        state seen: int[0..1] = 0
+    message Ping(v: int[0..0])
+    network: async, drop
+    max_inflight: 1
+    bound: 3
+    action Client.send_ping(self):
+        when self.phase == 0
+        self.phase = 1
+        send Server[0]: Ping(v=0)
+    action Server.handle_ping(self) on recv Ping(v):
+        self.seen = 1
+    invariant Ok:
+        forall s in Server: s.seen >= 0
+`
+	mainSnippet := "\ndef main() -> int:\n    return 0\n"
+
+	cases := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{
+			name: "three",
+			src:  mainSnippet,
+			want: []string{"[1/3]", "[2/3]", "[3/3]", "ALL 3 FORMAL VERIFICATION KERNELS PASSED"},
+		},
+		{
+			name: "four_alloy",
+			src:  modelSnippet + mainSnippet,
+			want: []string{"[1/4]", "[2/4]", "[3/4]", "[4/4] Bounded Relational", "ALL 4 FORMAL VERIFICATION KERNELS PASSED"},
+		},
+		{
+			name: "four_proto",
+			src:  protoSnippet + mainSnippet,
+			want: []string{"[1/4]", "[2/4]", "[3/4]", "[4/4] Distributed Protocol", "ALL 4 FORMAL VERIFICATION KERNELS PASSED"},
+		},
+		{
+			name: "five",
+			src:  modelSnippet + "\n" + protoSnippet + mainSnippet,
+			want: []string{"[1/5]", "[2/5]", "[3/5]", "[4/5] Bounded Relational", "[5/5] Distributed Protocol", "ALL 5 FORMAL VERIFICATION KERNELS PASSED"},
+		},
+	}
+
+	for _, tc := range cases {
+		p := filepath.Join(dir, tc.name+".anm")
+		if err := os.WriteFile(p, []byte(tc.src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		var code int
+		out := captureStdout(t, func() {
+			code = cmdCheck([]string{p})
+		})
+		if code != 0 {
+			t.Fatalf("%s: cmdCheck returned %d\n%s", tc.name, code, out)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(out, w) {
+				t.Errorf("%s: expected %q in output:\n%s", tc.name, w, out)
+			}
+		}
 	}
 }

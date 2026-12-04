@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima Examples — 20 Formally Verified Demos &amp; Interactive Programs</title>
+  <meta name="description" content="Explore all 20 formally verified Anima examples: interactive games and REPLs, Mini Redis with Raft, P2P chat, DNS, TFTP, STUN, concurrency benchmarks, and Alloy relational models." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./quickstart.html">Quick Start</a>
+        <a href="./index.html#kernels">Kernels</a>
+        <a href="./index.html#bootstrap">Bootstrap</a>
+        <a href="./examples.html" class="active">Examples</a>
+        <a href="./reference.html">Language Reference</a>
+        <a href="./stdlib.html">Standard Library</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="./zh/examples.html" data-lang-switch="zh" lang="zh-CN">中文</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <input class="search-box" type="search" placeholder="Filter examples (press /)" aria-label="Filter examples" data-ref-search />
+      <ul class="toc-list">
+        <li><a href="#interactive">1. Interactive &amp; Games (5)</a></li>
+        <li><a href="#distributed">2. Distributed &amp; Networking (8)</a></li>
+        <li><a href="#concurrency">3. Concurrency &amp; Security (5)</a></li>
+        <li><a href="#alloy">4. Alloy Relational Models (2)</a></li>
+        <li><a href="#selfhost">5. Self-Hosted Compiler</a></li>
+        <li><a href="#catalog">6. Full 20-Example Table</a></li>
+      </ul>
+    </aside>
+
+    <main class="docs-content">
+      <h1>Verified Examples &amp; Demos</h1>
+      <p class="section-sub">
+        Every program in <code>examples/</code> passes Anima's fail-closed verification kernels (<code>0 failed, 0 unknown</code>) before a single line runs, and is tested in CI for identical output on both the Bytecode VM and Native C11 backend.
+      </p>
+
+      <div class="search-empty" data-search-empty>
+        No examples match your filter. Press <code>Esc</code> or clear the search box.
+      </div>
+
+      <section id="interactive" class="section-block" data-filter-items>
+        <h2>1. Interactive Terminal Programs &amp; Games</h2>
+        <p>Built on <code>std.io</code> (<code>io.prompt</code> / <code>io.read_line</code> returning <code>Result[str, str]</code>), these five programs run directly in your terminal or step interactively inside <code>anima studio</code>. Each is verified by <strong>SPARK</strong>, <strong>FSP/LTS</strong>, and <strong>Petri / WF-Net</strong>, and ships with negative mutation tests proving broken rules are refused before launch.</p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Verified Elevator</h3>
+            <p>Interactive shaft controller (<code>call 7</code>, <code>status</code>, <code>quit</code>). Proves the car never leaves floors <code>0..9</code>, the motor never runs with doors open, and every request returns the motor token.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Transactional KV REPL</h3>
+            <p>Interactive <code>begin</code> / <code>set K V</code> / <code>get K</code> / <code>del K</code> / <code>commit</code> / <code>rollback</code> store. Proves staged writes stay isolated until commit, WAL and lock pools never leak, and bridges toward <code>mini_redis.anm</code>.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/txn_kv.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Blackjack</h3>
+            <p>Play against the dealer (<code>bet 25</code>, <code>h</code>, <code>s</code>). SPARK conserves all 2,000 chips and 52 cards and guarantees the house can cover 3:2 payouts; LTS enforces bet &rarr; deal &rarr; settle order.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/blackjack.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Texas Hold'em</h3>
+            <p>Heads-up fixed-limit poker (<code>deal</code>, <code>c</code>, <code>b</code>, <code>f</code>). Proves chip conservation, <code>pot == in_you + in_bot</code> at every street boundary, and strict <code>preflop &rarr; flop &rarr; turn &rarr; river &rarr; showdown</code> order.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/holdem.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Connect Four</h3>
+            <p>7&times;6 board against a tactical bot (enter columns <code>1</code>–<code>7</code>). Proves gravity and board bounds, strict turn alternation, and guaranteed termination within 42 moves.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/connect4.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+        </div>
+
+<pre><code># Run any interactive demo right in your terminal (verified before launch):
+anima run examples/elevator.anm
+anima run examples/txn_kv.anm
+anima run examples/blackjack.anm
+anima run examples/holdem.anm
+anima run examples/connect4.anm
+
+# Or inspect and step its LTS / Petri model interactively in Web Studio:
+anima studio examples/elevator.anm</code></pre>
+      </section>
+
+      <section id="distributed" class="section-block" data-filter-items>
+        <h2>2. Distributed Systems &amp; Network Services</h2>
+        <p>Full networked servers and protocols using <code>std.socket</code>, <code>std.bytes</code>, <code>std.concurrent</code>, and linear handle ownership. Every datagram slice and frame loop is bounded statically by SPARK; cluster consensus is checked by the <strong>Distributed Protocol BMC</strong> kernel.</p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI · PROTOCOL BMC</span>
+            <h3>Mini Redis + 3-Node Raft</h3>
+            <p>3-node replicated KV cluster with leader election, quorum log replication, and failover. Includes a formally checked <code>RaftElection</code> distributed protocol (single leader per term under drops/crashes) and sound write workflow.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis_raft.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Mini Redis (RESP2 Server)</h3>
+            <p>Concurrent key-value server compatible with <code>redis-cli</code> and <code>redis-py</code>. Statically proved RESP2 framing and loop termination, single-owner store actor, mutex monitor, and sound request workflow.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Leaderless P2P Chat Node</h3>
+            <p>Vector-clock causal delivery, dynamic UDP gossip mesh discovery, and a per-node HTTP + RFC 6455 WebSocket browser UI with verified SHA-1/Base64 handshakes and framing.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/p2p_chat.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Authoritative DNS Server</h3>
+            <p>RFC 1035 UDP DNS server supporting A, AAAA, CNAME, TXT, NS, and SOA records. Statically proves termination and bounds on DNS name-compression pointer chases (no infinite loop DoS).</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/dns_server.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Concurrent TFTP Server</h3>
+            <p>RFC 1350 + RFC 1123 UDP file server with ephemeral TIDs, timeout retries, and <code>octet</code>/<code>netascii</code> modes. LTS model-checks Sorcerer's Apprentice syndrome prevention.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/tftp_server.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>STUN NAT Detector</h3>
+            <p>UDP STUN client &amp; server with linear socket ownership, proved datagram bounds on every read, and a verified workflow enforcing the NAT-type probe sequence.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/stun.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · TYPESTATE</span>
+            <h3>Concurrent HTTP Server</h3>
+            <p>Thread-pooled HTTP server where each accepted TCP socket is linearly moved (<code>own</code>) into a worker task, preventing use-after-close and cross-thread data races at compile time.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/concurrent_http.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · TYPESTATE</span>
+            <h3>Secure Gateway</h3>
+            <p>Networked request gateway combining linear sockets, zero-copy <code>ByteView</code> parsing, JSON decoding into invariant-checked entities, and terminating <code>|&gt;</code> pipelines.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/secure_gateway.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+        </div>
+
+<pre><code># Verify and run a networked service (each supports --self-test or live serve mode):
+anima check examples/mini_redis_raft.anm
+anima run examples/dns_server.anm
+anima run examples/p2p_chat.anm</code></pre>
+      </section>
+
+      <section id="concurrency" class="section-block" data-filter-items>
+        <h2>3. Concurrency, Workflows &amp; Security</h2>
+        <p>Classic concurrency models from Magee &amp; Kramer (FSP/LTSA) alongside practical safety monitors and business workflows checked for deadlock freedom, progress, and resource soundness.</p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>Escrow Service</h3>
+            <p>Reference showcase combining entity invariants, port protocols, a monitor with safety &amp; progress properties, and a sound multi-step release/refund workflow.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/escrow_service.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">SPARK · LTS · PETRI</span>
+            <h3>LLM Agent Sandbox</h3>
+            <p>Reference monitor for an AI agent: SPARK enforces tool/token budgets, LTS proves unapproved shell execution is unreachable, and Petri guarantees every tool call completes cleanly.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/agent_sandbox.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">FSP / LTS</span>
+            <h3>Dining Philosophers (Safe)</h3>
+            <p>Asymmetric fork acquisition order proved deadlock-free across the entire composed state space.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/dining_philosophers_safe.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">FSP / LTS</span>
+            <h3>Single-Lane Bridge</h3>
+            <p>Mutual exclusion safety (no opposing cars on the bridge) plus fairness progress properties.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/single_lane_bridge.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">FSP / LTS</span>
+            <h3>Readers &amp; Writers</h3>
+            <p>Concurrent readers with exclusive writer lock, verified for mutual exclusion and absence of deadlock.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/readers_writers.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="alloy" class="section-block" data-filter-items>
+        <h2>4. Alloy Bounded Relational Models</h2>
+        <p>Declarative relational specifications compiled to CNF and exhaustively checked by Anima's built-in CDCL SAT solver over bounded scopes.</p>
+
+        <div class="cards-grid">
+          <div class="card">
+            <span class="tag">ALLOY / KODKOD CDCL</span>
+            <h3>File System Tree</h3>
+            <p>Models directories, files, and <code>subdirs</code> associations; proves acyclicity, single-parent uniqueness, disjoint subtrees, and non-vacuous satisfiability.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_filesystem.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+          <div class="card">
+            <span class="tag">ALLOY / KODKOD CDCL</span>
+            <h3>RBAC Access Control</h3>
+            <p>Models users, roles, and permissions with separation-of-duties constraints; proves no user can hold conflicting privileges through transitive role inheritance.</p>
+            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_rbac.anm" target="_blank" rel="noopener">Source</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">Spec</a></p>
+          </div>
+        </div>
+
+<pre><code>anima check --explain examples/alloy_filesystem.anm
+anima check --explain examples/alloy_rbac.anm</code></pre>
+      </section>
+
+      <section id="selfhost" class="section-block">
+        <h2>5. 13-Module Self-Verifying Compiler</h2>
+        <p>Beyond <code>examples/</code>, Anima's own compiler and all five verification kernels live in <a href="https://github.com/xiongnemo/anima/tree/main/selfhost" target="_blank" rel="noopener"><code>selfhost/</code></a> (13 modules: lexer, arena AST, parser, loader, sema, C11 codegen, SAT/SMT, SPARK, Petri, LTS, Alloy, Protocol BMC, and driver). All 13 modules are self-verified by SPARK (<strong>12,922 proved, 0 failed, 0 unknown</strong>) and compile themselves to a byte-identical Stage 2 == Stage 3 fixed point in CI. See <a href="./index.html#bootstrap">Self-Verifying Bootstrap</a> for exact reproduction steps.</p>
+      </section>
+
+      <section id="catalog" class="section-block" data-filter-items>
+        <h2>6. Full 20-Example Reference Table</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Example</th>
+                <th>Category</th>
+                <th>Primary Kernels</th>
+                <th>Links</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>examples/elevator.anm</code></td><td>Interactive</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/txn_kv.anm</code></td><td>Interactive</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/txn_kv.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/blackjack.anm</code></td><td>Interactive Game</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/blackjack.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/holdem.anm</code></td><td>Interactive Game</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/holdem.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/connect4.anm</code></td><td>Interactive Game</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/connect4.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/mini_redis_raft.anm</code></td><td>Distributed</td><td>SPARK, LTS, Petri, Protocol BMC</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis_raft.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/mini_redis.anm</code></td><td>Networking</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/p2p_chat.anm</code></td><td>Distributed / P2P</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/p2p_chat.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/dns_server.anm</code></td><td>Networking</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/dns_server.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/tftp_server.anm</code></td><td>Networking</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/tftp_server.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/stun.anm</code></td><td>Networking</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/stun.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/concurrent_http.anm</code></td><td>Networking</td><td>SPARK, Typestate</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/concurrent_http.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/secure_gateway.anm</code></td><td>Networking</td><td>SPARK, Typestate</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/secure_gateway.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/escrow_service.anm</code></td><td>Workflow / Concurrency</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/escrow_service.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/agent_sandbox.anm</code></td><td>Security / AI</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/agent_sandbox.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/dining_philosophers_safe.anm</code></td><td>Concurrency</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/dining_philosophers_safe.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/single_lane_bridge.anm</code></td><td>Concurrency</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/single_lane_bridge.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/readers_writers.anm</code></td><td>Concurrency</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/readers_writers.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/alloy_filesystem.anm</code></td><td>Relational Model</td><td>Alloy / Kodkod</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_filesystem.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">Spec</a></td></tr>
+              <tr><td><code>examples/alloy_rbac.anm</code></td><td>Relational Model</td><td>Alloy / Kodkod</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_rbac.anm" target="_blank" rel="noopener">Code</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">Spec</a></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div>Anima Examples · MIT License · <a href="./index.html">Home</a> · <a href="./quickstart.html">Quick Start</a> · <a href="./reference.html">Language Reference</a> · <a href="./stdlib.html">Standard Library</a></div>
+      <div><a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">github.com/xiongnemo/anima</a></div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>

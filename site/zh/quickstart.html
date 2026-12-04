@@ -18,7 +18,7 @@
         <a href="./quickstart.html" class="active">快速开始</a>
         <a href="./index.html#kernels">验证核</a>
         <a href="./index.html#bootstrap">自举</a>
-        <a href="./index.html#examples">示例</a>
+        <a href="./examples.html">示例</a>
         <a href="./reference.html">语言参考</a>
         <a href="./stdlib.html">标准库</a>
         <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发布下载</a>
@@ -39,11 +39,12 @@
         <li><a href="#pipelines">4. Result、模式匹配与管道</a></li>
         <li><a href="#concurrency">5. 并发与状态机（FSP / LTS）</a></li>
         <li><a href="#workflows">6. 完备工作流（Petri 网）</a></li>
-        <li><a href="#all-three">7. 三核联合：TCP 连接</a></li>
-        <li><a href="#interactive">8. 交互式：经过验证的电梯</a></li>
-        <li><a href="#models-protocols">9. Alloy 关系与分布式协议</a></li>
-        <li><a href="#modules-tools">10. 多文件模块、UML 与 Studio</a></li>
-        <li><a href="#next">11. 下一步</a></li>
+        <li><a href="#alloy">7. 关系模型（Alloy）</a></li>
+        <li><a href="#protocols">8. 分布式协议（Protocol BMC）</a></li>
+        <li><a href="#all-three">9. 多核联合：TCP 连接</a></li>
+        <li><a href="#interactive">10. 交互式：经过验证的电梯</a></li>
+        <li><a href="#modules-tools">11. 多文件模块、UML 与 Studio</a></li>
+        <li><a href="#next">12. 下一步</a></li>
       </ul>
     </aside>
 
@@ -297,8 +298,81 @@ def main() -&gt; int:  # 程序入口
 # order_ok=True paid=True shipped=True</code></pre>
       </section>
 
+      <section id="alloy" class="section-block">
+        <h2>7. 有界关系模型（Alloy / Kodkod 验证核）</h2>
+        <p>第四个验证核负责检查 <code>model</code> 块中的结构化关系不变量（树形目录、RBAC 权限、所有权图等）。Anima 会把关系公式编译为 CNF，并由内置 CDCL SAT 求解器穷举检验作用域内的所有实例。</p>
+<pre><code class="language-anima"># filesystem.anm：Alloy 风格的有界关系模型
+entity Dir:  # Alloy 模型使用的 UML 实体
+    name: str  # 目录名
+    rel subdirs -&gt; 0..* Dir  # 关联：一个 Dir 有零个或多个子 Dir
+
+model FileSystem:  # Alloy 风格的有界关系模型
+    scope Dir = 3  # 检查所有最多含 3 个 Dir 的实例
+    fact Acyclic: acyclic(Dir.subdirs)  # 事实（假设成立）：subdirs 不成环
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # 事实：每个 Dir 至多一个父目录（~ 表示转置）
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # 断言（需检查）：没有 Dir 是自己的后代（^ 表示传递闭包）
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同的 Dir 不会共享子目录
+
+def main() -&gt; int:  # 程序入口
+    print("Alloy model verified!")  # 所有激活的验证核通过后才会运行
+    return 0  # 退出码 0 表示成功</code></pre>
+<pre><code>anima check filesystem.anm
+# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
+# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
+# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
+# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
+# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+      </section>
+
+      <section id="protocols" class="section-block">
+        <h2>8. 分布式协议（Protocol BMC 验证核）</h2>
+        <p>第五个验证核面向 <code>protocol</code> 块，用于在异步网络丢包、重排、重复或节点崩溃等故障模型下进行有界模型检查，证明协议安全不变式在所有可达状态下均成立。</p>
+<pre><code class="language-anima"># pingpong.anm：在异步丢包网络下验证的分布式协议
+protocol PingPong:  # 交给有界模型检查器的分布式协议
+    role Client(1):  # 恰好一个 Client 节点
+        state phase: int[0..2] = 0  # 客户端进度：0 空闲、1 等待、2 完成
+    role Server(1):  # 恰好一个 Server 节点
+        state seen: int[0..1] = 0  # 服务端收到 Ping 后置为 1
+
+    message Ping(v: int[0..0])  # 消息类型 Ping
+    message Pong(v: int[0..0])  # 消息类型 Pong
+
+    network: async, drop  # 异步网络，可能丢包
+    max_inflight: 2  # 同时在途的消息最多 2 条
+    bound: 6  # 探索最多 6 步的执行
+
+    action Client.send_ping(self):  # 客户端动作：发送 Ping
+        when self.phase == 0  # 仅在空闲时可触发
+        self.phase = 1  # 进入等待
+        send Server[0]: Ping(v=0)  # 向网络发出一个 Ping
+
+    action Server.handle_ping(self) on recv Ping(v):  # 服务端动作：收到 Ping 时触发
+        self.seen = 1  # 记录已经收到
+        send Client[0]: Pong(v=0)  # 回复 Pong
+
+    action Client.handle_pong(self) on recv Pong(v):  # 客户端动作：收到 Pong 时触发
+        when self.phase == 1  # 仅在等待状态有效
+        self.phase = 2  # 完成
+
+    invariant PongRequiresServerSeen:  # 对所有可达状态成立的安全不变式
+        forall c in Client, s in Server:  # 对每一对客户端/服务端
+            (c.phase == 2) =&gt; (s.seen == 1)  # 客户端完成意味着服务端确实收到过 Ping
+
+def main() -&gt; int:  # 程序入口
+    print("Distributed protocol verified!")  # 所有激活的验证核通过后才会运行
+    return 0  # 退出码 0 表示成功</code></pre>
+<pre><code>anima check pingpong.anm
+# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
+# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
+# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
+# [4/4] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
+# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p>当同一个文件同时包含 <code>model</code> 与 <code>protocol</code> 块时，<code>anima check</code> 会完整执行全部五个验证核（<code>[1/5]</code> 至 <code>[5/5]</code>）。</p>
+      </section>
+
       <section id="all-three" class="section-block">
-        <h2>7. 三核联合实战：经过验证的 TCP 连接</h2>
+        <h2>9. 多核联合实战：经过验证的 TCP 连接</h2>
         <p>真实系统往往需要同时满足多种证明。这个精简的 TCP 风格发送端（保存为 <code>tcp.anm</code>）只需一次 <code>anima check</code> 就会同时经过 <strong>SPARK</strong>（在途字节永不超过对端窗口）、<strong>FSP/LTS</strong>（SYN / SYN-ACK 握手完成前绝不发数据、无死锁、每个打开的连接最终都会关闭）和 <strong>Petri / WF-Net</strong>（并发的发送 / ACK 流程必定完结、socket 资源绝不泄漏）三个验证核。</p>
 <pre><code class="language-anima"># tcp.anm：一个 TCP 风格的连接，同时由 SPARK + FSP/LTS + Petri 三个验证核检查
 type Bytes = int[0..65_535]  # 精化类型：能放进 16 位的字节数
@@ -409,7 +483,7 @@ anima run tcp.anm
       </section>
 
       <section id="interactive" class="section-block">
-        <h2>8. 交互式实战：经过验证的电梯（<code>std.io</code>）</h2>
+        <h2>10. 交互式实战：经过验证的电梯（<code>std.io</code>）</h2>
         <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面这个电梯（仓库中的 <code>examples/elevator.anm</code>）接受 <code>call 7</code> 这样的命令，三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
         <ul>
           <li><strong>SPARK：</strong>轿厢永远不会离开 <code>0..9</code> 层，两个移动循环都必然终止，每次呼叫都以停在目标楼层且开门结束，并且只有门关着才能调用 <code>travel</code>。</li>
@@ -607,7 +681,7 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
           <li><strong>FSP/LTS：</strong>把 <code>on arrive -&gt; Stopped</code> 下面改成 <code>moving = 1</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>。</li>
           <li><strong>Petri：</strong>删掉 <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>：电机令牌泄漏。</li>
         </ul>
-        <p>仓库里还有更多可以直接玩的交互式示例，每个都在启动前通过三大验证核：</p>
+        <p>仓库里还有更多可以直接玩的交互式示例，每个都在启动前同时通过 SPARK、FSP/LTS 与 Petri 验证（完整 20 个 demo 见<a href="./examples.html">示例专页</a>）：</p>
         <ul>
           <li><code>anima run examples/txn_kv.anm</code>：事务 KV REPL（<code>begin</code>、<code>set K V</code>、<code>commit</code>、<code>rollback</code>），暂存的写入只有提交后才进入存储（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">说明</a>）。</li>
           <li><code>anima run examples/blackjack.anm</code>：和庄家玩 21 点，2000 枚筹码与 52 张牌始终守恒，庄家总能按 3:2 赔付（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">说明</a>）。</li>
@@ -616,62 +690,8 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
         </ul>
       </section>
 
-      <section id="models-protocols" class="section-block">
-        <h2>9. Alloy 关系模型与分布式协议</h2>
-        <p>需要验证结构化关系不变量（树结构、RBAC、所有权图）时使用 <code>model</code>（编译为 CNF 交由内置 CDCL SAT 求解器）；需要验证丢包、重排、重复、节点崩溃等故障下的分布式协议时使用 <code>protocol</code>。</p>
-<pre><code class="language-anima">entity Dir:  # Alloy 模型使用的 UML 实体
-    name: str  # 目录名
-    rel subdirs -&gt; 0..* Dir  # 关联：一个 Dir 有零个或多个子 Dir
-
-model FileSystem:  # Alloy 风格的有界关系模型
-    scope Dir = 3  # 检查所有最多含 3 个 Dir 的实例
-    fact Acyclic: acyclic(Dir.subdirs)  # 事实（假设成立）：subdirs 不成环
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # 事实：每个 Dir 至多一个父目录（~ 表示转置）
-    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # 断言（需检查）：没有 Dir 是自己的后代（^ 表示传递闭包）
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同的 Dir 不会共享子目录
-
-protocol PingPong:  # 交给有界模型检查器的分布式协议
-    role Client(1):  # 恰好一个 Client 节点
-        state phase: int[0..2] = 0  # 客户端进度：0 空闲、1 等待、2 完成
-    role Server(1):  # 恰好一个 Server 节点
-        state seen: int[0..1] = 0  # 服务端收到 Ping 后置为 1
-
-    message Ping(v: int[0..0])  # 消息类型 Ping
-    message Pong(v: int[0..0])  # 消息类型 Pong
-
-    network: async, drop  # 异步网络，可能丢包
-    max_inflight: 2  # 同时在途的消息最多 2 条
-    bound: 6  # 探索最多 6 步的执行
-
-    action Client.send_ping(self):  # 客户端动作：发送 Ping
-        when self.phase == 0  # 仅在空闲时可触发
-        self.phase = 1  # 进入等待
-        send Server[0]: Ping(v=0)  # 向网络发出一个 Ping
-
-    action Server.handle_ping(self) on recv Ping(v):  # 服务端动作：收到 Ping 时触发
-        self.seen = 1  # 记录已经收到
-        send Client[0]: Pong(v=0)  # 回复 Pong
-
-    action Client.handle_pong(self) on recv Pong(v):  # 客户端动作：收到 Pong 时触发
-        when self.phase == 1  # 仅在等待状态有效
-        self.phase = 2  # 完成
-
-    invariant PongRequiresServerSeen:  # 对所有可达状态成立的安全不变式
-        forall c in Client, s in Server:  # 对每一对客户端/服务端
-            (c.phase == 2) =&gt; (s.seen == 1)  # 客户端完成意味着服务端确实收到过 Ping
-
-def main() -&gt; int:  # 程序入口
-    print("Alloy model &amp; distributed protocol verified!")  # 两个验证核都通过后才会运行
-    return 0  # 退出码 0 表示成功</code></pre>
-<pre><code>anima check models.anm
-# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
-# [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
-#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
-# [RESULT] ALL 5 FORMAL VERIFICATION KERNELS PASSED</code></pre>
-      </section>
-
       <section id="modules-tools" class="section-block">
-        <h2>10. 多文件模块、UML 视图与 Web Studio</h2>
+        <h2>11. 多文件模块、UML 视图与 Web Studio</h2>
         <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
 <pre><code class="language-anima"># math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # 把 x 限制在 [lo, hi] 内；参数都是细化整数
@@ -704,7 +724,7 @@ anima run --replay trace.json broken.anm</code></pre>
       </section>
 
       <section id="next" class="section-block">
-        <h2>11. 下一步</h2>
+        <h2>12. 下一步</h2>
         <div class="cards-grid">
           <div class="card">
             <span class="tag">语法与验证核</span>

@@ -18,7 +18,7 @@
         <a href="./quickstart.html" class="active">Quick Start</a>
         <a href="./index.html#kernels">Kernels</a>
         <a href="./index.html#bootstrap">Bootstrap</a>
-        <a href="./index.html#examples">Examples</a>
+        <a href="./examples.html">Examples</a>
         <a href="./reference.html">Language Reference</a>
         <a href="./stdlib.html">Standard Library</a>
         <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
@@ -39,11 +39,12 @@
         <li><a href="#pipelines">4. Result, Match &amp; Pipelines</a></li>
         <li><a href="#concurrency">5. Concurrency (FSP / LTS)</a></li>
         <li><a href="#workflows">6. Sound Workflows (Petri)</a></li>
-        <li><a href="#all-three">7. All Three Kernels: TCP Connection</a></li>
-        <li><a href="#interactive">8. Interactive: A Verified Elevator</a></li>
-        <li><a href="#models-protocols">9. Alloy &amp; Protocols</a></li>
-        <li><a href="#modules-tools">10. Modules, UML &amp; Studio</a></li>
-        <li><a href="#next">11. Next Steps</a></li>
+        <li><a href="#alloy">7. Relational Models (Alloy)</a></li>
+        <li><a href="#protocols">8. Distributed Protocols (BMC)</a></li>
+        <li><a href="#all-three">9. Combining Kernels: TCP</a></li>
+        <li><a href="#interactive">10. Interactive: Verified Elevator</a></li>
+        <li><a href="#modules-tools">11. Modules, UML &amp; Studio</a></li>
+        <li><a href="#next">12. Next Steps</a></li>
       </ul>
     </aside>
 
@@ -297,8 +298,81 @@ def main() -&gt; int:  # program entry point
 # order_ok=True paid=True shipped=True</code></pre>
       </section>
 
+      <section id="alloy" class="section-block">
+        <h2>7. Bounded Relational Models (Alloy / Kodkod Kernel)</h2>
+        <p>The fourth kernel verifies structural and relational invariants (trees, RBAC policies, ownership graphs) declared in a <code>model</code> block. Anima compiles relational formulas into CNF and checks every bounded instance with its built-in CDCL SAT solver.</p>
+<pre><code class="language-anima"># filesystem.anm: Alloy-style bounded relational model
+entity Dir:  # UML entity used by the Alloy model
+    name: str  # directory name
+    rel subdirs -&gt; 0..* Dir  # association: a Dir has zero or more child Dirs
+
+model FileSystem:  # Alloy-style bounded relational model
+    scope Dir = 3  # check every instance with up to 3 Dirs
+    fact Acyclic: acyclic(Dir.subdirs)  # fact (assumed): no cycles through subdirs
+    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # fact: each Dir has at most one parent (~ = transpose)
+    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # assertion (checked): no Dir is its own descendant (^ = closure)
+    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child
+
+def main() -&gt; int:  # program entry point
+    print("Alloy model verified!")  # only runs after all active kernels pass
+    return 0  # exit status 0 means success</code></pre>
+<pre><code>anima check filesystem.anm
+# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
+# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
+# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
+# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
+# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+      </section>
+
+      <section id="protocols" class="section-block">
+        <h2>8. Distributed Protocols (Protocol BMC Kernel)</h2>
+        <p>The fifth kernel is a bounded model checker for distributed <code>protocol</code> blocks. It explores asynchronous message delivery, drops, reordering, duplication, and crashes up to a depth bound and proves safety invariants across all reachable states.</p>
+<pre><code class="language-anima"># pingpong.anm: distributed protocol checked under asynchronous packet drops
+protocol PingPong:  # distributed protocol for the bounded model checker
+    role Client(1):  # exactly one Client node
+        state phase: int[0..2] = 0  # client progress: 0 idle, 1 waiting, 2 done
+    role Server(1):  # exactly one Server node
+        state seen: int[0..1] = 0  # 1 once the server has seen a Ping
+
+    message Ping(v: int[0..0])  # message type Ping
+    message Pong(v: int[0..0])  # message type Pong
+
+    network: async, drop  # asynchronous network that may drop messages
+    max_inflight: 2  # at most 2 messages in flight
+    bound: 6  # explore executions up to 6 steps
+
+    action Client.send_ping(self):  # client action: send a Ping
+        when self.phase == 0  # enabled only while idle
+        self.phase = 1  # move to waiting
+        send Server[0]: Ping(v=0)  # put a Ping on the network
+
+    action Server.handle_ping(self) on recv Ping(v):  # server action: triggered by receiving a Ping
+        self.seen = 1  # remember that we saw it
+        send Client[0]: Pong(v=0)  # reply with a Pong
+
+    action Client.handle_pong(self) on recv Pong(v):  # client action: triggered by receiving a Pong
+        when self.phase == 1  # only meaningful while waiting
+        self.phase = 2  # finished
+
+    invariant PongRequiresServerSeen:  # safety invariant over all reachable states
+        forall c in Client, s in Server:  # for every client/server pair
+            (c.phase == 2) =&gt; (s.seen == 1)  # a finished client implies the server saw a Ping
+
+def main() -&gt; int:  # program entry point
+    print("Distributed protocol verified!")  # only runs after all active kernels pass
+    return 0  # exit status 0 means success</code></pre>
+<pre><code>anima check pingpong.anm
+# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
+# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
+# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
+# [4/4] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
+# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p>When a file declares both <code>model</code> and <code>protocol</code> blocks, <code>anima check</code> runs all five kernels (<code>[1/5]</code> through <code>[5/5]</code>).</p>
+      </section>
+
       <section id="all-three" class="section-block">
-        <h2>7. All Three Kernels Together: A Verified TCP Connection</h2>
+        <h2>9. Combining Kernels: A Verified TCP Connection</h2>
         <p>Real systems need several proofs at once. This small TCP-style sender (save as <code>tcp.anm</code>) is checked by <strong>SPARK</strong> (bytes in flight never exceed the peer window), <strong>FSP/LTS</strong> (no data before the SYN / SYN-ACK handshake, no deadlock, and every opened connection is closed), and <strong>Petri / WF-Net</strong> (the concurrent send/ACK pipeline always completes and never leaks the socket) in a single <code>anima check</code>.</p>
 <pre><code class="language-anima"># tcp.anm: one TCP-style connection checked by SPARK + FSP/LTS + Petri at once
 type Bytes = int[0..65_535]  # refinement type: a byte count that fits in 16 bits
@@ -409,7 +483,7 @@ anima run tcp.anm
       </section>
 
       <section id="interactive" class="section-block">
-        <h2>8. Interactive: A Verified Elevator (<code>std.io</code>)</h2>
+        <h2>10. Interactive: A Verified Elevator (<code>std.io</code>)</h2>
         <p>Programs read the terminal with <code>std.io</code>: <code>io.prompt(text)</code> and <code>io.read_line()</code> return <code>Result[str, str]</code>, so end of input (Ctrl-D) is an <code>Err</code> the program must handle instead of a crash (see the <a href="./stdlib.html#io">standard library</a>). This elevator (also in the repository as <code>examples/elevator.anm</code>) takes commands like <code>call 7</code>, and three kernels prove the property that matters for an elevator: <strong>the motor never runs with the doors open</strong>.</p>
         <ul>
           <li><strong>SPARK:</strong> the car never leaves floors <code>0..9</code>, both travel loops terminate, every request ends at the requested floor with doors open, and <code>travel</code> can only be called with doors shut.</li>
@@ -607,7 +681,7 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
           <li><strong>FSP/LTS:</strong> write <code>moving = 1</code> under <code>on arrive -&gt; Stopped</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>.</li>
           <li><strong>Petri:</strong> delete <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>: the motor token is leaked.</li>
         </ul>
-        <p>More interactive examples to play in the repository, each checked by all three kernels before it starts:</p>
+        <p>More interactive examples to play in the repository, each checked by SPARK, FSP/LTS, and Petri before it starts (see the <a href="./examples.html">Examples</a> page for all 20 demos):</p>
         <ul>
           <li><code>anima run examples/txn_kv.anm</code>: a transactional key-value REPL (<code>begin</code>, <code>set K V</code>, <code>commit</code>, <code>rollback</code>); staged writes reach the store only on commit (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">details</a>).</li>
           <li><code>anima run examples/blackjack.anm</code>: Blackjack against the dealer; the 2000 chips and 52 cards are conserved and the house can always pay 3:2 (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">details</a>).</li>
@@ -616,62 +690,8 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
         </ul>
       </section>
 
-      <section id="models-protocols" class="section-block">
-        <h2>9. Alloy Relational Models &amp; Distributed Protocols</h2>
-        <p>For structural invariants (trees, RBAC, ownership graphs) use a <code>model</code> block (compiled to CNF and solved by Anima's CDCL SAT solver). For network protocols under packet drops, reordering, duplication, or crashes, use a <code>protocol</code> block.</p>
-<pre><code class="language-anima">entity Dir:  # UML entity used by the Alloy model
-    name: str  # directory name
-    rel subdirs -&gt; 0..* Dir  # association: a Dir has zero or more child Dirs
-
-model FileSystem:  # Alloy-style bounded relational model
-    scope Dir = 3  # check every instance with up to 3 Dirs
-    fact Acyclic: acyclic(Dir.subdirs)  # fact (assumed): no cycles through subdirs
-    fact SingleParent: forall d: Dir =&gt; lone(d.~subdirs)  # fact: each Dir has at most one parent (~ = transpose)
-    assert NoSelfChild: forall d: Dir =&gt; d not in d.^subdirs  # assertion (checked): no Dir is its own descendant (^ = closure)
-    assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child
-
-protocol PingPong:  # distributed protocol for the bounded model checker
-    role Client(1):  # exactly one Client node
-        state phase: int[0..2] = 0  # client progress: 0 idle, 1 waiting, 2 done
-    role Server(1):  # exactly one Server node
-        state seen: int[0..1] = 0  # 1 once the server has seen a Ping
-
-    message Ping(v: int[0..0])  # message type Ping
-    message Pong(v: int[0..0])  # message type Pong
-
-    network: async, drop  # asynchronous network that may drop messages
-    max_inflight: 2  # at most 2 messages in flight
-    bound: 6  # explore executions up to 6 steps
-
-    action Client.send_ping(self):  # client action: send a Ping
-        when self.phase == 0  # enabled only while idle
-        self.phase = 1  # move to waiting
-        send Server[0]: Ping(v=0)  # put a Ping on the network
-
-    action Server.handle_ping(self) on recv Ping(v):  # server action: triggered by receiving a Ping
-        self.seen = 1  # remember that we saw it
-        send Client[0]: Pong(v=0)  # reply with a Pong
-
-    action Client.handle_pong(self) on recv Pong(v):  # client action: triggered by receiving a Pong
-        when self.phase == 1  # only meaningful while waiting
-        self.phase = 2  # finished
-
-    invariant PongRequiresServerSeen:  # safety invariant over all reachable states
-        forall c in Client, s in Server:  # for every client/server pair
-            (c.phase == 2) =&gt; (s.seen == 1)  # a finished client implies the server saw a Ping
-
-def main() -&gt; int:  # program entry point
-    print("Alloy model &amp; distributed protocol verified!")  # only runs after both kernels pass
-    return 0  # exit status 0 means success</code></pre>
-<pre><code>anima check models.anm
-# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
-# [5/5] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
-#       - Protocol PingPong states=6 depth=3/6 exhaustive=true
-# [RESULT] ALL 5 FORMAL VERIFICATION KERNELS PASSED</code></pre>
-      </section>
-
       <section id="modules-tools" class="section-block">
-        <h2>10. Multi-File Modules, UML &amp; Web Studio</h2>
+        <h2>11. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
 <pre><code class="language-anima"># math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # clamp x into [lo, hi]; parameters are refined integers
@@ -704,7 +724,7 @@ anima run --replay trace.json broken.anm</code></pre>
       </section>
 
       <section id="next" class="section-block">
-        <h2>11. Next Steps</h2>
+        <h2>12. Next Steps</h2>
         <div class="cards-grid">
           <div class="card">
             <span class="tag">SYNTAX &amp; KERNELS</span>

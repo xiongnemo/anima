@@ -198,8 +198,24 @@
       const q = searchInput.value.trim().toLowerCase();
       let shown = 0;
       sections.forEach((sec) => {
-        const text = sectionSearchText.get(sec) || '';
-        const match = !q || text.includes(q);
+        const items = sec.hasAttribute('data-filter-items')
+          ? Array.from(sec.querySelectorAll('.card, tbody tr'))
+          : [];
+        let match;
+        if (items.length > 0) {
+          const heading = sec.querySelector('h2');
+          const headingMatch = !q || (heading && heading.textContent.toLowerCase().includes(q));
+          let itemShown = 0;
+          items.forEach((el) => {
+            const elMatch = headingMatch || el.textContent.toLowerCase().includes(q);
+            el.style.display = elMatch ? '' : 'none';
+            if (elMatch) itemShown++;
+          });
+          match = headingMatch || itemShown > 0;
+        } else {
+          const text = sectionSearchText.get(sec) || '';
+          match = !q || text.includes(q);
+        }
         sec.style.display = match ? '' : 'none';
         const link = tocMap.get(sec.id);
         if (link && link.parentElement) {
