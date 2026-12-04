@@ -59,8 +59,8 @@
         <div class="cards-grid">
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
-            <h3>经过验证的电梯</h3>
-            <p>终端交互式电梯控制器（<code>call 7</code>、<code>status</code>、<code>quit</code>）。证明轿厢永不离开 <code>0..9</code> 层、门开着时电机绝不启动，且每次呼叫必然归还电机令牌。</p>
+            <h3>经过验证的三台电梯群控</h3>
+            <p>终端交互式 3 台电梯（<code>E0</code>–<code>E2</code>，<code>0..9</code> 层），支持每层楼按上下外呼（<code>up N</code> / <code>down N</code>）、轿厢内按楼层（<code>go C F</code>）、<code>step</code> / <code>run</code> 与自动客流模拟（<code>auto [N]</code>）。证明所有轿厢永不越界、门开着时电机绝不启动，且每次步进必然归还电机令牌。</p>
             <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">

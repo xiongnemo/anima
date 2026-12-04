@@ -484,7 +484,7 @@ anima run tcp.anm
 
       <section id="interactive" class="section-block">
         <h2>10. 交互式实战：经过验证的电梯（<code>std.io</code>）</h2>
-        <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面这个电梯（仓库中的 <code>examples/elevator.anm</code>）接受 <code>call 7</code> 这样的命令，三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
+        <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面是一个精简的单梯版本，接受 <code>call 7</code> 等命令（仓库中的 <code>examples/elevator.anm</code> 则是完整的 3 台电梯群控，支持每层楼 <code>up</code>/<code>down</code> 外呼、轿厢内 <code>go C F</code> 与 <code>auto</code> 自动模拟），三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
         <ul>
           <li><strong>SPARK：</strong>轿厢永远不会离开 <code>0..9</code> 层，两个移动循环都必然终止，每次呼叫都以停在目标楼层且开门结束，并且只有门关着才能调用 <code>travel</code>。</li>
           <li><strong>FSP/LTS：</strong>控制器不可能在 <code>door == 1</code> 时处于 <code>Moving</code>，每条轨迹都遵循 <code>close &rarr; depart &rarr; arrive &rarr; open</code>，无死锁，且每次出发最终都会开门。</li>
