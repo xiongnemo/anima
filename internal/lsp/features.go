@@ -1662,9 +1662,56 @@ func stmtsMaxLine(stmts []ast.Stmt) int {
 	return maxL
 }
 
+// advanceTripleQuote scans a single line for triple-quoted string transitions,
+// returning the active triple-quote byte (`'"'`, `'\''`, or `0`) at end of line.
+func advanceTripleQuote(line string, inTriple byte) byte {
+	inStr := byte(0)
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inTriple != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if i+2 < len(line) && line[i] == inTriple && line[i+1] == inTriple && line[i+2] == inTriple {
+				extra := 0
+				for extra < 2 && i+3+extra < len(line) && line[i+3+extra] == inTriple {
+					extra++
+				}
+				i += 2 + extra
+				inTriple = 0
+			}
+			continue
+		}
+		if inStr != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if ch == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		if ch == '#' {
+			break
+		}
+		if ch == '"' || ch == '\'' {
+			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
+				inTriple = ch
+				i += 2
+				continue
+			}
+			inStr = ch
+		}
+	}
+	return inTriple
+}
+
 // bodyBlockEndLine1 returns the 1-based last line of a statement block using the first
 // body statement's indentation and the AST's max statement line, so multiline headers
-// (e.g. a `for` header closing at column 0) never truncate the block.
+// (e.g. a `for` header closing at column 0) and outdented multiline strings never
+// truncate the block.
 func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 	if len(body) == 0 {
 		return 0
@@ -1679,7 +1726,13 @@ func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 	if limit > len(lines) || limit <= 0 {
 		limit = len(lines)
 	}
+	inTriple := advanceTripleQuote(lines[firstLine-1], 0)
 	for l := firstLine + 1; l <= limit; l++ {
+		if inTriple != 0 {
+			last = l
+			inTriple = advanceTripleQuote(lines[l-1], inTriple)
+			continue
+		}
 		trimmed := strings.TrimSpace(lines[l-1])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -1688,6 +1741,7 @@ func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 			break
 		}
 		last = l
+		inTriple = advanceTripleQuote(lines[l-1], 0)
 	}
 	if m := stmtsMaxLine(body); m > last {
 		last = m

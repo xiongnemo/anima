@@ -739,4 +739,28 @@ def use_named() -> int:
 	if len(mlFstrEdit.Changes[mlFstrURI]) != 3 {
 		t.Fatalf("expected 3 edits for user (param + 2 multiline f-string interpolations), got %+v", mlFstrEdit.Changes[mlFstrURI])
 	}
+
+	// 12. Outdented multiline string inside a function must not truncate parameter shadow range.
+	outdentPath := filepath.Join(tmp, "ml_outdent.anm")
+	outdentURI := PathToURI(outdentPath)
+	outdentSrc := "def label() -> int:\n" +
+		"    return 1\n\n" +
+		"def use_param(label: int) -> str:\n" +
+		"    return f\"\"\"\n" +
+		"hi\n" +
+		"\"\"\" + f\"{label}\"\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: outdentURI, LanguageID: "anima", Version: 1, Text: outdentSrc},
+	})
+	_ = tc.readDiagnostics()
+	outdentRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: outdentURI},
+		Position:     Position{Line: 0, Character: 5},
+		NewName:      "title",
+	})
+	var outdentEdit WorkspaceEdit
+	decodeResult(t, outdentRen.Result, &outdentEdit)
+	if len(outdentEdit.Changes[outdentURI]) != 1 {
+		t.Fatalf("expected 1 edit for top-level label (must NOT rewrite shadowed param after outdented multiline string), got %+v", outdentEdit.Changes[outdentURI])
+	}
 }
