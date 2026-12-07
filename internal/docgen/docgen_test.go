@@ -112,3 +112,22 @@ def b() -> int:
 		}
 	}
 }
+
+func TestInlineVariantsDoNotInheritTypeDoc(t *testing.T) {
+	src := "## A geometric shape.\ntype Shape = Circle | Dot\n"
+	mod, err := BuildModuleDoc("shape.anm", src)
+	if err != nil {
+		t.Fatalf("BuildModuleDoc failed: %v", err)
+	}
+	if len(mod.Items) != 1 {
+		t.Fatalf("expected 1 item, got %d", len(mod.Items))
+	}
+	if mod.Items[0].Doc != "A geometric shape." {
+		t.Fatalf("expected type doc, got %q", mod.Items[0].Doc)
+	}
+	for _, m := range mod.Items[0].Members {
+		if m.Doc != "" {
+			t.Fatalf("inline variant %s must not inherit parent type doc, got %q", m.Name, m.Doc)
+		}
+	}
+}
