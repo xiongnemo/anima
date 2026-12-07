@@ -1,17 +1,17 @@
-# Mini Redis with 3-Node Raft Replication
-#
-# Demonstrates Anima's 3-core formal verification on a replicated key-value cluster:
-#   1. SPARK + AnimaSMT : verified Raft log indexing/truncation, quorum commit,
-#                         RESP2 parser bounds and loop termination
-#   2. FSP/LTSA & Typestate : ElectionBallot single-leader-per-term model,
-#                         CommitGate mutual exclusion, 0 socket/handle leaks
-#   3. Petri / WF-Net   : 1-safe, sound, L4-live RaftWriteFlow workflow
-#
-# Usage:
-#   anima run examples/mini_redis_raft.anm
-#       (runs an in-process 3-node Raft cluster self-test including leader failover)
-#   anima run examples/mini_redis_raft.anm -- node <id:0|1|2> <resp_port> <raft_p0> <raft_p1> <raft_p2>
-#       (runs one Raft node in a 3-node cluster on 127.0.0.1)
+##! Mini Redis with 3-Node Raft Replication
+##!
+##! Demonstrates Anima's 3-core formal verification on a replicated key-value cluster:
+##!   1. SPARK + AnimaSMT : verified Raft log indexing/truncation, quorum commit,
+##!                         RESP2 parser bounds and loop termination
+##!   2. FSP/LTSA & Typestate : ElectionBallot single-leader-per-term model,
+##!                         CommitGate mutual exclusion, 0 socket/handle leaks
+##!   3. Petri / WF-Net   : 1-safe, sound, L4-live RaftWriteFlow workflow
+##!
+##! Usage:
+##!   anima run examples/mini_redis_raft.anm
+##!       (runs an in-process 3-node Raft cluster self-test including leader failover)
+##!   anima run examples/mini_redis_raft.anm -- node <id:0|1|2> <resp_port> <raft_p0> <raft_p1> <raft_p2>
+##!       (runs one Raft node in a 3-node cluster on 127.0.0.1)
 
 import std.socket as sock
 import std.concurrent as conc
@@ -20,7 +20,7 @@ import std.json as json
 import std.time as time
 import std.cli as cli
 
-# Refined integer types: node ids, Raft terms, log indices and clock values.
+## Refined integer types: node ids, Raft terms, log indices and clock values.
 type ValidPort = int[1..65535]
 type NodeId = int[0..2]
 type TermNum = int[0..1_000_000]
@@ -30,8 +30,8 @@ type ClockMs = int[0..4_000_000_000_000]
 
 # --- Formal concurrency models (FSP/LTSA + Petri WF-Net) ---
 
-# Abstract ballot for one term with two candidates: a candidate needs 2 of the 3 votes
-# to be elected, and at most one leader exists until it steps down.
+## Abstract ballot for one term with two candidates: a candidate needs 2 of the 3 votes
+## to be elected, and at most one leader exists until it steps down.
 monitor ElectionBallot:
     v0: control int[0..2] = 0
     v1: control int[0..2] = 0
@@ -58,7 +58,7 @@ monitor ElectionBallot:
             v0 = 0
             v1 = 0
 
-# Safety property: two elect events never happen without a step_down in between.
+## Safety property: two elect events never happen without a step_down in between.
 property ElectionSafety:
     state ZeroLeaders:
         on elect_n0 -> OneLeader
@@ -66,7 +66,7 @@ property ElectionSafety:
     state OneLeader:
         on step_down -> ZeroLeaders
 
-# FSP/LTS lock that serialises commits to the replicated log.
+## FSP/LTS lock that serialises commits to the replicated log.
 monitor CommitGate:
     locked: control int[0..1] = 0
 
@@ -80,7 +80,7 @@ monitor CommitGate:
         on release -> Unlocked:
             locked = 0
 
-# Safety: acquire and release of the commit lock strictly alternate.
+## Safety: acquire and release of the commit lock strictly alternate.
 property CommitExclusion:
     state Safe:
         on acquire -> InCritical
@@ -90,8 +90,8 @@ property CommitExclusion:
 # Progress: the commit lock is released infinitely often.
 progress MustReleaseCommit = {release}
 
-# Petri/WF-Net for one client write: a follower redirects; the leader waits for a
-# peer quorum under the commit lock while holding a client slot. Proved sound and 1-safe.
+## Petri/WF-Net for one client write: a follower redirects; the leader waits for a
+## peer quorum under the commit lock while holding a client slot. Proved sound and 1-safe.
 workflow RaftWriteFlow(is_leader: bool) -> bool:
     verify: sound, 1_safe
     pool slot: int[0..2] = 2
@@ -117,7 +117,7 @@ workflow RaftWriteFlow(is_leader: bool) -> bool:
     step redirect -> done:
         return False
 
-# Two concurrent writes sharing one CommitGate, model-checked together.
+## Two concurrent writes sharing one CommitGate, model-checked together.
 system RaftClusterModel:
     compose:
         w1: RaftWriteFlow
@@ -129,7 +129,7 @@ system RaftClusterModel:
         satisfies MustReleaseCommit
         ltl: always (w1.acquire -> eventually w1.release)  # LTL: every acquire by w1 is eventually followed by its release
 
-# Environment that can drive the ballot with any event in any order.
+## Environment that can drive the ballot with any event in any order.
 machine Elector:
     state Driving:
         on ballot.vote_n0 -> Driving
@@ -139,7 +139,7 @@ machine Elector:
         on ballot.step_down -> Driving
         on ballot.reset_term -> Driving
 
-# Check ElectionSafety against every order the environment can produce.
+## Check ElectionSafety against every order the environment can produce.
 system RaftElectionModel:
     compose:
         driver: Elector
@@ -148,9 +148,9 @@ system RaftElectionModel:
         deadlock_free
         satisfies ElectionSafety
 
-# Distributed protocol model: three Node processes exchange messages over a network
-# that may drop, duplicate, reorder and crash. The bounded model checker explores
-# every interleaving up to the bounds and proves that one term never has two leaders.
+## Distributed protocol model: three Node processes exchange messages over a network
+## that may drop, duplicate, reorder and crash. The bounded model checker explores
+## every interleaving up to the bounds and proves that one term never has two leaders.
 protocol RaftElection:
     role Node(3):  # three instances; each has the state below and an implicit `id`
         state role: int[0..2] = 0
@@ -209,13 +209,13 @@ protocol RaftElection:
 
 # --- Raft RPC and log entities ---
 
-# One replicated log entry: the term it was created in and the command.
+## One replicated log entry: the term it was created in and the command.
 entity LogEntry:
     term: TermNum
     op: str
     args: list[str]
 
-# Every Raft RPC and client message, carried as JSON over UDP.
+## Every Raft RPC and client message, carried as JSON over UDP.
 entity RaftMsg:
     kind: str
     from_id: NodeId
@@ -233,14 +233,14 @@ entity RaftMsg:
     op: str
     args: list[str]
 
-# A client write waiting for its log entry to commit.
+## A client write waiting for its log entry to commit.
 entity PendingReq:
     log_index: LogIdx
     host: str
     port: ValidPort
     created_ms: ClockMs
 
-# Ports and identity of this node within the 3-node cluster.
+## Ports and identity of this node within the 3-node cluster.
 entity ClusterConfig:
     node_id: NodeId
     resp_port: ValidPort
@@ -253,7 +253,7 @@ entity ClusterConfig:
 
 # --- RESP2 encoding & verified parsing ---
 
-# RESP2 reply encoders.
+## RESP2 reply encoders.
 def resp_simple(msg: str) -> str:
     return f"+{msg}\r\n"
 
@@ -276,7 +276,7 @@ def resp_array(xs: list[str]) -> str:
         out = out + resp_bulk(s)
     return out
 
-# Parser results for lines, integers and complete commands.
+## Parser results for lines, integers and complete commands.
 entity LineResult:
     ok: bool
     text: str
@@ -292,7 +292,7 @@ entity ParseResult:
     next: int[0..1_000_000]
     err: str
 
-# Index of the next CR LF at or after start, or -1.
+## Index of the next CR LF at or after start, or -1.
 def find_crlf(bv: bytes.ByteView, start: int) -> int:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     i = start
@@ -305,7 +305,7 @@ def find_crlf(bv: bytes.ByteView, start: int) -> int:
         i += 1
     return -1
 
-# Read one CRLF-terminated line with proved bounds.
+## Read one CRLF-terminated line with proved bounds.
 def read_line(bv: bytes.ByteView, start: int) -> LineResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -316,7 +316,7 @@ def read_line(bv: bytes.ByteView, start: int) -> LineResult:
         Ok(s) -> return LineResult(ok=True, text=s, next=pos + 2)
         Err(_) -> return LineResult(ok=False, text="", next=0)
 
-# Decimal parsers without overflow.
+## Decimal parsers without overflow.
 def parse_nonneg_int(s: str) -> IntResult:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -365,7 +365,7 @@ def parse_signed_int(s: str) -> Result[int, str]:
         return Ok(-acc)
     return Ok(acc)
 
-# Uppercase ASCII (command names are case-insensitive).
+## Uppercase ASCII (command names are case-insensitive).
 def ascii_upper(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -386,7 +386,7 @@ def ascii_upper(s: str) -> str:
         Ok(u) -> return u
         Err(_) -> return s
 
-# Index of the next LF at or after start, or -1.
+## Index of the next LF at or after start, or -1.
 def find_lf(bv: bytes.ByteView, start: int) -> int:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     i = start
@@ -399,7 +399,7 @@ def find_lf(bv: bytes.ByteView, start: int) -> int:
         i += 1
     return -1
 
-# Value of one hex digit, or -1.
+## Value of one hex digit, or -1.
 def hex_nibble(b: int[0..255]) -> int[-1..15]:  # refined return type: -1 means not a hex digit
     if b >= 48 and b <= 57:
         return b - 48
@@ -409,7 +409,7 @@ def hex_nibble(b: int[0..255]) -> int[-1..15]:  # refined return type: -1 means 
         return b - 87
     return -1
 
-# Parse an inline (telnet-style) command with quoting and escapes.
+## Parse an inline (telnet-style) command with quoting and escapes.
 def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -510,7 +510,7 @@ def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
                 Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
     return ParseResult(ok=True, args=items, next=lf + 1, err="")
 
-# Parse a RESP2 array of bulk strings.
+## Parse a RESP2 array of bulk strings.
 def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -554,7 +554,7 @@ def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
 
 # --- Verified Raft log & quorum helpers ---
 
-# Raft log helpers. Indices are 1-based; SPARK proves every index stays in range.
+## Raft log helpers. Indices are 1-based; SPARK proves every index stays in range.
 def clamp_log_idx(n: int) -> LogIdx:
     if n < 0:
         return 0
@@ -602,7 +602,7 @@ def slice_entries(log: list[LogEntry], from_idx: int, max_batch: int) -> list[Lo
         taken += 1
     return out
 
-# Raft voting rule: the candidate's log must be at least as up to date as ours.
+## Raft voting rule: the candidate's log must be at least as up to date as ours.
 def is_log_up_to_date(my_idx: int, my_term: int, cand_idx: int, cand_term: int) -> bool:
     if cand_term > my_term:
         return True
@@ -610,7 +610,7 @@ def is_log_up_to_date(my_idx: int, my_term: int, cand_idx: int, cand_term: int) 
         return True
     return False
 
-# Current time in ms, clamped into ClockMs.
+## Current time in ms, clamped into ClockMs.
 def clock_ms() -> ClockMs:
     t = time.now_ms()
     if t < 0:
@@ -619,7 +619,7 @@ def clock_ms() -> ClockMs:
         return 4_000_000_000_000
     return t
 
-# Highest index stored on a majority whose entry is from the current term (Raft §5.4.2).
+## Highest index stored on a majority whose entry is from the current term (Raft §5.4.2).
 def quorum_commit_index(log: list[LogEntry], cur_term: TermNum, cur_commit: LogIdx, m0: LogIdx, m1: LogIdx, m2: LogIdx) -> LogIdx:
     n = len(log)
     if n > 1_000_000 or cur_commit >= n:
@@ -641,7 +641,7 @@ def quorum_commit_index(log: list[LogEntry], cur_term: TermNum, cur_commit: LogI
         cand += 1
     return best
 
-# Raft UDP port of a peer.
+## Raft UDP port of a peer.
 def peer_port(cfg: ClusterConfig, id: NodeId) -> ValidPort:
     if id == 0:
         return cfg.raft_p0
@@ -649,12 +649,12 @@ def peer_port(cfg: ClusterConfig, id: NodeId) -> ValidPort:
         return cfg.raft_p1
     return cfg.raft_p2
 
-# Randomised election timeout in 220..475 ms.
+## Randomised election timeout in 220..475 ms.
 def election_timeout_ms() -> int[220..475]:
     r = bytes.random(1).read_u8(0)
     return 220 + r
 
-# Constructors for each Raft message kind.
+## Constructors for each Raft message kind.
 def empty_entries() -> list[LogEntry]:
     xs: list[LogEntry] = []
     return xs
@@ -709,7 +709,7 @@ def make_stop_msg(token: str) -> RaftMsg:
 
 # --- KV State Machine (applied in Raft commit order) ---
 
-# Classify and validate client commands before they enter the log.
+## Classify and validate client commands before they enter the log.
 def is_write_op(op: str) -> bool:
     return op == "SET" or op == "DEL" or op == "INCR" or op == "DECR" or op == "INCRBY" or op == "DECRBY" or op == "MSET" or op == "FLUSHDB"
 
@@ -749,7 +749,7 @@ def validate_write_cmd(op: str, args: list[str]) -> str:
         return resp_err("wrong number of arguments for 'flushdb'")
     return resp_err(f"unknown command '{op}'")
 
-# Apply one committed command to the key-value map.
+## Apply one committed command to the key-value map.
 def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:  # `mut`: the map is changed in place for the caller
     n = len(args)
     if op == "__NOOP__" and n == 0:
@@ -935,7 +935,7 @@ def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:  # `mut`: 
 
 # --- Single-owner Raft node actor ---
 
-# UDP send helpers (sockets are borrowed, not owned).
+## UDP send helpers (sockets are borrowed, not owned).
 def send_raft_msg(udp: sock.UdpSocket, port: ValidPort, token: str, msg: RaftMsg) -> bool:
     signed = msg with {token: token}
     payload = bytes.from_str(json.encode(signed))
@@ -951,7 +951,7 @@ def send_text_reply(udp: sock.UdpSocket, host: str, port: ValidPort, reply: str)
         Ok(_) -> return True
         Err(_) -> return False
 
-# Send AppendEntries with the entries the peer is missing.
+## Send AppendEntries with the entries the peer is missing.
 def send_ae_to_peer(udp: sock.UdpSocket, cfg: ClusterConfig, peer_id: NodeId, term: TermNum, commit_idx: LogIdx, log: list[LogEntry], next_idx: NextIdx) -> bool:
     n = len(log)
     if n > 1_000_000:
@@ -967,7 +967,7 @@ def send_ae_to_peer(udp: sock.UdpSocket, cfg: ClusterConfig, peer_id: NodeId, te
     msg = make_ae(cfg.node_id, term, prev_idx, prev_term, commit_idx, batch)
     return send_raft_msg(udp, peer_port(cfg, peer_id), cfg.cluster_token, msg)
 
-# Follower side: drop conflicting entries after prev_idx and append the new ones.
+## Follower side: drop conflicting entries after prev_idx and append the new ones.
 def merge_entries(log: list[LogEntry], prev_idx: LogIdx, entries: list[LogEntry]) -> list[LogEntry]:
     requires: prev_idx <= len(log)
     out = log
@@ -990,7 +990,7 @@ def merge_entries(log: list[LogEntry], prev_idx: LogIdx, entries: list[LogEntry]
         i += 1
     return out
 
-# Human-readable role.
+## Human-readable role.
 def role_name(role: int) -> str:
     if role == 2:
         return "LEADER"
@@ -998,14 +998,14 @@ def role_name(role: int) -> str:
         return "CANDIDATE"
     return "FOLLOWER"
 
-# Reply with an error to every waiting client (on step-down).
+## Reply with an error to every waiting client (on step-down).
 def fail_all_pending(udp: sock.UdpSocket, pending: list[PendingReq], err_msg: str) -> list[PendingReq]:
     for p in pending:
         _ = send_text_reply(udp, p.host, p.port, resp_err(err_msg))
     empty: list[PendingReq] = []
     return empty
 
-# The complete state of one Raft node.
+## The complete state of one Raft node.
 entity RaftState:
     log: list[LogEntry]
     pending: list[PendingReq]
@@ -1027,7 +1027,7 @@ entity RaftState:
     election_deadline: ClockMs
     last_hb: ClockMs
 
-# Deadline helpers.
+## Deadline helpers.
 def clamp_clock(t: int) -> ClockMs:
     if t < 0:
         return 0
@@ -1038,7 +1038,7 @@ def clamp_clock(t: int) -> ClockMs:
 def next_deadline() -> ClockMs:
     return clamp_clock(clock_ms() + election_timeout_ms())
 
-# Leader: send AppendEntries (heartbeat or entries) to both peers.
+## Leader: send AppendEntries (heartbeat or entries) to both peers.
 def broadcast_ae(udp: sock.UdpSocket, cfg: ClusterConfig, rs: RaftState) -> bool:
     if cfg.node_id != 0:
         _ = send_ae_to_peer(udp, cfg, 0, rs.term, rs.commit_index, rs.log, rs.n0)
@@ -1048,12 +1048,12 @@ def broadcast_ae(udp: sock.UdpSocket, cfg: ClusterConfig, rs: RaftState) -> bool
         _ = send_ae_to_peer(udp, cfg, 2, rs.term, rs.commit_index, rs.log, rs.n2)
     return True
 
-# Become a follower in a newer term.
+## Become a follower in a newer term.
 def step_down(rs: RaftState, udp: sock.UdpSocket, new_term: TermNum) -> RaftState:
     cleared = fail_all_pending(udp, rs.pending, "lost leadership")
     return rs with {term: new_term, role: 0, voted_for: -1, leader_id: -1, pending: cleared}
 
-# RequestVote handlers (receiver and candidate side).
+## RequestVote handlers (receiver and candidate side).
 def handle_rv(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg) -> RaftState:
     cur = rs
     if msg.term > cur.term:
@@ -1115,7 +1115,7 @@ def handle_rvr(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: Raft
         _ = broadcast_ae(udp, cfg, cur)
     return cur
 
-# AppendEntries handlers (follower and leader side).
+## AppendEntries handlers (follower and leader side).
 def handle_ae(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg) -> RaftState:
     cur = rs
     if msg.term > cur.term:
@@ -1206,7 +1206,7 @@ def handle_aer(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: Raft
     _ = send_ae_to_peer(udp, cfg, msg.from_id, rs.term, rs.commit_index, rs.log, next_for_peer)
     return rs with {m0: nm0, m1: nm1, m2: nm2, n0: nn0, n1: nn1, n2: nn2}
 
-# Leader: append a client write to the log; followers redirect.
+## Leader: append a client write to the log; followers redirect.
 def handle_write_cmd(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg, host: str, port: ValidPort) -> RaftState:
     verr = validate_write_cmd(msg.op, msg.args)
     if verr != "":
@@ -1238,7 +1238,7 @@ def handle_write_cmd(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg
     _ = broadcast_ae(udp, cfg, cur)
     return cur
 
-# Apply newly committed entries and answer their clients.
+## Apply newly committed entries and answer their clients.
 def advance_applied(rs: RaftState, udp: sock.UdpSocket, res: str) -> RaftState:
     new_la: LogIdx = rs.last_applied
     if new_la < 1_000_000:
@@ -1251,7 +1251,7 @@ def advance_applied(rs: RaftState, udp: sock.UdpSocket, res: str) -> RaftState:
             kept = kept.append(p)
     return rs with {last_applied: new_la, pending: kept}
 
-# Election timeout and heartbeat timer.
+## Election timeout and heartbeat timer.
 def tick_timers(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig) -> RaftState:
     now = clock_ms()
     cur = rs
@@ -1290,7 +1290,7 @@ def tick_timers(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig) -> RaftS
             _ = send_raft_msg(udp, peer_port(cfg, 2), cfg.cluster_token, rv)
     return cur
 
-# Route one decoded message to its handler.
+## Route one decoded message to its handler.
 def dispatch_raft_msg(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, msg: RaftMsg, host: str, port: int[0..65535]) -> RaftState:
     if msg.token == cfg.cluster_token:
         if msg.kind == "RV":
@@ -1309,7 +1309,7 @@ def dispatch_raft_msg(rs: RaftState, udp: sock.UdpSocket, cfg: ClusterConfig, ms
         return handle_write_cmd(rs, udp, cfg, msg, host, port)
     return rs
 
-# Decode a datagram into a RaftMsg, or None if it is malformed.
+## Decode a datagram into a RaftMsg, or None if it is malformed.
 def decode_raft_msg(data: bytes.ByteView) -> Option[RaftMsg]:
     match data.to_str():
         Ok(txt) ->
@@ -1319,7 +1319,7 @@ def decode_raft_msg(data: bytes.ByteView) -> Option[RaftMsg]:
         Err(_) ->
             return None
 
-# Raft event loop: owns the UDP socket and all Raft state.
+## Raft event loop: owns the UDP socket and all Raft state.
 def raft_node_loop(own udp: sock.UdpSocket, cfg: ClusterConfig) -> int:  # `own`: the loop must close udp before returning
     kv: map[str, str] = {}
     now0 = clock_ms()
@@ -1363,7 +1363,7 @@ def raft_node_loop(own udp: sock.UdpSocket, cfg: ClusterConfig) -> int:  # `own`
 
 # --- RESP2 TCP front-end forwarding to the local Raft actor ---
 
-# Validate UTF-8 before accepting client data.
+## Validate UTF-8 before accepting client data.
 def is_valid_utf8(s: str) -> bool:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -1406,7 +1406,7 @@ def is_valid_utf8(s: str) -> bool:
             return False
     return True
 
-# Forward a client command to the local Raft node and wait for its reply.
+## Forward a client command to the local Raft node and wait for its reply.
 def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -> str:
     if len(args) == 0:
         return resp_err("empty command")
@@ -1473,7 +1473,7 @@ def dispatch_to_raft(raft_port: ValidPort, client_token: str, args: list[str]) -
         Err(_) ->
             return resp_err("client socket failed")
 
-# Fast path for a raw "PING"/"ECHO" without RESP framing.
+## Fast path for a raw "PING"/"ECHO" without RESP framing.
 entity RawEchoResult:
     matched: bool
     payload: bytes.ByteView
@@ -1512,7 +1512,7 @@ def try_parse_raw_echo(bv: bytes.ByteView, start: int) -> RawEchoResult:
         return RawEchoResult(matched=False, payload=empty, next=0)
     return RawEchoResult(matched=True, payload=bv.slice(bl.next, bl.next + blen.val), next=bl.next + blen.val + 2)
 
-# Process every complete command in the connection buffer.
+## Process every complete command in the connection buffer.
 entity DrainResult:
     ok: bool
     pos: int[0..1_000_000]
@@ -1563,7 +1563,7 @@ def drain_buffer(conn: sock.TcpStream, raft_port: ValidPort, client_token: str, 
                 return DrainResult(ok=False, pos=pos, count=done)
     return DrainResult(ok=True, pos=pos, count=done)
 
-# Read-dispatch-reply loop for one client connection.
+## Read-dispatch-reply loop for one client connection.
 def serve_conn_loop(conn: sock.TcpStream, raft_port: ValidPort, client_token: str) -> int:
     buf = bytes.from_str("")
     handled = 0
@@ -1591,13 +1591,13 @@ def serve_conn_loop(conn: sock.TcpStream, raft_port: ValidPort, client_token: st
                 alive = False
     return handled
 
-# Per-connection worker: owns the connection and closes it.
+## Per-connection worker: owns the connection and closes it.
 def handle_client(own conn: sock.TcpStream, raft_port: ValidPort, client_token: str) -> int:
     n = serve_conn_loop(conn, raft_port, client_token)
     conn.close()
     return n
 
-# Ask the local Raft loop to stop.
+## Ask the local Raft loop to stop.
 def send_stop_to_raft(raft_port: ValidPort, stop_token: str) -> bool:
     match sock.bind_udp("127.0.0.1", 0):
         Ok(u) ->
@@ -1613,7 +1613,7 @@ def send_stop_to_raft(raft_port: ValidPort, stop_token: str) -> bool:
         Err(_) ->
             return False
 
-# Accept loop: owns the listener and starts one worker per client.
+## Accept loop: owns the listener and starts one worker per client.
 def serve_node_until_stop(own ln: sock.TcpListener, raft_port: ValidPort, client_token: str, stop_flag: conc.Mutex[bool]) -> int:
     workers = conc.ThreadPool(workers=4, queue_cap=32)
     accepted = 0
@@ -1629,7 +1629,7 @@ def serve_node_until_stop(own ln: sock.TcpListener, raft_port: ValidPort, client
     ln.close()
     return accepted
 
-# Run one real node: Raft loop plus RESP2 listener.
+## Run one real node: Raft loop plus RESP2 listener.
 def run_standalone_node(cfg: ClusterConfig) -> int:
     match sock.bind_udp("127.0.0.1", peer_port(cfg, cfg.node_id)):
         Ok(udp) ->
@@ -1653,7 +1653,7 @@ def run_standalone_node(cfg: ClusterConfig) -> int:
 
 # --- RESP2 test client helpers ---
 
-# Test client: send one RESP2 command and read the reply.
+## Test client: send one RESP2 command and read the reply.
 def resp_cmd(port: ValidPort, args: list[str]) -> Result[str, str]:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -1666,7 +1666,7 @@ def resp_cmd(port: ValidPort, args: list[str]) -> Result[str, str]:
         Err(e) ->
             return Err(e)
 
-# String prefix test.
+## String prefix test.
 def starts_with(s: str, prefix: str) -> bool:
     bs = bytes.from_str(s)
     bp = bytes.from_str(prefix)
@@ -1683,7 +1683,7 @@ def starts_with(s: str, prefix: str) -> bool:
         i += 1
     return True
 
-# Find which node is currently leader.
+## Find which node is currently leader.
 def find_leader_port(p0: ValidPort, p1: ValidPort, p2: ValidPort, skip_id: int) -> int:
     tries = 0
     while tries < 40:
@@ -1711,7 +1711,7 @@ def find_leader_port(p0: ValidPort, p1: ValidPort, p2: ValidPort, skip_id: int) 
         tries += 1
     return -1
 
-# Poll until a key is replicated to a node.
+## Poll until a key is replicated to a node.
 def wait_for_key(port: ValidPort, key: str, want: str) -> bool:
     tries = 0
     while tries < 40:
@@ -1726,7 +1726,7 @@ def wait_for_key(port: ValidPort, key: str, want: str) -> bool:
         tries += 1
     return False
 
-# RESP port of a node id.
+## RESP port of a node id.
 def port_by_id(id: int, p0: ValidPort, p1: ValidPort, p2: ValidPort) -> ValidPort:
     if id == 0:
         return p0
@@ -1734,8 +1734,8 @@ def port_by_id(id: int, p0: ValidPort, p1: ValidPort, p2: ValidPort) -> ValidPor
         return p1
     return p2
 
-# Start a 3-node cluster in-process, write through the leader, kill it, and check
-# that a new leader is elected and no committed write is lost.
+## Start a 3-node cluster in-process, write through the leader, kill it, and check
+## that a new leader is elected and no committed write is lost.
 def self_test() -> int:
     # Exercise verified workflow on both paths
     w_lead = run_workflow RaftWriteFlow(True)
@@ -1926,14 +1926,14 @@ def self_test() -> int:
             print(f"bind u0 error: {e}")
             return 1
 
-# Parse a port command-line argument.
+## Parse a port command-line argument.
 def parse_port_arg(s: str) -> Result[ValidPort, str]:
     ir = parse_nonneg_int(s)
     if not ir.ok or ir.val < 1 or ir.val > 65535:
         return Err(f"invalid port: {s}")
     return Ok(ir.val)
 
-# No arguments: self-test. `-- node ID RESP_PORT P0 P1 P2` runs one real node.
+## No arguments: self-test. `-- node ID RESP_PORT P0 P1 P2` runs one real node.
 def main() -> int:
     args = cli.args()
     if len(args) >= 7 and args[1] == "node":

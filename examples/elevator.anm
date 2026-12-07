@@ -1,15 +1,15 @@
-# Interactive multi-car elevator bank (3 cars, floors 0..9): press hall UP/DOWN
-# buttons on any floor, press cabin floor buttons inside any car, step one tick
-# at a time, or watch `auto` simulate live passenger traffic—verified by three
-# independent formal kernels before a single line executes.
-#
-#   anima run examples/elevator.anm        # play on the bytecode VM
-#   anima build -o elevator examples/elevator.anm && ./elevator
-#
-# SPARK proves every car stays in floors 0..9, hall UP never fires on floor 9,
-# hall DOWN never fires on floor 0, every move requires doors shut, and all
-# loops terminate; FSP/LTS proves the door/motor interlock and liveness;
-# Petri/WF-Net proves every tick workflow completes without leaking the motor.
+##! Interactive multi-car elevator bank (3 cars, floors 0..9): press hall UP/DOWN
+##! buttons on any floor, press cabin floor buttons inside any car, step one tick
+##! at a time, or watch `auto` simulate live passenger traffic—verified by three
+##! independent formal kernels before a single line executes.
+##!
+##!   anima run examples/elevator.anm        # play on the bytecode VM
+##!   anima build -o elevator examples/elevator.anm && ./elevator
+##!
+##! SPARK proves every car stays in floors 0..9, hall UP never fires on floor 9,
+##! hall DOWN never fires on floor 0, every move requires doors shut, and all
+##! loops terminate; FSP/LTS proves the door/motor interlock and liveness;
+##! Petri/WF-Net proves every tick workflow completes without leaking the motor.
 import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
 
 type Floor = int[0..9]  # refinement type: floors 0..9
@@ -18,8 +18,8 @@ type Bit = int[0..1]  # 0 = off/shut, 1 = on/open
 type Dir = int[-1..1]  # -1 = down, 0 = idle, 1 = up
 type Seed = int[0..65_535]  # deterministic LCG seed for `auto` traffic
 
-# Single entity holding the entire elevator bank so SPARK preserves every
-# structural invariant across sequential `mut` calls.
+## Single entity holding the entire elevator bank so SPARK preserves every
+## structural invariant across sequential `mut` calls.
 entity Bank:
     floors: list[Floor]  # len 3: current floor of E0, E1, E2
     doors: list[Bit]  # len 3: 0 = shut, 1 = open
@@ -34,7 +34,7 @@ entity Bank:
     invariant: len(floors) == 3 and len(doors) == 3 and len(dirs) == 3
     invariant: len(hall_up) == 10 and len(hall_dn) == 10 and len(cabin) == 30 and len(picked_dir) == 3
 
-# Build the initial bank: E0 at floor 0, E1 at floor 4, E2 at floor 9, doors open.
+## Build the initial bank: E0 at floor 0, E1 at floor 4, E2 at floor 9, doors open.
 def new_bank() -> Bank:
     floors: list[Floor] = [0, 4, 9]
     doors: list[Bit] = [1, 1, 1]
@@ -60,7 +60,7 @@ def new_bank() -> Bank:
         seed=42137
     )
 
-# Deterministic LCG step (small 16-bit modulus so SPARK proves bounds linearly).
+## Deterministic LCG step (small 16-bit modulus so SPARK proves bounds linearly).
 def next_rand(mut b: Bank) -> int[0..99]:
     nxt = (b.seed * 25_173 + 13_849) % 65_536
     if nxt >= 0 and nxt <= 65_535:
@@ -72,29 +72,29 @@ def next_rand(mut b: Bank) -> int[0..99]:
         return out
     return 0
 
-# Press the hall UP button on floor f (0..8; floor 9 has no UP button).
+## Press the hall UP button on floor f (0..8; floor 9 has no UP button).
 def press_up(mut b: Bank, f: int[0..8]):
     b.hall_up[f] = 1
 
-# Press the hall DOWN button on floor f (1..9; floor 0 has no DOWN button).
+## Press the hall DOWN button on floor f (1..9; floor 0 has no DOWN button).
 def press_down(mut b: Bank, f: int[1..9]):
     b.hall_dn[f] = 1
 
-# Press a destination floor button inside car c.
+## Press a destination floor button inside car c.
 def press_cabin(mut b: Bank, c: CarId, f: Floor):
     idx = c * 10 + f
     b.cabin[idx] = 1
 
-# Shut car c's doors without moving it.
+## Shut car c's doors without moving it.
 def close_door(mut b: Bank, c: CarId):
     b.doors[c] = 0
 
-# Open car c's doors at its current floor.
+## Open car c's doors at its current floor.
 def open_door(mut b: Bank, c: CarId):
     b.doors[c] = 1
 
-# Compute the next floor for one step of travel. SPARK statically enforces the
-# interlock precondition: the motor may only step when `door == 0`.
+## Compute the next floor for one step of travel. SPARK statically enforces the
+## interlock precondition: the motor may only step when `door == 0`.
 def step_floor(cur: Floor, door: Bit, d: Dir) -> Floor:
     requires: door == 0
     requires: (d == 1 and cur < 9) or (d == -1 and cur > 0)
@@ -103,7 +103,7 @@ def step_floor(cur: Floor, door: Bit, d: Dir) -> Floor:
         return cur + 1
     return cur - 1
 
-# Move car c by one floor in direction d (-1 or 1).
+## Move car c by one floor in direction d (-1 or 1).
 def move_car(mut b: Bank, c: CarId, cur: Floor, door: Bit, d: Dir):
     requires: door == 0
     requires: (d == 1 and cur < 9) or (d == -1 and cur > 0)
@@ -111,13 +111,13 @@ def move_car(mut b: Bank, c: CarId, cur: Floor, door: Bit, d: Dir):
     b.floors[c] = nf
     b.dirs[c] = d
 
-# Absolute distance between two floors.
+## Absolute distance between two floors.
 def dist(a: Floor, b: Floor) -> int[0..9]:
     if a >= b:
         return a - b
     return b - a
 
-# True if any hall or cabin request is currently pending anywhere in the bank.
+## True if any hall or cabin request is currently pending anywhere in the bank.
 def has_any_request(b: Bank) -> bool:
     f = 0
     while f <= 9:
@@ -135,7 +135,7 @@ def has_any_request(b: Bank) -> bool:
         i = i + 1
     return False
 
-# True if car c has any cabin button pressed.
+## True if car c has any cabin button pressed.
 def car_has_cabin(b: Bank, c: CarId) -> bool:
     f = 0
     while f <= 9:
@@ -146,7 +146,7 @@ def car_has_cabin(b: Bank, c: CarId) -> bool:
         f = f + 1
     return False
 
-# Return the car id (0..2) closest to floor f (tie-break by lowest car id).
+## Return the car id (0..2) closest to floor f (tie-break by lowest car id).
 def nearest_car(b: Bank, f: Floor) -> CarId:
     d0 = dist(b.floors[0], f)
     d1 = dist(b.floors[1], f)
@@ -157,9 +157,9 @@ def nearest_car(b: Bank, f: Floor) -> CarId:
         return 1
     return 2
 
-# Pick the next target floor for car c, or -1 if car c has no work.
-# Prefers its own cabin buttons (LOOK in current direction first), then hall
-# calls for which car c is the closest car (or any hall call if idle).
+## Pick the next target floor for car c, or -1 if car c has no work.
+## Prefers its own cabin buttons (LOOK in current direction first), then hall
+## calls for which car c is the closest car (or any hall call if idle).
 def pick_target(b: Bank, c: CarId) -> int[-1..9]:
     cur = b.floors[c]
     d = b.dirs[c]
@@ -209,7 +209,7 @@ def pick_target(b: Bank, c: CarId) -> int[-1..9]:
         f = f + 1
     return best
 
-# Advance one simulation tick across all 3 cars. Returns how many cars acted.
+## Advance one simulation tick across all 3 cars. Returns how many cars acted.
 def step_bank(mut b: Bank) -> int[0..3]:
     acted: int[0..3] = 0
     b.picked_dir[0] = 0
@@ -268,8 +268,8 @@ def step_bank(mut b: Bank) -> int[0..3]:
         b.ticks = b.ticks + 1
     return acted
 
-# FSP/LTS model of a car's door/motor interlock. `control` variables are part of
-# the model state; every state invariant is checked in every reachable state.
+## FSP/LTS model of a car's door/motor interlock. `control` variables are part of
+## the model state; every state invariant is checked in every reachable state.
 monitor Elevator:
     door: control int[0..1] = 1  # parked with doors open
     moving: control int[0..1] = 0
@@ -291,7 +291,7 @@ monitor Elevator:
         on open -> DoorsOpen:
             door = 1
 
-# Safety property: the only legal orders of door and motor events.
+## Safety property: the only legal orders of door and motor events.
 property DoorInterlock:
     state Open:
         on close -> Shut
@@ -302,8 +302,8 @@ property DoorInterlock:
     state Arrived:
         on open -> Open
 
-# Petri/WF-Net for one verified bank tick. The drive motor pool has 1 token:
-# the drive branch must acquire it before moving and release it on every path.
+## Petri/WF-Net for one verified bank tick. The drive motor pool has 1 token:
+## the drive branch must acquire it before moving and release it on every path.
 workflow Tick(mut b: Bank) -> int[0..3]:
     verify: sound, 1_safe  # always completes; no place ever holds two tokens
     pool motor: int[0..1] = 1  # shared drive-interlock token
@@ -332,7 +332,7 @@ workflow Tick(mut b: Bank) -> int[0..3]:
     step idle_tick -> done:
         return step_bank(mut b)
 
-# Compose the workflow with the monitor and model-check the whole controller.
+## Compose the workflow with the monitor and model-check the whole controller.
 system Controller:
     compose:
         req: Tick
@@ -342,7 +342,7 @@ system Controller:
         satisfies DoorInterlock
         ltl: always (depart -> eventually open)
 
-# Format pressed buttons in a 10-floor bit slice [offset..offset+9].
+## Format pressed buttons in a 10-floor bit slice [offset..offset+9].
 def fmt_buttons(bits: list[Bit], offset: int[0..20]) -> str:
     requires: len(bits) >= offset + 10
     out = ""
@@ -379,7 +379,7 @@ def print_status(b: Bank):
         print(f"  E{c}: floor {fl} [{door_s}] {dir_s}  cabin:[{cab_s}]")
         c = c + 1
 
-# Run ticks until all requests are served or max_steps ticks elapse.
+## Run ticks until all requests are served or max_steps ticks elapse.
 def run_until_idle(mut b: Bank, max_steps: int[1..200]):
     k = 0
     while k < max_steps and has_any_request(b):
@@ -390,7 +390,7 @@ def run_until_idle(mut b: Bank, max_steps: int[1..200]):
         _ = run_workflow Tick(mut b)
         k = k + 1
 
-# Riders who just boarded from a hall call press a destination floor in that car.
+## Riders who just boarded from a hall call press a destination floor in that car.
 def auto_board_riders(mut b: Bank):
     c = 0
     while c < 3:
@@ -420,8 +420,8 @@ def auto_board_riders(mut b: Bank):
             print(f"  [auto] rider boards E{c} at floor {cur} -> presses {dest}")
         c = c + 1
 
-# Auto-run simulation: generates deterministic hall UP/DOWN calls and cabin
-# destination presses when riders board, then drains all remaining trips.
+## Auto-run simulation: generates deterministic hall UP/DOWN calls and cabin
+## destination presses when riders board, then drains all remaining trips.
 def auto_sim(mut b: Bank, rounds: int[1..50]):
     print(f"  [auto] simulating {rounds} ticks of hall + cabin traffic...")
     r = 0
@@ -460,7 +460,7 @@ def auto_sim(mut b: Bank, rounds: int[1..50]):
         d = d + 1
     print_status(b)
 
-# Parse `<prefix> <0..9>` into a floor; -1 otherwise.
+## Parse `<prefix> <0..9>` into a floor; -1 otherwise.
 def parse_prefixed_floor(line: str, prefix: str) -> int[-1..9]:
     f = 0
     while f <= 9:
@@ -471,7 +471,7 @@ def parse_prefixed_floor(line: str, prefix: str) -> int[-1..9]:
         f = f + 1
     return -1
 
-# Parse `go <car 0..2> <floor 0..9>` into car * 10 + floor; -1 otherwise.
+## Parse `go <car 0..2> <floor 0..9>` into car * 10 + floor; -1 otherwise.
 def parse_go(line: str) -> int[-1..29]:
     c = 0
     while c < 3:
@@ -487,7 +487,7 @@ def parse_go(line: str) -> int[-1..29]:
         c = c + 1
     return -1
 
-# Parse `auto` (default 12) or `auto <1..50>`; -1 if not an auto command.
+## Parse `auto` (default 12) or `auto <1..50>`; -1 if not an auto command.
 def parse_auto(line: str) -> int[-1..50]:
     if line == "auto":
         return 12

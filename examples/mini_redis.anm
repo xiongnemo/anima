@@ -1,36 +1,36 @@
-# Mini Redis: a concurrent RESP2 key-value store with verified framing,
-# command execution, and connection ownership.
-#
-# What Anima proves statically (all three kernels):
-#   - Contract kernel (SPARK): every ByteView read and slice in the RESP2
-#     parser is inside the received buffer; every parser loop terminates
-#     (`decreases`); every port, receive size, and thread-pool bound is in
-#     range; Store invariants hold across every state transition.
-#   - Ownership & typestate kernel (FSP/LTS): every TcpListener, TcpStream,
-#     and ThreadPool is closed / shut down on every path, moved cleanly to
-#     worker threads via `own`, and never used after close or with `?`.
-#   - Concurrency & workflow kernels (LTS + Petri): the StoreGate monitor
-#     serialises every client command, and the RequestFlow workflow is sound,
-#     1-safe, and never executes a store operation without holding StoreGate.
-#
-# Usage:
-#   anima run examples/mini_redis.anm                     # self-test (concurrent clients)
-#   anima run examples/mini_redis.anm -- server HOST PORT # run standalone RESP2 server
-#   anima run examples/mini_redis.anm -- client HOST PORT # run smoke client against server
+##! Mini Redis: a concurrent RESP2 key-value store with verified framing,
+##! command execution, and connection ownership.
+##!
+##! What Anima proves statically (all three kernels):
+##!   - Contract kernel (SPARK): every ByteView read and slice in the RESP2
+##!     parser is inside the received buffer; every parser loop terminates
+##!     (`decreases`); every port, receive size, and thread-pool bound is in
+##!     range; Store invariants hold across every state transition.
+##!   - Ownership & typestate kernel (FSP/LTS): every TcpListener, TcpStream,
+##!     and ThreadPool is closed / shut down on every path, moved cleanly to
+##!     worker threads via `own`, and never used after close or with `?`.
+##!   - Concurrency & workflow kernels (LTS + Petri): the StoreGate monitor
+##!     serialises every client command, and the RequestFlow workflow is sound,
+##!     1-safe, and never executes a store operation without holding StoreGate.
+##!
+##! Usage:
+##!   anima run examples/mini_redis.anm                     # self-test (concurrent clients)
+##!   anima run examples/mini_redis.anm -- server HOST PORT # run standalone RESP2 server
+##!   anima run examples/mini_redis.anm -- client HOST PORT # run smoke client against server
 
 import std.bytes as bytes
 import std.cli as cli
 import std.concurrent as conc
 import std.socket as sock
 
-# Refined integer types for ports and non-negative counters.
+## Refined integer types for ports and non-negative counters.
 type PortNum = int[0..65535]
 type ValidPort = int[1..65535]
 type NonNeg = int[0..1_000_000_000]
 
 # --- Formal concurrency model: StoreGate + RequestFlow ---
 
-# FSP/LTS lock that serialises every command against the store.
+## FSP/LTS lock that serialises every command against the store.
 monitor StoreGate:
     locked: control int[0..1] = 0
 
@@ -44,7 +44,7 @@ monitor StoreGate:
         on release -> Unlocked:
             locked = 0
 
-# Safety: acquire and release of the store lock strictly alternate.
+## Safety: acquire and release of the store lock strictly alternate.
 property MutualExclusion:
     state Safe:
         on acquire -> InCritical
@@ -54,8 +54,8 @@ property MutualExclusion:
 # Progress: the store lock is released infinitely often.
 progress MustReleaseGate = {release}
 
-# Petri/WF-Net for one request: parse, then execute under StoreGate while holding
-# a worker slot, or reply with an error. Proved sound and 1-safe.
+## Petri/WF-Net for one request: parse, then execute under StoreGate while holding
+## a worker slot, or reply with an error. Proved sound and 1-safe.
 workflow RequestFlow(valid: bool) -> bool:
     verify: sound, 1_safe
     pool slot: int[0..2] = 2  # counting resource: every acquire must be released
@@ -81,7 +81,7 @@ workflow RequestFlow(valid: bool) -> bool:
     step reject_req -> done:
         return False
 
-# Two concurrent request workflows sharing one StoreGate, model-checked together.
+## Two concurrent request workflows sharing one StoreGate, model-checked together.
 system MiniRedisModel:
     compose:
         worker1: RequestFlow
@@ -95,7 +95,7 @@ system MiniRedisModel:
 
 # --- Store command message ---
 
-# A message to the store actor: an operation plus the channel to reply on.
+## A message to the store actor: an operation plus the channel to reply on.
 entity Command:
     is_stop: bool
     op: str
@@ -104,7 +104,7 @@ entity Command:
 
 # --- RESP2 encoding ---
 
-# RESP2 encoders: simple string, error, integer, nil, bulk string and array.
+## RESP2 encoders: simple string, error, integer, nil, bulk string and array.
 def resp_simple(msg: str) -> str:
     return f"+{msg}\r\n"
 
@@ -129,7 +129,7 @@ def resp_array(xs: list[str]) -> str:
 
 # --- RESP2 parsing (verified bounds + termination) ---
 
-# Parser results: each carries `ok` and the offset of the next unread byte.
+## Parser results: each carries `ok` and the offset of the next unread byte.
 entity LineResult:
     ok: bool
     text: str
@@ -145,7 +145,7 @@ entity ParseResult:
     next: int[0..1_000_000]
     err: str
 
-# Index of the next "\r\n" at or after start, or -1.
+## Index of the next "\r\n" at or after start, or -1.
 def find_crlf(bv: bytes.ByteView, start: int) -> int:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000  # precondition: lets SPARK prove every read below is in bounds
     i = start
@@ -158,7 +158,7 @@ def find_crlf(bv: bytes.ByteView, start: int) -> int:
         i += 1
     return -1
 
-# Read one CRLF-terminated line as text.
+## Read one CRLF-terminated line as text.
 def read_line(bv: bytes.ByteView, start: int) -> LineResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -169,7 +169,7 @@ def read_line(bv: bytes.ByteView, start: int) -> LineResult:
         Ok(s) -> return LineResult(ok=True, text=s, next=pos + 2)
         Err(_) -> return LineResult(ok=False, text="", next=0)
 
-# Parse a small non-negative decimal (at most 6 digits) without overflow.
+## Parse a small non-negative decimal (at most 6 digits) without overflow.
 def parse_nonneg_int(s: str) -> IntResult:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -190,7 +190,7 @@ def parse_nonneg_int(s: str) -> IntResult:
         i += 1
     return IntResult(ok=True, val=acc)
 
-# Parse a signed decimal for INCRBY/DECRBY; the length cap rules out overflow.
+## Parse a signed decimal for INCRBY/DECRBY; the length cap rules out overflow.
 def parse_signed_int(s: str) -> Result[int, str]:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -219,7 +219,7 @@ def parse_signed_int(s: str) -> Result[int, str]:
         return Ok(-acc)
     return Ok(acc)
 
-# Uppercase an ASCII command name (max 32 bytes) for case-insensitive matching.
+## Uppercase an ASCII command name (max 32 bytes) for case-insensitive matching.
 def ascii_upper(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -240,7 +240,7 @@ def ascii_upper(s: str) -> str:
         Ok(u) -> return u
         Err(_) -> return s
 
-# Index of the next "\n" at or after start, or -1 (inline commands).
+## Index of the next "\n" at or after start, or -1 (inline commands).
 def find_lf(bv: bytes.ByteView, start: int) -> int:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     i = start
@@ -253,7 +253,7 @@ def find_lf(bv: bytes.ByteView, start: int) -> int:
         i += 1
     return -1
 
-# Value of one hex digit, or -1 (used for "\xHH" escapes in inline commands).
+## Value of one hex digit, or -1 (used for "\xHH" escapes in inline commands).
 def hex_nibble(b: int[0..255]) -> int[-1..15]:  # the refined return type documents the -1 sentinel
     if b >= 48 and b <= 57:
         return b - 48
@@ -263,7 +263,7 @@ def hex_nibble(b: int[0..255]) -> int[-1..15]:  # the refined return type docume
         return b - 87
     return -1
 
-# Parse a telnet-style inline command line with quoting and escapes.
+## Parse a telnet-style inline command line with quoting and escapes.
 def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -364,7 +364,7 @@ def parse_inline_command(bv: bytes.ByteView, start: int) -> ParseResult:
                 Err(_) -> return ParseResult(ok=False, args=[], next=0, err="invalid inline string")
     return ParseResult(ok=True, args=items, next=lf + 1, err="")
 
-# Parse one RESP2 array of bulk strings ("*N\r\n$len\r\n...").
+## Parse one RESP2 array of bulk strings ("*N\r\n$len\r\n...").
 def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     n = bv.len()
@@ -408,7 +408,7 @@ def parse_resp_array(bv: bytes.ByteView, start: int) -> ParseResult:
 
 # --- Command execution (single-owner store actor) ---
 
-# Execute one command against the key-value map and return the RESP2 reply.
+## Execute one command against the key-value map and return the RESP2 reply.
 def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:  # `mut`: the caller's map is modified in place
     n = len(args)
     if op == "PING":
@@ -590,8 +590,8 @@ def apply_command(mut kv: map[str, str], op: str, args: list[str]) -> str:  # `m
         return resp_err("wrong number of arguments for 'flushdb'")
     return resp_err(f"unknown command '{op}'")
 
-# Actor that owns the key-value map: it handles commands from the channel one
-# at a time, so the map is never touched concurrently.
+## Actor that owns the key-value map: it handles commands from the channel one
+## at a time, so the map is never touched concurrently.
 def store_actor(ch: conc.Channel[Command]) -> int:
     kv: map[str, str] = {}
     ops: int[0..1_000_000_000] = 0
@@ -611,7 +611,7 @@ def store_actor(ch: conc.Channel[Command]) -> int:
                 done = True
     return ops
 
-# Send one command to the store actor and wait for its reply on a private channel.
+## Send one command to the store actor and wait for its reply on a private channel.
 def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
     if len(args) == 0:
         return resp_err("empty command")
@@ -631,14 +631,14 @@ def dispatch(store_ch: conc.Channel[Command], args: list[str]) -> str:
 
 # --- Connection handler ---
 
-# Result of the binary-safe ECHO fast path.
+## Result of the binary-safe ECHO fast path.
 entity RawEchoResult:
     matched: bool
     payload: bytes.ByteView
     next: int[0..1_000_000]
 
-# Recognise "*2 $4 ECHO $len payload" exactly and return the payload as raw bytes,
-# so ECHO works for non-UTF-8 data.
+## Recognise "*2 $4 ECHO $len payload" exactly and return the payload as raw bytes,
+## so ECHO works for non-UTF-8 data.
 def try_parse_raw_echo(bv: bytes.ByteView, start: int) -> RawEchoResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 1_000_000
     empty = bytes.from_str("")
@@ -672,13 +672,13 @@ def try_parse_raw_echo(bv: bytes.ByteView, start: int) -> RawEchoResult:
         return RawEchoResult(matched=False, payload=empty, next=0)
     return RawEchoResult(matched=True, payload=bv.slice(bl.next, bl.next + blen.val), next=bl.next + blen.val + 2)
 
-# How much of the receive buffer was consumed, and whether the connection is still open.
+## How much of the receive buffer was consumed, and whether the connection is still open.
 entity DrainResult:
     alive: bool
     handled: int[0..1_000_000]
     pos: int[0..1_000_000]
 
-# Execute every complete command in the buffer and write all replies back.
+## Execute every complete command in the buffer and write all replies back.
 def drain_buffer(conn: sock.TcpStream, store_ch: conc.Channel[Command], bv: bytes.ByteView) -> DrainResult:
     requires: bv.len() <= 1_000_000
     n = bv.len()
@@ -728,7 +728,7 @@ def drain_buffer(conn: sock.TcpStream, store_ch: conc.Channel[Command], bv: byte
             Err(_) -> return DrainResult(alive=False, handled=handled, pos=pos)
     return DrainResult(alive=True, handled=handled, pos=pos)
 
-# Read chunks until the peer closes, keeping any partial command for the next read.
+## Read chunks until the peer closes, keeping any partial command for the next read.
 def serve_conn_loop(conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> int:
     buf = bytes.from_str("")
     handled = 0
@@ -755,7 +755,7 @@ def serve_conn_loop(conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> in
                 alive = False
     return handled
 
-# Worker entry point: owns the connection and closes it after the loop ends.
+## Worker entry point: owns the connection and closes it after the loop ends.
 def handle_client(own conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> int:  # `own`: ownership moves in from the accept loop
     n = serve_conn_loop(conn, store_ch)
     conn.close()
@@ -763,12 +763,12 @@ def handle_client(own conn: sock.TcpStream, store_ch: conc.Channel[Command]) -> 
 
 # --- Client helper ---
 
-# Client helper: send one command and read the reply (borrowed connection).
+## Client helper: send one command and read the reply (borrowed connection).
 def send_cmd(conn: sock.TcpStream, args: list[str]) -> Result[str, str]:
     _ = conn.send_text(resp_array(args))?
     return conn.recv_text(4096)
 
-# Client helper: keep reading until at least `want` bytes arrived (bounded retries).
+## Client helper: keep reading until at least `want` bytes arrived (bounded retries).
 def recv_at_least(conn: sock.TcpStream, want: int) -> Result[str, str]:
     requires: want >= 0 and want <= 65536
     buf = ""
@@ -781,7 +781,7 @@ def recv_at_least(conn: sock.TcpStream, want: int) -> Result[str, str]:
         tries += 1
     return Ok(buf)
 
-# Smoke test client: exercises every command on unique random keys.
+## Smoke test client: exercises every command on unique random keys.
 def run_smoke_client(host: str, port: ValidPort) -> Result[str, str]:
     pfx = f"__smoke__:{bytes.random(8).to_hex()}:"
     k_lang = pfx + "lang"
@@ -845,7 +845,7 @@ def run_smoke_client(host: str, port: ValidPort) -> Result[str, str]:
                 Err(e) -> return Err(e)
         Err(e) -> return Err(e)
 
-# One concurrent client used by the self-test.
+## One concurrent client used by the self-test.
 def worker_client(port: ValidPort, tag: str) -> bool:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -866,7 +866,7 @@ def worker_client(port: ValidPort, tag: str) -> bool:
                 Err(_) -> return False
         Err(_) -> return False
 
-# Start the server on a loopback port, run concurrent clients, then stop the store.
+## Start the server on a loopback port, run concurrent clients, then stop the store.
 def self_test() -> int:
     match sock.listen_tcp("127.0.0.1", 0):
         Ok(ln) ->
@@ -945,7 +945,7 @@ def self_test() -> int:
             print(f"listen failed: {e}")
             return 1
 
-# Standalone server mode: accept forever, one worker per connection.
+## Standalone server mode: accept forever, one worker per connection.
 def run_server(host: str, port: PortNum) -> int:
     match sock.listen_tcp(host, port):
         Ok(ln) ->
@@ -969,7 +969,7 @@ def run_server(host: str, port: PortNum) -> int:
             print(f"listen failed: {e}")
             return 1
 
-# No arguments: self-test. `-- server HOST PORT` or `-- client HOST PORT` for the other modes.
+## No arguments: self-test. `-- server HOST PORT` or `-- client HOST PORT` for the other modes.
 def main() -> int:
     argv = cli.args()
     if len(argv) >= 4 and argv[1] == "server":

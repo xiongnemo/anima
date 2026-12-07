@@ -1,9 +1,9 @@
-# Classic Alloy RBAC (Role-Based Access Control) with Role Hierarchy
-# Demonstrates: transitive role inheritance (.^inherits, .*inherits),
-# reverse navigation (.~roles, .~perms), subset checks, cardinality predicates
-# (some), and bounded relational instance generation.
+##! Classic Alloy RBAC (Role-Based Access Control) with Role Hierarchy
+##! Demonstrates: transitive role inheritance (.^inherits, .*inherits),
+##! reverse navigation (.~roles, .~perms), subset checks, cardinality predicates
+##! (some), and bounded relational instance generation.
 
-# Signatures: permissions, roles with an inheritance hierarchy, and users.
+## Signatures: permissions, roles with an inheritance hierarchy, and users.
 entity Perm:
     code: str
 
@@ -16,7 +16,7 @@ entity User:
     handle: str
     rel roles -> 1..* Role  # every user has at least one role
 
-# Bounded relational model of role-based access control.
+## Bounded relational model of role-based access control.
 model RBAC:
     scope User = 3
     scope Role = 4
@@ -32,7 +32,7 @@ model RBAC:
 
     run TransitiveGrant: exists u: User => exists p: Perm => p in u.roles.^inherits.perms and p not in u.roles.perms  # an instance where a permission comes only through inheritance must exist
 
-# Reached only after the relational kernel has proved every assert.
+## Reached only after the relational kernel has proved every assert.
 def main() -> int:
     print("Alloy RBAC verified: AcyclicHierarchy + EffectivePerms + TransitiveGrant")
     return 0

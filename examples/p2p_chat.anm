@@ -1,23 +1,23 @@
-# p2p_chat.anm — Verified Leaderless P2P Chat Node with Vector Clocks & HTTP/WebSocket UI
-#
-# Demonstrates all three Anima verification kernels on a real distributed system:
-#   1. SPARK + AnimaSMT:
-#      - Pure verified SHA-1 + Base64 for RFC 6455 WebSocket handshake
-#      - Verified RFC 6455 WebSocket frame parser & builder (bounds + termination)
-#      - Verified vector-clock causal readiness & holdback drain termination
-#      - Verified HTTP header & UDP packet parsing bounds
-#   2. FSP / LTS & Ownership:
-#      - CausalDeliveryModel: proves a causally dependent message m2 (m1 -> m2) is
-#        NEVER delivered before m1, even when the network delivers m2 first
-#      - NodeStateModel: proves mutual exclusion & liveness on shared node state
-#      - Typestate ownership: every TcpListener, TcpStream, UdpSocket, ThreadPool
-#        is uniquely owned and closed/shut down on every path
-#   3. Petri / WF-Net:
-#      - P2pEventFlow: bounded, 1-safe, sound, short-circuit L4-live
-#
-# Usage:
-#   anima run examples/p2p_chat.anm                                        # self-test
-#   anima run examples/p2p_chat.anm -- node <name> <http_port> <p2p_port> [seed_host:seed_p2p_port ...]
+##! p2p_chat.anm — Verified Leaderless P2P Chat Node with Vector Clocks & HTTP/WebSocket UI
+##!
+##! Demonstrates all three Anima verification kernels on a real distributed system:
+##!   1. SPARK + AnimaSMT:
+##!      - Pure verified SHA-1 + Base64 for RFC 6455 WebSocket handshake
+##!      - Verified RFC 6455 WebSocket frame parser & builder (bounds + termination)
+##!      - Verified vector-clock causal readiness & holdback drain termination
+##!      - Verified HTTP header & UDP packet parsing bounds
+##!   2. FSP / LTS & Ownership:
+##!      - CausalDeliveryModel: proves a causally dependent message m2 (m1 -> m2) is
+##!        NEVER delivered before m1, even when the network delivers m2 first
+##!      - NodeStateModel: proves mutual exclusion & liveness on shared node state
+##!      - Typestate ownership: every TcpListener, TcpStream, UdpSocket, ThreadPool
+##!        is uniquely owned and closed/shut down on every path
+##!   3. Petri / WF-Net:
+##!      - P2pEventFlow: bounded, 1-safe, sound, short-circuit L4-live
+##!
+##! Usage:
+##!   anima run examples/p2p_chat.anm                                        # self-test
+##!   anima run examples/p2p_chat.anm -- node <name> <http_port> <p2p_port> [seed_host:seed_p2p_port ...]
 
 import std.socket as sock
 import std.concurrent as conc
@@ -26,7 +26,7 @@ import std.json as json
 import std.cli as cli
 import std.time as time
 
-# Refined integer types for ports, bytes and 32-bit words (SHA-1).
+## Refined integer types for ports, bytes and 32-bit words (SHA-1).
 type PortNum   = int[0..65535]
 type ValidPort = int[1..65535]
 type U8        = int[0..255]
@@ -36,9 +36,9 @@ type U32       = int[0..4_294_967_295]
 # 1. Formal Concurrency & Workflow Models (LTS + Petri WF-Net)
 # =============================================================================
 
-# Models two messages with causal dependency m1 -> m2 arriving over an
-# out-of-order network (m2 may arrive before m1). CausalBuffer holds back m2
-# until m1 has been delivered.
+## Models two messages with causal dependency m1 -> m2 arriving over an
+## out-of-order network (m2 may arrive before m1). CausalBuffer holds back m2
+## until m1 has been delivered.
 monitor CausalBuffer:
     got_m1: control int[0..1] = 0
     got_m2: control int[0..1] = 0
@@ -71,7 +71,7 @@ monitor CausalBuffer:
             del_m1 = 0
             del_m2 = 0
 
-# Out-of-order network: it may deliver m1 and m2 in either order.
+## Out-of-order network: it may deliver m1 and m2 in either order.
 machine CausalNet:
     state Run:
         on recv_m1 -> Run
@@ -80,7 +80,7 @@ machine CausalNet:
         on deliver_m2 -> Run
         on reset_round -> Run
 
-# Safety property: m2 is never delivered before m1, whatever the arrival order.
+## Safety property: m2 is never delivered before m1, whatever the arrival order.
 property CausalOrder:
     state WaitM1:
         on recv_m1 -> WaitM1
@@ -98,7 +98,7 @@ property CausalOrder:
 # Progress: m2 is eventually delivered (holding it back must not block it forever).
 progress BothDelivered = {deliver_m2}
 
-# Compose the buffer with the out-of-order network and check causal order.
+## Compose the buffer with the out-of-order network and check causal order.
 system CausalDeliveryModel:
     compose:
         net: CausalNet
@@ -109,7 +109,7 @@ system CausalDeliveryModel:
         satisfies BothDelivered
         ltl: always (recv_m2 -> eventually deliver_m2)
 
-# FSP/LTS lock that serialises access to the shared node state.
+## FSP/LTS lock that serialises access to the shared node state.
 monitor StateGate:
     holders: control int[0..1] = 0
 
@@ -123,7 +123,7 @@ monitor StateGate:
         on release -> Unlocked:
             holders = 0
 
-# Safety: acquire and release of the state lock strictly alternate.
+## Safety: acquire and release of the state lock strictly alternate.
 property StateExclusion:
     state Free:
         on acquire -> Held
@@ -133,8 +133,8 @@ property StateExclusion:
 # Progress: the state lock is released infinitely often.
 progress MustReleaseState = {release}
 
-# Petri/WF-Net for one incoming event: validate, then update state under the lock
-# and gossip to peers in parallel, or drop it. Proved sound and 1-safe.
+## Petri/WF-Net for one incoming event: validate, then update state under the lock
+## and gossip to peers in parallel, or drop it. Proved sound and 1-safe.
 workflow P2pEventFlow(valid: bool) -> bool:
     verify: sound, 1_safe
     pool net_slot: int[0..2] = 2
@@ -161,7 +161,7 @@ workflow P2pEventFlow(valid: bool) -> bool:
     step drop_event -> done:
         return False
 
-# Concurrent event workflows sharing one StateGate, model-checked together.
+## Concurrent event workflows sharing one StateGate, model-checked together.
 system NodeStateModel:
     compose:
         worker_a: P2pEventFlow
@@ -177,7 +177,7 @@ system NodeStateModel:
 # 2. Pure Verified SHA-1 & Base64 (RFC 6455 WebSocket Handshake)
 # =============================================================================
 
-# 32-bit left rotations used by SHA-1; the U32 type proves the result fits.
+## 32-bit left rotations used by SHA-1; the U32 type proves the result fits.
 def rotl1(x: U32) -> U32:
     return ((x << 1) | (x >> 31)) & 4_294_967_295
 
@@ -187,7 +187,7 @@ def rotl5(x: U32) -> U32:
 def rotl30(x: U32) -> U32:
     return ((x << 30) | (x >> 2)) & 4_294_967_295
 
-# Pure Anima SHA-1 (needed for the WebSocket handshake), with proved bounds and termination.
+## Pure Anima SHA-1 (needed for the WebSocket handshake), with proved bounds and termination.
 def sha1_bytes(data: bytes.ByteView) -> bytes.ByteView:
     requires: data.len() <= 65_536
     orig_len = data.len()
@@ -278,7 +278,7 @@ def sha1_bytes(data: bytes.ByteView) -> bytes.ByteView:
 
     return bytes.u32_be(h0).concat(bytes.u32_be(h1)).concat(bytes.u32_be(h2)).concat(bytes.u32_be(h3)).concat(bytes.u32_be(h4))
 
-# Base64 alphabet lookup for one 6-bit index.
+## Base64 alphabet lookup for one 6-bit index.
 def base64_char(idx: int[0..63]) -> U8:
     if idx < 26:
         return 65 + idx
@@ -290,7 +290,7 @@ def base64_char(idx: int[0..63]) -> U8:
         return 43
     return 47
 
-# Standard Base64 encoding with padding.
+## Standard Base64 encoding with padding.
 def base64_encode(data: bytes.ByteView) -> str:
     requires: data.len() <= 1024
     n = data.len()
@@ -325,7 +325,7 @@ def base64_encode(data: bytes.ByteView) -> str:
         Ok(s) -> return s
         Err(_) -> return ""
 
-# RFC 6455: Sec-WebSocket-Accept = base64(sha1(key + GUID)).
+## RFC 6455: Sec-WebSocket-Accept = base64(sha1(key + GUID)).
 def ws_accept_key(client_key: str) -> str:
     combined = bytes.from_str(client_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
     if combined.len() > 65_536:
@@ -339,7 +339,7 @@ def ws_accept_key(client_key: str) -> str:
 # 3. Pure Verified RFC 6455 WebSocket Frame Parser & Builder
 # =============================================================================
 
-# Result of parsing one WebSocket frame.
+## Result of parsing one WebSocket frame.
 entity WsFrameResult:
     ok: bool
     incomplete: bool
@@ -348,7 +348,7 @@ entity WsFrameResult:
     next: int[0..262_144]
     err: str
 
-# Build an unmasked server-to-client frame with the right length encoding.
+## Build an unmasked server-to-client frame with the right length encoding.
 def build_ws_frame(opcode: int[0..15], payload: bytes.ByteView) -> bytes.ByteView:
     requires: payload.len() <= 4_194_304
     plen = payload.len()
@@ -362,14 +362,14 @@ def build_ws_frame(opcode: int[0..15], payload: bytes.ByteView) -> bytes.ByteVie
         hdr = hdr.concat(bytes.u8(127)).concat(bytes.u32_be(0)).concat(bytes.u32_be(plen))
     return hdr.concat(payload)
 
-# Build a text frame from a string.
+## Build a text frame from a string.
 def build_ws_text_frame(text: str) -> bytes.ByteView:
     pbv = bytes.from_str(text)
     if pbv.len() > 4_194_304:
         pbv = bytes.from_str("{\"error\":\"snapshot too large\"}")
     return build_ws_frame(1, pbv)
 
-# Parse one (masked) client frame; every read and the unmasking loop are proved in bounds.
+## Parse one (masked) client frame; every read and the unmasking loop are proved in bounds.
 def parse_ws_frame(bv: bytes.ByteView, start: int) -> WsFrameResult:
     requires: start >= 0 and start <= bv.len() and bv.len() <= 131_072
     n = bv.len()
@@ -439,12 +439,12 @@ def parse_ws_frame(bv: bytes.ByteView, start: int) -> WsFrameResult:
 # 4. Pure Helpers: Byte/String Parsing & Integer Parsing
 # =============================================================================
 
-# Result of parsing a non-negative decimal.
+## Result of parsing a non-negative decimal.
 entity IntResult:
     ok: bool
     val: int
 
-# Parse a small non-negative decimal without overflow.
+## Parse a small non-negative decimal without overflow.
 def parse_nonneg_int(s: str) -> IntResult:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -465,14 +465,14 @@ def parse_nonneg_int(s: str) -> IntResult:
         i += 1
     return IntResult(ok=True, val=acc)
 
-# Parse a port number in 1..65535.
+## Parse a port number in 1..65535.
 def parse_port_str(s: str) -> Result[ValidPort, str]:
     r = parse_nonneg_int(s)
     if not r.ok or r.val < 1 or r.val > 65535:
         return Err(f"invalid port: {s}")
     return Ok(r.val)
 
-# Lowercase ASCII (HTTP header names are case-insensitive).
+## Lowercase ASCII (HTTP header names are case-insensitive).
 def ascii_lower(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -492,7 +492,7 @@ def ascii_lower(s: str) -> str:
         Ok(res) -> return res
         Err(_) -> return s
 
-# Strip leading and trailing ASCII whitespace.
+## Strip leading and trailing ASCII whitespace.
 def trim_ascii(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -522,13 +522,13 @@ def trim_ascii(s: str) -> str:
         Ok(res) -> return res
         Err(_) -> return ""
 
-# A parsed "host:port" pair.
+## A parsed "host:port" pair.
 entity HostPort:
     ok: bool
     host: str
     port: PortNum
 
-# Split "host:port"; `ok` is False if the port is missing or invalid.
+## Split "host:port"; `ok` is False if the port is missing or invalid.
 def split_host_port(addr: str) -> HostPort:
     bv = bytes.from_str(addr)
     n = bv.len()
@@ -555,7 +555,7 @@ def split_host_port(addr: str) -> HostPort:
                 Err(_) -> return HostPort(ok=False, host="", port=0)
         Err(_) -> return HostPort(ok=False, host="", port=0)
 
-# Index of `needle` in bv at or after start, or -1.
+## Index of `needle` in bv at or after start, or -1.
 def find_subseq(bv: bytes.ByteView, start: int, needle: bytes.ByteView) -> int:
     requires: start >= 0 and start <= bv.len() and needle.len() >= 1 and needle.len() <= 32
     ensures: result >= -1 and result <= bv.len()
@@ -584,19 +584,19 @@ def find_subseq(bv: bytes.ByteView, start: int, needle: bytes.ByteView) -> int:
 # 5. Vector Clock & Causal Delivery Engine
 # =============================================================================
 
-# A chat message with the sender's vector clock at send time.
+## A chat message with the sender's vector clock at send time.
 entity ChatMsg:
     id: str
     sender: str
     text: str
     vc: map[str, int]
 
-# A known peer: its name and UDP address.
+## A known peer: its name and UDP address.
 entity PeerInfo:
     name: str
     addr: str
 
-# The gossip packet exchanged between nodes, encoded as JSON.
+## The gossip packet exchanged between nodes, encoded as JSON.
 entity UdpPacket:
     kind: str
     sender: str
@@ -607,7 +607,7 @@ entity UdpPacket:
     peers: list[PeerInfo]
     msgs: list[ChatMsg]
 
-# Vector clock helpers: read an entry (missing = 0) and copy a clock.
+## Vector clock helpers: read an entry (missing = 0) and copy a clock.
 def vc_get(vc: map[str, int], node: str) -> int:
     if node in vc:
         return vc[node]
@@ -627,8 +627,8 @@ def vc_clone(vc: map[str, int]) -> map[str, int]:
         i += 1
     return out
 
-# Causal delivery test: the message is the sender's next one, and we have
-# already seen everything it depends on from every other node.
+## Causal delivery test: the message is the sender's next one, and we have
+## already seen everything it depends on from every other node.
 def vc_is_ready(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> bool:
     sender_seq = vc_get(msg_vc, sender)
     local_sender = vc_get(local_vc, sender)
@@ -651,7 +651,7 @@ def vc_is_ready(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> 
         i += 1
     return True
 
-# Merge a delivered message's clock into the local clock.
+## Merge a delivered message's clock into the local clock.
 def vc_advance(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> map[str, int]:
     out: map[str, int] = {}
     lks = local_vc.keys()
@@ -681,15 +681,15 @@ def vc_advance(local_vc: map[str, int], sender: str, msg_vc: map[str, int]) -> m
         out[sender] = sseq
     return out
 
-# Local causal state: clock, seen ids, delivered messages, and the holdback queue.
+## Local causal state: clock, seen ids, delivered messages, and the holdback queue.
 entity CausalState:
     local_vc: map[str, int]
     seen: map[str, bool]
     delivered: list[ChatMsg]
     holdback: list[ChatMsg]
 
-# Receive one message: deliver it if ready, otherwise hold it back, then drain
-# the holdback queue until no more messages become ready (proved to terminate).
+## Receive one message: deliver it if ready, otherwise hold it back, then drain
+## the holdback queue until no more messages become ready (proved to terminate).
 def causal_receive(st: CausalState, msg: ChatMsg) -> CausalState:
     if msg.id in st.seen:
         return st
@@ -759,7 +759,7 @@ def causal_receive(st: CausalState, msg: ChatMsg) -> CausalState:
 # 6. Embedded Web UI & HTTP Parser
 # =============================================================================
 
-# The single-page web UI served at "/".
+## The single-page web UI served at "/".
 def ui_html(node_name: str, p2p_addr: str) -> str:
     h = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Anima P2P Chat - " + node_name + "</title>"
     h = h + "<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;background:#0f172a;color:#e2e8f0}"
@@ -793,7 +793,7 @@ def ui_html(node_name: str, p2p_addr: str) -> str:
     h = h + "document.getElementById('msg').addEventListener('keydown',e=>{if(e.key==='Enter')sendMsg();});</script></body></html>"
     return h
 
-# A parsed HTTP request, including the WebSocket upgrade headers.
+## A parsed HTTP request, including the WebSocket upgrade headers.
 entity HttpReq:
     ok: bool
     method: str
@@ -805,7 +805,7 @@ entity HttpReq:
     content_length: int
     body: str
 
-# CSRF guard: the Origin header must match the Host.
+## CSRF guard: the Origin header must match the Host.
 def is_same_origin(origin: str, host: str) -> bool:
     if origin == "":
         return True
@@ -813,7 +813,7 @@ def is_same_origin(origin: str, host: str) -> bool:
         return False
     return ascii_lower(origin) == "http://" + ascii_lower(host)
 
-# Parse the request line and headers with proved bounds.
+## Parse the request line and headers with proved bounds.
 def parse_http_request(raw: bytes.ByteView) -> HttpReq:
     requires: raw.len() <= 65_536
     hdr_sep = bytes.from_str("\r\n\r\n")
@@ -920,7 +920,7 @@ def parse_http_request(raw: bytes.ByteView) -> HttpReq:
 
     return HttpReq(ok=True, method=method, path=path, is_ws=is_ws, ws_key=ws_key, host=host, origin=origin, content_length=content_length, body=body)
 
-# Build an HTTP/1.1 response.
+## Build an HTTP/1.1 response.
 def http_response(status: str, content_type: str, body: str) -> bytes.ByteView:
     bbv = bytes.from_str(body)
     hdr = "HTTP/1.1 " + status + "\r\nContent-Type: " + content_type + "\r\nContent-Length: " + str(bbv.len()) + "\r\nConnection: close\r\n\r\n"
@@ -930,7 +930,7 @@ def http_response(status: str, content_type: str, body: str) -> bytes.ByteView:
 # 7. Node Actor, UDP P2P Mesh, and HTTP/WebSocket Server
 # =============================================================================
 
-# JSON shapes for the HTTP API, WebSocket messages and the node actor protocol.
+## JSON shapes for the HTTP API, WebSocket messages and the node actor protocol.
 entity NodeStateSnapshot:
     node: str
     addr: str
@@ -967,7 +967,7 @@ entity NodeReq:
     since_ver: int
     reply_ch: conc.Channel[NodeReply]
 
-# Peers as a list, for JSON encoding.
+## Peers as a list, for JSON encoding.
 def peers_list(peers: map[str, str]) -> list[PeerInfo]:
     out: list[PeerInfo] = []
     ks = peers.keys()
@@ -982,7 +982,7 @@ def peers_list(peers: map[str, str]) -> list[PeerInfo]:
         i += 1
     return out
 
-# Encode a packet as JSON and send it to one peer (borrowed socket).
+## Encode a packet as JSON and send it to one peer (borrowed socket).
 def send_udp_packet(udp: sock.UdpSocket, addr: str, pkt: UdpPacket) -> bool:
     hp = split_host_port(addr)
     if not hp.ok or hp.port == 0:
@@ -994,7 +994,7 @@ def send_udp_packet(udp: sock.UdpSocket, addr: str, pkt: UdpPacket) -> bool:
         Ok(_) -> return True
         Err(_) -> return False
 
-# Send a packet to every known peer; returns how many sends succeeded.
+## Send a packet to every known peer; returns how many sends succeeded.
 def broadcast_udp(udp: sock.UdpSocket, peers: map[str, str], pkt: UdpPacket) -> int:
     sent = 0
     ks = peers.keys()
@@ -1010,13 +1010,13 @@ def broadcast_udp(udp: sock.UdpSocket, peers: map[str, str], pkt: UdpPacket) -> 
         i += 1
     return sent
 
-# Increment the state version, saturating so it stays in range.
+## Increment the state version, saturating so it stays in range.
 def bump_ver(v: int) -> int:
     if v < 9_000_000_000:
         return v + 1
     return v
 
-# JSON snapshot of the node state for the UI.
+## JSON snapshot of the node state for the UI.
 def encode_snapshot(name: str, self_addr: str, ver: int, st: CausalState, peers: map[str, str]) -> str:
     snap = NodeStateSnapshot(
         node=name,
@@ -1029,7 +1029,7 @@ def encode_snapshot(name: str, self_addr: str, ver: int, st: CausalState, peers:
     )
     return json.encode(snap)
 
-# True if some peer has this address.
+## True if some peer has this address.
 def has_peer_addr(peers: map[str, str], target: str) -> bool:
     ks = peers.keys()
     n = len(ks)
@@ -1043,8 +1043,8 @@ def has_peer_addr(peers: map[str, str], target: str) -> bool:
         i += 1
     return False
 
-# Actor that owns all node state and the outgoing UDP socket; HTTP, WebSocket
-# and UDP handlers talk to it only through req_ch.
+## Actor that owns all node state and the outgoing UDP socket; HTTP, WebSocket
+## and UDP handlers talk to it only through req_ch.
 def node_actor_loop(
     name: str,
     self_addr: str,
@@ -1258,13 +1258,13 @@ def node_actor_loop(
     udp_out.close()
     return 0
 
-# Receive from a string channel, "" once it is closed.
+## Receive from a string channel, "" once it is closed.
 def recv_str(ch: conc.Channel[str]) -> str:
     match ch.recv():
         Some(s) -> return s
         None -> return ""
 
-# Send one request to the node actor and wait for the reply.
+## Send one request to the node actor and wait for the reply.
 def ask_node(req_ch: conc.Channel[NodeReq], kind: str, text: str, peer_addr: str, since_ver: int) -> NodeReply:
     rch = conc.Channel[NodeReply](cap=1)
     req_ch.send(NodeReq(
@@ -1281,7 +1281,7 @@ def ask_node(req_ch: conc.Channel[NodeReq], kind: str, text: str, peer_addr: str
         Some(rep) -> return rep
         None -> return NodeReply(ok=False, version=0, json_state="", err="channel closed")
 
-# Receive gossip packets and forward them to the actor until the stop flag is set.
+## Receive gossip packets and forward them to the actor until the stop flag is set.
 def udp_recv_loop(own udp_in: sock.UdpSocket, req_ch: conc.Channel[NodeReq], stop_flag: conc.Mutex[bool]) -> int:
     ticks: int[0..3] = 0
     while not stop_flag.get():
@@ -1312,7 +1312,7 @@ def udp_recv_loop(own udp_in: sock.UdpSocket, req_ch: conc.Channel[NodeReq], sto
     udp_in.close()
     return 0
 
-# Run one WebSocket session: push new messages and accept sends from the browser.
+## Run one WebSocket session: push new messages and accept sends from the browser.
 def handle_ws_session(conn: sock.TcpStream, req_ch: conc.Channel[NodeReq], stop_flag: conc.Mutex[bool]) -> int:
     # Push initial snapshot immediately upon WebSocket upgrade
     init_r = ask_node(req_ch, "state", "", "", 0)
@@ -1395,7 +1395,7 @@ def handle_ws_session(conn: sock.TcpStream, req_ch: conc.Channel[NodeReq], stop_
                     Err(_) -> alive = False
     return 0
 
-# Read until the end of the HTTP headers (bounded size).
+## Read until the end of the HTTP headers (bounded size).
 def read_http_request(conn: sock.TcpStream) -> bytes.ByteView:
     buf = bytes.from_str("")
     hdr_sep = bytes.from_str("\r\n\r\n")
@@ -1429,7 +1429,7 @@ def read_http_request(conn: sock.TcpStream) -> bytes.ByteView:
         reads += 1
     return buf
 
-# Per-connection worker: owns the connection, serves HTTP or upgrades to WebSocket.
+## Per-connection worker: owns the connection, serves HTTP or upgrades to WebSocket.
 def handle_http_or_ws(
     own conn: sock.TcpStream,  # `own`: moved in from the accept loop; closed on every path
     name: str,
@@ -1485,7 +1485,7 @@ def handle_http_or_ws(
     conn.close()
     return 0
 
-# Start one node: HTTP/WebSocket listener, UDP sockets, actor and receive loop.
+## Start one node: HTTP/WebSocket listener, UDP sockets, actor and receive loop.
 def run_node_server(
     name: str,
     http_port: PortNum,
@@ -1548,7 +1548,7 @@ def run_node_server(
 # 8. Built-in Self-Test (RFC 6455, Causal Holdback, Live 3-Node P2P + WS Mesh)
 # =============================================================================
 
-# Test client: open a WebSocket, send one message, read the reply.
+## Test client: open a WebSocket, send one message, read the reply.
 def ws_client_roundtrip(port: ValidPort, msg_json: str) -> Result[str, str]:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -1598,7 +1598,7 @@ def ws_client_roundtrip(port: ValidPort, msg_json: str) -> Result[str, str]:
             return res
         Err(e) -> return Err(e)
 
-# Test client: GET a path and return the body.
+## Test client: GET a path and return the body.
 def http_get_body(port: ValidPort, path: str) -> Result[str, str]:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -1618,7 +1618,7 @@ def http_get_body(port: ValidPort, path: str) -> Result[str, str]:
             return res
         Err(e) -> return Err(e)
 
-# Start three nodes on loopback, connect them, and check causal delivery end to end.
+## Start three nodes on loopback, connect them, and check causal delivery end to end.
 def self_test() -> int:
     # 1. RFC 6455 §1.3 official SHA-1 + Base64 handshake test vector
     acc = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
@@ -1744,7 +1744,7 @@ def self_test() -> int:
     print("p2p_chat self_test FAIL")
     return 1
 
-# No arguments: self-test. `-- node NAME HTTP_PORT P2P_PORT [SEED...]` runs a real node.
+## No arguments: self-test. `-- node NAME HTTP_PORT P2P_PORT [SEED...]` runs a real node.
 def main() -> int:
     argv = cli.args()
     if len(argv) >= 5 and argv[1] == "node":

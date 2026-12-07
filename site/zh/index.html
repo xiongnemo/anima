@@ -62,13 +62,18 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
+<pre><code class="language-anima">##! 托管账户示例：由 SPARK + AnimaSMT 验证资金守恒。
 
+## 精化金额类型（0 到 1,000,000）。
+type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
+
+## 保存账户可用余额与托管资金的 UML 实体。
 entity Account:  # UML 实体（类）：保存账户资金
     balance: Money  # 可用余额
     escrow:  Money  # 托管中冻结的资金
     invariant: balance + escrow &lt;= 1_000_000  # 类不变式：总额永远不超过上限
 
+## 将 `amt` 从 `balance` 转入 `escrow`，并证明总额守恒。
 def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从余额转入托管；mut 表示可以修改 acc
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：资金总额守恒
     if acc.balance &gt;= amt:  # 余额足够时才冻结
@@ -82,7 +87,10 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">property OneWaySafety:  # 安全属性：允许的过桥事件顺序
+<pre><code class="language-anima">##! 单车道桥并发模型：由 FSP/LTS 验证核检查。
+
+## 安全属性：红车与蓝车绝不同时上桥。
+property OneWaySafety:  # 安全属性：允许的过桥事件顺序
     state Empty:  # 桥上无车
         on red_enter  -&gt; RedBusy  # 红车可以进入
         on blue_enter -&gt; BlueBusy  # 或蓝车可以进入
@@ -93,6 +101,7 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从
 
 progress RedProgress = {red_enter}  # 进展属性：red_enter 必须能持续发生（不会饿死）
 
+## 组合各并发进程并验证无死锁、安全属性、进展与 LTL。
 system SingleLaneBridge:  # 组合进程并进行模型检查
     compose:  # 并行运行的进程
         red:  RedCar  # 红车进程
@@ -109,7 +118,10 @@ system SingleLaneBridge:  # 组合进程并进行模型检查
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
+<pre><code class="language-anima">##! 订单结算工作流：由 Petri / WF-Net 验证核检查。
+
+## 冻结资金后并行执行金库记账与审计日志，证明完备且无资源泄漏。
+workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
     verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
     pool verifier_slot: int[0..2] = 2  # 有 2 个槽位的资源池，用完必须归还
 
@@ -137,14 +149,19 @@ system SingleLaneBridge:  # 组合进程并进行模型检查
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">entity File:  # UML 实体：文件
+<pre><code class="language-anima">##! 有界关系文件系统模型：由 Alloy 验证核检查。
+
+## 文件签名。
+entity File:  # UML 实体：文件
     name: str  # 文件名
 
+## 目录签名，包含 `subdirs` 与 `files` 关系。
 entity Dir:  # UML 实体：目录
     name: str  # 目录名
     rel subdirs -&gt; 0..* Dir  # 关联：零个或多个子目录
     rel files   -&gt; 0..* File  # 关联：零个或多个文件
 
+## 证明目录无环、唯一根以及不同目录不共享子目录。
 model FileSystem:  # Alloy 风格的有界关系模型
     scope Dir = 4  # 每个实例最多 4 个目录
     scope File = 4  # 每个实例最多 4 个文件
@@ -160,7 +177,10 @@ model FileSystem:  # Alloy 风格的有界关系模型
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
+<pre><code class="language-anima">##! 两阶段提交协议：在异步故障网络下由分布式 BMC 验证。
+
+## 证明所有 `Participant` 在任意可达状态下均满足原子性一致。
+protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
     role Coordinator(1):  # 恰好一个协调者节点
         state phase: int[0..2] = 0  # 0 收集投票、1 已提交、2 已中止
         state yes_mask: int[0..3] = 0  # 已投赞成票的参与者位掩码

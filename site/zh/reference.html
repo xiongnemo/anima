@@ -64,12 +64,21 @@
         <h2>1. 词法结构</h2>
         <ul>
           <li><strong>编码与缩进：</strong>UTF-8 源文件，采用 Python 风格缩进（<code>INDENT</code> / <code>DEDENT</code>，推荐 4 空格；禁止 Tab 与混用缩进）。</li>
-          <li><strong>注释：</strong>以 <code>#</code> 开头的行注释，延伸至行尾。</li>
+          <li><strong>注释与文档注释：</strong><code>#</code> 为普通行注释；<code>##</code> 修饰紧跟其后的声明或成员（支持 Markdown）；<code>##!</code> 修饰当前整个模块。LSP 悬停/补全/参数提示与 <code>anima doc</code> 会自动提取渲染。</li>
           <li><strong>标识符：</strong>ASCII 字母或 <code>_</code> 开头，后接字母、数字或 <code>_</code>。</li>
           <li><strong>整数字面量：</strong>有符号 64 位整数，支持十进制（<code>42</code>、<code>1_000_000</code>）、十六进制（<code>0xFF</code>）、二进制（<code>0b1010</code>）与八进制（<code>0o755</code>）。</li>
-          <li><strong>字符串与 f-string：</strong>单引号或双引号（<code>"hi\n"</code>、<code>'hi'</code>），支持 <code>\n \r \t \\ \" \' \xNN</code>（禁止 NUL 字节）。格式化字符串：<code>f"balance={acc.balance}"</code>（花括号用 <code>{{</code> / <code>}}</code> 转义）。</li>
+          <li><strong>字符串与 f-string：</strong>支持单行（<code>"hi\n"</code>、<code>'hi'</code>）与三引号多行字面量（<code>"""..."""</code>、<code>'''...'''</code>，自动剥离公共前导缩进），支持 <code>\n \r \t \\ \" \' \xNN</code>（禁止 NUL 字节）。格式化字符串：<code>f"balance={acc.balance}"</code> 与 <code>f"""..."""</code>（花括号用 <code>{{</code> / <code>}}</code> 转义）。</li>
           <li><strong>布尔与空值：</strong><code>True</code>、<code>False</code>、<code>None</code>。</li>
         </ul>
+<pre><code class="language-anima">##! 模块文档注释（描述当前整个文件）。
+
+## 声明文档注释，支持行内 `code` 高亮。
+def banner(name: str, count: int) -&gt; str:
+    # 普通注释（LSP 文档与 `anima doc` 会忽略）
+    return f"""
+    Hello, {name}!
+    Items: {count}
+    """</code></pre>
         <h3>硬关键字</h3>
         <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
 run_workflow  and  or  not  implies  True  False  None  with</code></pre>
@@ -366,9 +375,14 @@ model FileSystem:  # Alloy 风格的有界关系模型
 
       <section id="cli" class="section-block">
         <h2>14. CLI、LSP 与诊断</h2>
-<pre><code>anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
+<pre><code>anima init    [dir]
+anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
 anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
 anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
+anima fmt     [--check | -w] [path...]
+anima lint    [--json] [--deny-warnings] [path...]
+anima doc     [--format md|json] [-o out_path] [path...]
+anima test    [--verbose] [path...]
 anima disasm  &lt;file.anm&gt;
 anima uml     [--format mermaid|dot] &lt;file.anm&gt;
 anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;

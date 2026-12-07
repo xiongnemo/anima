@@ -86,57 +86,218 @@
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  function highlightAnima(src) {
-    return src
-      .split('\n')
-      .map((line) => {
-        let out = '';
-        let i = 0;
-        while (i < line.length) {
-          const ch = line[i];
-          if (ch === '#') {
-            out += `<span class="tok-cmt">${escapeHtml(line.slice(i))}</span>`;
-            break;
-          }
-          if (ch === '"' || ch === "'" || (ch === 'f' && (line[i + 1] === '"' || line[i + 1] === "'"))) {
-            const start = i;
-            if (ch === 'f') i++;
-            const quote = line[i++];
-            while (i < line.length && line[i] !== quote) {
-              if (line[i] === '\\' && i + 1 < line.length) i += 2;
-              else i++;
+  function highlightDocBody(text) {
+    // Highlight inline `code` spans inside ## / ##! doc comments.
+    let out = '';
+    let i = 0;
+    while (i < text.length) {
+      const tick = text.indexOf('`', i);
+      if (tick === -1) {
+        out += escapeHtml(text.slice(i));
+        break;
+      }
+      const close = text.indexOf('`', tick + 1);
+      if (close === -1) {
+        out += escapeHtml(text.slice(i));
+        break;
+      }
+      out += escapeHtml(text.slice(i, tick));
+      out += `<span class="tok-doc-code">${escapeHtml(text.slice(tick, close + 1))}</span>`;
+      i = close + 1;
+    }
+    return out;
+  }
+
+  function highlightPlainStringBody(body) {
+    let out = '';
+    let i = 0;
+    while (i < body.length) {
+      if (body[i] === '\\' && i + 1 < body.length) {
+        out += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
+        i += 2;
+        continue;
+      }
+      let next = body.indexOf('\\', i);
+      if (next === -1) next = body.length;
+      out += escapeHtml(body.slice(i, next));
+      i = next;
+    }
+    return out;
+  }
+
+  function highlightFStringBody(body) {
+    let out = '';
+    let i = 0;
+    let buf = '';
+    const flushStr = () => {
+      if (buf) {
+        out += `<span class="tok-str">${buf}</span>`;
+        buf = '';
+      }
+    };
+    while (i < body.length) {
+      const ch = body[i];
+      if (ch === '\\' && i + 1 < body.length) {
+        buf += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
+        i += 2;
+        continue;
+      }
+      if ((ch === '{' && body[i + 1] === '{') || (ch === '}' && body[i + 1] === '}')) {
+        buf += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
+        i += 2;
+        continue;
+      }
+      if (ch === '{') {
+        flushStr();
+        const exprStart = i + 1;
+        let depth = 1;
+        let j = exprStart;
+        while (j < body.length && depth > 0) {
+          const c = body[j];
+          if (c === '"' || c === "'") {
+            const q = c;
+            const triple = body[j + 1] === q && body[j + 2] === q;
+            j += triple ? 3 : 1;
+            while (j < body.length) {
+              if (body[j] === '\\' && j + 1 < body.length) {
+                j += 2;
+                continue;
+              }
+              if (triple) {
+                if (body[j] === q && body[j + 1] === q && body[j + 2] === q) {
+                  j += 3;
+                  break;
+                }
+              } else if (body[j] === q) {
+                j++;
+                break;
+              }
+              j++;
             }
-            if (i < line.length) i++;
-            out += `<span class="tok-str">${escapeHtml(line.slice(start, i))}</span>`;
             continue;
           }
-          if (/[0-9]/.test(ch)) {
-            const m = line.slice(i).match(/^(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9][0-9_]*)/);
-            if (m) {
-              out += `<span class="tok-num">${escapeHtml(m[0])}</span>`;
-              i += m[0].length;
-              continue;
-            }
-          }
-          if (/[A-Za-z_]/.test(ch)) {
-            const m = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
-            const word = m[0];
-            if (KEYWORDS.has(word)) {
-              out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
-            } else if (TYPES.has(word)) {
-              out += `<span class="tok-type">${escapeHtml(word)}</span>`;
-            } else {
-              out += escapeHtml(word);
-            }
-            i += word.length;
-            continue;
-          }
-          out += escapeHtml(ch);
-          i++;
+          if (c === '{') depth++;
+          else if (c === '}') depth--;
+          if (depth > 0) j++;
         }
-        return out;
-      })
-      .join('\n');
+        if (depth === 0) {
+          const exprSrc = body.slice(exprStart, j);
+          out += `<span class="tok-interp-brace">{</span><span class="tok-interp">${highlightAnima(exprSrc)}</span><span class="tok-interp-brace">}</span>`;
+          i = j + 1;
+        } else {
+          // Unclosed brace: render remainder as string text.
+          buf += escapeHtml(body.slice(i));
+          break;
+        }
+        continue;
+      }
+      buf += escapeHtml(ch);
+      i++;
+    }
+    flushStr();
+    return out;
+  }
+
+  function highlightAnima(src) {
+    let out = '';
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+      const ch = src[i];
+
+      // Comments: ##! (module doc), ## (declaration doc), # / ### (ordinary comment)
+      if (ch === '#') {
+        let end = src.indexOf('\n', i);
+        if (end === -1) end = n;
+        const line = src.slice(i, end);
+        if (line.startsWith('##!')) {
+          out += `<span class="tok-doc-mod"><span class="tok-doc-punct">##!</span>${highlightDocBody(line.slice(3))}</span>`;
+        } else if (line.startsWith('##') && line[2] !== '#') {
+          out += `<span class="tok-doc"><span class="tok-doc-punct">##</span>${highlightDocBody(line.slice(2))}</span>`;
+        } else {
+          out += `<span class="tok-cmt">${escapeHtml(line)}</span>`;
+        }
+        i = end;
+        continue;
+      }
+
+      // Strings & f-strings (single-line and triple-quoted multiline)
+      const isFStr = ch === 'f' && (src[i + 1] === '"' || src[i + 1] === "'");
+      if (ch === '"' || ch === "'" || isFStr) {
+        let j = isFStr ? i + 1 : i;
+        const quote = src[j];
+        const isTriple = src[j + 1] === quote && src[j + 2] === quote;
+        const delim = isTriple ? quote + quote + quote : quote;
+        const bodyStart = j + delim.length;
+        j = bodyStart;
+        let closed = false;
+        while (j < n) {
+          if (src[j] === '\\' && j + 1 < n) {
+            j += 2;
+            continue;
+          }
+          if (isTriple) {
+            if (src[j] === quote && src[j + 1] === quote && src[j + 2] === quote) {
+              // Consume extra quotes before closing delimiter (e.g. """a"""" -> a").
+              while (j + 3 < n && src[j + 3] === quote) j++;
+              closed = true;
+              break;
+            }
+          } else {
+            if (src[j] === quote) {
+              closed = true;
+              break;
+            }
+            if (src[j] === '\n') break;
+          }
+          j++;
+        }
+        const body = src.slice(bodyStart, j);
+        const closeDelim = closed ? delim : '';
+        i = closed ? j + delim.length : j;
+
+        if (isFStr) {
+          out += `<span class="tok-fprefix">f</span><span class="tok-str">${escapeHtml(delim)}</span>`;
+          out += highlightFStringBody(body);
+          if (closeDelim) out += `<span class="tok-str">${escapeHtml(closeDelim)}</span>`;
+        } else {
+          out += `<span class="tok-str">${escapeHtml(delim)}${highlightPlainStringBody(body)}${escapeHtml(closeDelim)}</span>`;
+        }
+        continue;
+      }
+
+      // Numbers
+      if (/[0-9]/.test(ch)) {
+        const m = src.slice(i).match(/^(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9][0-9_]*(\.[0-9_]+)?)/);
+        if (m) {
+          out += `<span class="tok-num">${escapeHtml(m[0])}</span>`;
+          i += m[0].length;
+          continue;
+        }
+      }
+
+      // Identifiers, keywords, types, function names
+      if (/[A-Za-z_]/.test(ch)) {
+        const m = src.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+        const word = m[0];
+        const nextCh = src[i + word.length];
+        if (KEYWORDS.has(word)) {
+          out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
+        } else if (TYPES.has(word)) {
+          out += `<span class="tok-type">${escapeHtml(word)}</span>`;
+        } else if (nextCh === '(') {
+          out += `<span class="tok-fn">${escapeHtml(word)}</span>`;
+        } else {
+          out += escapeHtml(word);
+        }
+        i += word.length;
+        continue;
+      }
+
+      out += escapeHtml(ch);
+      i++;
+    }
+    return out;
   }
 
   document.querySelectorAll('pre > code.language-anima, pre > code[data-lang="anima"]').forEach((el) => {

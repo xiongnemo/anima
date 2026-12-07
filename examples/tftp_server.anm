@@ -1,24 +1,24 @@
-# Verified concurrent TFTP server (RFC 1350 + RFC 1123 §4.2.3.1) in Anima.
-#
-# Formal guarantees checked statically by `anima check`:
-#   - SPARK / AnimaSMT: every byte read, slice, opcode, block number, error
-#     code, filename validation, netascii codec, and timeout bound is proved
-#     within range and every parsing/codec loop is proved to terminate.
-#   - FSP / LTSA:
-#       * `SorcererApprenticeModel` proves `NoSorcererApprentice`: an RRQ
-#         sender receiving a duplicate ACK NEVER retransmits DATA (only
-#         timeout retransmits), preventing RFC 1123 §4.2.3.1 Sorcerer's
-#         Apprentice Syndrome.
-#       * `TftpServerModel` proves mutual exclusion, progress, LTL liveness,
-#         and deadlock freedom on the file store gate.
-#   - Typestate / Ownership: every UDP socket (main listener and per-transfer
-#     ephemeral TID sockets), channel, and thread pool is closed / shut down
-#     on every path.
-#   - Petri WF-Net: `TftpTransferFlow` is sound, bounded, 1-safe, and L4-live.
-#
-# Usage:
-#   anima run examples/tftp_server.anm                      # built-in self-test
-#   anima run examples/tftp_server.anm -- server HOST PORT  # standalone server
+##! Verified concurrent TFTP server (RFC 1350 + RFC 1123 §4.2.3.1) in Anima.
+##!
+##! Formal guarantees checked statically by `anima check`:
+##!   - SPARK / AnimaSMT: every byte read, slice, opcode, block number, error
+##!     code, filename validation, netascii codec, and timeout bound is proved
+##!     within range and every parsing/codec loop is proved to terminate.
+##!   - FSP / LTSA:
+##!       * `SorcererApprenticeModel` proves `NoSorcererApprentice`: an RRQ
+##!         sender receiving a duplicate ACK NEVER retransmits DATA (only
+##!         timeout retransmits), preventing RFC 1123 §4.2.3.1 Sorcerer's
+##!         Apprentice Syndrome.
+##!       * `TftpServerModel` proves mutual exclusion, progress, LTL liveness,
+##!         and deadlock freedom on the file store gate.
+##!   - Typestate / Ownership: every UDP socket (main listener and per-transfer
+##!     ephemeral TID sockets), channel, and thread pool is closed / shut down
+##!     on every path.
+##!   - Petri WF-Net: `TftpTransferFlow` is sound, bounded, 1-safe, and L4-live.
+##!
+##! Usage:
+##!   anima run examples/tftp_server.anm                      # built-in self-test
+##!   anima run examples/tftp_server.anm -- server HOST PORT  # standalone server
 
 import std.bytes as bytes
 import std.cli as cli
@@ -26,7 +26,7 @@ import std.concurrent as conc
 import std.socket as sock
 import std.time as time
 
-# Refined integer types for ports, wire fields and timeouts.
+## Refined integer types for ports, wire fields and timeouts.
 type ValidPort = int[1..65535]
 type PortNum = int[0..65535]
 type U8 = int[0..255]
@@ -41,8 +41,8 @@ type TimeoutMs = int[1..60000]
 # modeled and verified here: ignore duplicate ACKs and only retransmit DATA
 # on timeout.
 
-# Sender side of an RRQ transfer (3 blocks, 2 retries) with the RFC 1123 fix:
-# a duplicate ACK changes nothing, only a timeout retransmits.
+## Sender side of an RRQ transfer (3 blocks, 2 retries) with the RFC 1123 fix:
+## a duplicate ACK changes nothing, only a timeout retransmits.
 monitor RrqSender:
     block: control int[1..3] = 1
     retries: control int[0..2] = 0
@@ -72,7 +72,7 @@ monitor RrqSender:
             block = 1
             retries = 0
 
-# Network that may deliver, duplicate or drop: it allows every sender event at any time.
+## Network that may deliver, duplicate or drop: it allows every sender event at any time.
 machine LossyDupNet:
     state Active:
         on sender.send_data -> Active  # `sender.` prefix: synchronise with the instance named sender in the system
@@ -82,8 +82,8 @@ machine LossyDupNet:
         on sender.timeout_abort -> Active
         on sender.reset -> Active
 
-# Safety property: after a duplicate ACK the next DATA may only follow a timeout,
-# never the duplicate ACK itself.
+## Safety property: after a duplicate ACK the next DATA may only follow a timeout,
+## never the duplicate ACK itself.
 property NoSorcererApprentice:
     state Ready:
         on send_data -> Waiting
@@ -101,7 +101,7 @@ property NoSorcererApprentice:
     state Finished:
         on reset -> Ready
 
-# Compose the sender with the lossy network and check the property.
+## Compose the sender with the lossy network and check the property.
 system SorcererApprenticeModel:
     compose:
         net: LossyDupNet
@@ -112,7 +112,7 @@ system SorcererApprenticeModel:
 
 # Model 2: Store gate exclusion + bounded transfer workflow (Petri WF-Net).
 
-# FSP/LTS lock that serialises access to the file store.
+## FSP/LTS lock that serialises access to the file store.
 monitor StoreGate:
     locked: control int[0..1] = 0
 
@@ -126,7 +126,7 @@ monitor StoreGate:
         on release -> Unlocked:
             locked = 0
 
-# Safety: acquire and release of the store lock strictly alternate.
+## Safety: acquire and release of the store lock strictly alternate.
 property StoreExclusion:
     state Safe:
         on acquire -> InCritical
@@ -136,8 +136,8 @@ property StoreExclusion:
 # Progress: the store lock is released infinitely often.
 progress MustReleaseStore = {release}
 
-# Petri/WF-Net for one transfer: validate the request, then use the store under
-# the lock and a transfer slot in parallel, or send an ERROR. Proved sound and 1-safe.
+## Petri/WF-Net for one transfer: validate the request, then use the store under
+## the lock and a transfer slot in parallel, or send an ERROR. Proved sound and 1-safe.
 workflow TftpTransferFlow(valid: bool) -> bool:
     verify: sound, 1_safe
     pool slot: int[0..2] = 2
@@ -163,7 +163,7 @@ workflow TftpTransferFlow(valid: bool) -> bool:
     step reject_req -> done:
         return False
 
-# Concurrent transfers sharing one StoreGate, model-checked together.
+## Concurrent transfers sharing one StoreGate, model-checked together.
 system TftpServerModel:
     compose:
         w1: TftpTransferFlow
@@ -180,7 +180,7 @@ system TftpServerModel:
 # Error codes: 0=undef, 1=not found, 2=access violation, 3=disk full,
 #              4=illegal op, 5=unknown TID, 6=file exists
 
-# Parser results for the NUL-terminated strings and the five TFTP packet types.
+## Parser results for the NUL-terminated strings and the five TFTP packet types.
 entity CStrResult:
     ok: bool
     text: str
@@ -208,7 +208,7 @@ entity ErrPacket:
     code: U16
     msg: str
 
-# Messages exchanged with the file-store actor.
+## Messages exchanged with the file-store actor.
 entity StoreReply:
     found: bool
     ok: bool
@@ -222,7 +222,7 @@ entity StoreCmd:
     data: bytes.ByteView
     reply: conc.Channel[StoreReply]
 
-# Read a NUL-terminated string starting at `start`; every read is proved in bounds.
+## Read a NUL-terminated string starting at `start`; every read is proved in bounds.
 def parse_cstr(pkt: bytes.ByteView, start: int) -> CStrResult:
     requires: start >= 0 and start <= pkt.len() and pkt.len() <= 65535  # precondition every caller must prove
     n = pkt.len()
@@ -238,7 +238,7 @@ def parse_cstr(pkt: bytes.ByteView, start: int) -> CStrResult:
         i += 1
     return CStrResult(ok=False, text="", next=0)
 
-# Lowercase an ASCII string (transfer modes are case-insensitive).
+## Lowercase an ASCII string (transfer modes are case-insensitive).
 def ascii_lower(s: str) -> str:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -259,7 +259,7 @@ def ascii_lower(s: str) -> str:
         Ok(res) -> return res
         Err(_) -> return ""
 
-# Reject path traversal and unsafe characters in requested file names.
+## Reject path traversal and unsafe characters in requested file names.
 def is_safe_filename(name: str) -> bool:
     bv = bytes.from_str(name)
     n = bv.len()
@@ -285,7 +285,7 @@ def is_safe_filename(name: str) -> bool:
         return False
     return True
 
-# Parse an RRQ/WRQ packet: opcode, file name and mode.
+## Parse an RRQ/WRQ packet: opcode, file name and mode.
 def parse_request(pkt: bytes.ByteView) -> ReqPacket:
     n = pkt.len()
     if n < 4 or n > 512:
@@ -311,13 +311,13 @@ def parse_request(pkt: bytes.ByteView) -> ReqPacket:
         return ReqPacket(ok=False, opcode=0, filename="", mode="", err_code=2, err_msg="Access violation")
     return ReqPacket(ok=True, opcode=op, filename=fn.text, mode=mode_low, err_code=0, err_msg="")
 
-# The 16-bit opcode, or 0 if the packet is too short.
+## The 16-bit opcode, or 0 if the packet is too short.
 def parse_opcode(pkt: bytes.ByteView) -> int[0..65535]:
     if pkt.len() < 2:
         return 0
     return pkt.read_u16_be(0)
 
-# Parse DATA, ACK and ERROR packets.
+## Parse DATA, ACK and ERROR packets.
 def parse_data(pkt: bytes.ByteView) -> DataPacket:
     n = pkt.len()
     empty = bytes.from_str("")
@@ -349,7 +349,7 @@ def parse_error(pkt: bytes.ByteView) -> ErrPacket:
         return ErrPacket(ok=False, code=code, msg="")
     return ErrPacket(ok=True, code=code, msg=cs.text)
 
-# Encoders for the five TFTP packet types.
+## Encoders for the five TFTP packet types.
 def encode_rrq(filename: str, mode: str) -> bytes.ByteView:
     return bytes.u16_be(1).concat(bytes.from_str(filename)).concat(bytes.u8(0)).concat(bytes.from_str(mode)).concat(bytes.u8(0))
 
@@ -367,7 +367,7 @@ def encode_error(code: U16, msg: str) -> bytes.ByteView:
 
 # --- RFC 764 / RFC 1350 netascii codec ---
 
-# netascii codec (RFC 764): LF <-> CR LF and CR <-> CR NUL.
+## netascii codec (RFC 764): LF <-> CR LF and CR <-> CR NUL.
 def encode_netascii(src: bytes.ByteView) -> Result[bytes.ByteView, str]:
     n = src.len()
     if n > 131072:
@@ -415,7 +415,7 @@ def decode_netascii(src: bytes.ByteView) -> Result[bytes.ByteView, str]:
 
 # --- Single-owner in-memory file store actor ---
 
-# Deterministic test payload of the given length.
+## Deterministic test payload of the given length.
 def make_pattern_bytes(length: int[0..4096]) -> bytes.ByteView:
     out = bytes.from_str("")
     i = 0
@@ -427,7 +427,7 @@ def make_pattern_bytes(length: int[0..4096]) -> bytes.ByteView:
         i += 1
     return out
 
-# The initial in-memory file store used by the self-test.
+## The initial in-memory file store used by the self-test.
 def init_store() -> map[str, bytes.ByteView]:
     m: map[str, bytes.ByteView] = {}
     m["hello.txt"] = bytes.from_str("hello from anima tftp\nsecond line\n")
@@ -436,7 +436,7 @@ def init_store() -> map[str, bytes.ByteView]:
     m["multi.bin"] = make_pattern_bytes(1300)
     return m
 
-# Actor that owns the file map; all reads and writes go through its channel.
+## Actor that owns the file map; all reads and writes go through its channel.
 def store_actor(ch: conc.Channel[StoreCmd]) -> int:
     files = init_store()
     empty = bytes.from_str("")
@@ -484,7 +484,7 @@ def store_actor(ch: conc.Channel[StoreCmd]) -> int:
                 running = False
     return 0
 
-# Send one request to the store actor and wait for the reply.
+## Send one request to the store actor and wait for the reply.
 def store_call(ch: conc.Channel[StoreCmd], op: str, name: str, data: bytes.ByteView) -> StoreReply:
     rc = conc.Channel[StoreReply](1)  # private reply channel with capacity 1
     empty = bytes.from_str("")
@@ -496,7 +496,7 @@ def store_call(ch: conc.Channel[StoreCmd], op: str, name: str, data: bytes.ByteV
     rc.close()
     return res
 
-# Ask the store actor to stop.
+## Ask the store actor to stop.
 def store_stop(ch: conc.Channel[StoreCmd]) -> bool:
     rc = conc.Channel[StoreReply](1)
     empty = bytes.from_str("")
@@ -510,7 +510,7 @@ def store_stop(ch: conc.Channel[StoreCmd]) -> bool:
 
 # --- Per-transfer RRQ and WRQ handlers (ephemeral TID sockets) ---
 
-# Current time in ms, clamped into a range SPARK can reason about.
+## Current time in ms, clamped into a range SPARK can reason about.
 def now_clamped_ms() -> int[0..4_000_000_000_000]:
     t = time.now_ms()
     if t < 0:
@@ -519,7 +519,7 @@ def now_clamped_ms() -> int[0..4_000_000_000_000]:
         return 4_000_000_000_000
     return t
 
-# Time left until `deadline`, clamped into [1, max_ms].
+## Time left until `deadline`, clamped into [1, max_ms].
 def remaining_timeout(deadline: int[0..4_000_001_000_000], max_ms: TimeoutMs) -> TimeoutMs:
     now = now_clamped_ms()
     if deadline <= now:
@@ -531,8 +531,8 @@ def remaining_timeout(deadline: int[0..4_000_001_000_000], max_ms: TimeoutMs) ->
         return 1
     return rem
 
-# Serve one read request from a fresh ephemeral socket (new TID), retransmitting
-# only on timeout and ignoring duplicate ACKs, as proved in the model above.
+## Serve one read request from a fresh ephemeral socket (new TID), retransmitting
+## only on timeout and ignoring duplicate ACKs, as proved in the model above.
 def handle_rrq(bind_host: str, client_host: str, client_port: ValidPort, filename: str, mode: str, store_ch: conc.Channel[StoreCmd], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> bool:
     empty = bytes.from_str("")
     match sock.bind_udp(bind_host, 0):
@@ -634,7 +634,7 @@ def handle_rrq(bind_host: str, client_host: str, client_port: ValidPort, filenam
         Err(_) ->
             return False
 
-# Serve one write request: ACK each block, then store the file.
+## Serve one write request: ACK each block, then store the file.
 def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filename: str, mode: str, store_ch: conc.Channel[StoreCmd], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> bool:
     empty = bytes.from_str("")
     match sock.bind_udp(bind_host, 0):
@@ -775,7 +775,7 @@ def handle_wrq(bind_host: str, client_host: str, client_port: ValidPort, filenam
 
 # --- Main UDP listener loop ---
 
-# Main server loop: owns the listener and starts one worker per request.
+## Main server loop: owns the listener and starts one worker per request.
 def serve_tftp_loop(own udp: sock.UdpSocket, bind_host: str, store_ch: conc.Channel[StoreCmd], stop_flag: conc.Mutex[bool], timeout_ms: TimeoutMs, max_retries: int[1..10]) -> int:  # `own`: this function must close udp on every path
     workers = conc.ThreadPool(8, 32)
     handled = 0
@@ -803,7 +803,7 @@ def serve_tftp_loop(own udp: sock.UdpSocket, bind_host: str, store_ch: conc.Chan
     udp.close()
     return handled
 
-# Standalone server mode on host:port.
+## Standalone server mode on host:port.
 def run_standalone_server(host: str, port: PortNum) -> int:
     match sock.bind_udp(host, port):
         Ok(udp) ->
@@ -824,7 +824,7 @@ def run_standalone_server(host: str, port: PortNum) -> int:
 
 # --- Built-in self-test (RRQ, WRQ, exact-512B, netascii, dup-ACK, timeout, TID, errors) ---
 
-# Test client: download a file.
+## Test client: download a file.
 def client_rrq(server_port: ValidPort, filename: str, mode: str) -> Result[bytes.ByteView, str]:
     match sock.bind_udp("127.0.0.1", 0):
         Ok(u) ->
@@ -873,7 +873,7 @@ def client_rrq(server_port: ValidPort, filename: str, mode: str) -> Result[bytes
         Err(e) ->
             return Err(e)
 
-# Test client: upload a file.
+## Test client: upload a file.
 def client_wrq(server_port: ValidPort, filename: str, mode: str, data: bytes.ByteView) -> Result[bool, str]:
     total = data.len()
     if total > 131072:
@@ -1020,7 +1020,7 @@ def test_sorcerers_apprentice_and_tid(server_port: ValidPort) -> bool:
         Err(_) ->
             return False
 
-# Read-request cases of the self-test; returns how many passed.
+## Read-request cases of the self-test; returns how many passed.
 def self_test_rrq_cases(port: ValidPort) -> int[0..6]:  # refined return type: at most 6 passing cases
     p: int[0..6] = 0
     # 1. RRQ hello.txt (octet)
@@ -1063,7 +1063,7 @@ def self_test_rrq_cases(port: ValidPort) -> int[0..6]:  # refined return type: a
         p += 1
     return p
 
-# Write-request and error cases of the self-test.
+## Write-request and error cases of the self-test.
 def self_test_wrq_and_err_cases(port: ValidPort) -> int[0..5]:
     p: int[0..5] = 0
     # 7. WRQ upload + RRQ read-back (700 binary bytes)
@@ -1106,7 +1106,7 @@ def self_test_wrq_and_err_cases(port: ValidPort) -> int[0..5]:
                 p += 1
     return p
 
-# Start the server and the store actor, run every test case, then shut down.
+## Start the server and the store actor, run every test case, then shut down.
 def run_self_test() -> int:
     # Exercise both workflow paths
     wf_ok = run_workflow TftpTransferFlow(True)
@@ -1144,7 +1144,7 @@ def run_self_test() -> int:
             print(f"bind error: {e}")
             return 1
 
-# Parse a decimal port number without overflow.
+## Parse a decimal port number without overflow.
 def parse_port_str(s: str) -> Result[PortNum, str]:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -1164,7 +1164,7 @@ def parse_port_str(s: str) -> Result[PortNum, str]:
         i += 1
     return Ok(val)
 
-# No arguments: self-test. `-- server HOST PORT` runs a real server.
+## No arguments: self-test. `-- server HOST PORT` runs a real server.
 def main() -> int:
     args = cli.args()
     if len(args) >= 4 and args[1] == "server":

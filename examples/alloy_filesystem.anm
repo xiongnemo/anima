@@ -1,10 +1,10 @@
-# Classic Alloy File System Model (Daniel Jackson, Software Abstractions)
-# Demonstrates: acyclic(Dir.subdirs), transitive & reflexive-transitive closure
-# (.^subdirs, .*subdirs), reverse navigation (.~subdirs, .~files), cardinality
-# predicates (one, lone, no), set equality (==), multi-variable quantifiers,
-# and bounded relational SAT solving with run + assert.
+##! Classic Alloy File System Model (Daniel Jackson, Software Abstractions)
+##! Demonstrates: acyclic(Dir.subdirs), transitive & reflexive-transitive closure
+##! (.^subdirs, .*subdirs), reverse navigation (.~subdirs, .~files), cardinality
+##! predicates (one, lone, no), set equality (==), multi-variable quantifiers,
+##! and bounded relational SAT solving with run + assert.
 
-# Signatures for the bounded relational model.
+## Signatures for the bounded relational model.
 entity File:
     name: str
 
@@ -13,8 +13,8 @@ entity Dir:
     rel subdirs -> 0..* Dir  # `rel` declares a relation with a multiplicity (here: zero or more)
     rel files -> 0..* File
 
-# Alloy-style model: facts are assumed, asserts are checked for every instance
-# within the scopes below, and `run` must find at least one instance.
+## Alloy-style model: facts are assumed, asserts are checked for every instance
+## within the scopes below, and `run` must find at least one instance.
 model FileSystem:
     scope Dir = 4  # search all instances with at most 4 Dirs
     scope File = 4
@@ -31,7 +31,7 @@ model FileSystem:
 
     run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files  # guards against vacuous facts: a nested file must be possible
 
-# Reached only after the relational kernel has proved every assert.
+## Reached only after the relational kernel has proved every assert.
 def main() -> int:
     print("Alloy FileSystem verified: Acyclic + UniqueRoot + DisjointSubtrees + FileOwnership")
     return 0

@@ -61,13 +61,18 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
+<pre><code class="language-anima">##! Escrow account example verified by SPARK + AnimaSMT.
 
+## Refined monetary amount in cents (0 to 1,000,000).
+type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
+
+## UML entity holding an account's spendable and escrowed funds.
 entity Account:  # UML entity (class) holding an account's money
     balance: Money  # spendable balance
     escrow:  Money  # money reserved in escrow
     invariant: balance + escrow &lt;= 1_000_000  # class invariant: the total never exceeds the cap
 
+## Move `amt` from `balance` into `escrow`, preserving total funds.
 def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt from balance to escrow; mut = may modify acc
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: total money is conserved
     if acc.balance &gt;= amt:  # only lock if there is enough balance
@@ -81,7 +86,10 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt fr
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">property OneWaySafety:  # safety property: the allowed order of bridge events
+<pre><code class="language-anima">##! Single-lane bridge concurrency model checked by FSP/LTS.
+
+## Safety property: red and blue cars never occupy the bridge together.
+property OneWaySafety:  # safety property: the allowed order of bridge events
     state Empty:  # bridge is empty
         on red_enter  -&gt; RedBusy  # a red car may enter
         on blue_enter -&gt; BlueBusy  # or a blue car may enter
@@ -92,6 +100,7 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt fr
 
 progress RedProgress = {red_enter}  # progress: red_enter must keep happening (no starvation)
 
+## Compose the bridge processes and verify safety, progress, and LTL.
 system SingleLaneBridge:  # compose processes and model-check them
     compose:  # the processes running in parallel
         red:  RedCar  # red car process
@@ -108,7 +117,10 @@ system SingleLaneBridge:  # compose processes and model-check them
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # Petri/WF-Net workflow for one order
+<pre><code class="language-anima">##! Order settlement workflow checked by the Petri / WF-Net kernel.
+
+## Lock funds, then settle vault and audit log in parallel without leaks.
+workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # Petri/WF-Net workflow for one order
     verify: sound, 1_safe  # prove: always completes, at most one token per place
     pool verifier_slot: int[0..2] = 2  # resource pool with 2 slots that must be returned
 
@@ -136,14 +148,19 @@ system SingleLaneBridge:  # compose processes and model-check them
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">entity File:  # UML entity: a file
+<pre><code class="language-anima">##! Bounded relational filesystem model checked by the Alloy kernel.
+
+## File signature.
+entity File:  # UML entity: a file
     name: str  # file name
 
+## Directory signature with child `subdirs` and `files` relations.
 entity Dir:  # UML entity: a directory
     name: str  # directory name
     rel subdirs -&gt; 0..* Dir  # association: zero or more child Dirs
     rel files   -&gt; 0..* File  # association: zero or more Files
 
+## Prove acyclicity, unique root, and disjoint directory trees.
 model FileSystem:  # Alloy-style bounded relational model
     scope Dir = 4  # up to 4 Dirs per instance
     scope File = 4  # up to 4 Files per instance
@@ -159,7 +176,10 @@ model FileSystem:  # Alloy-style bounded relational model
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
+<pre><code class="language-anima">##! Two-phase commit protocol checked under asynchronous faults.
+
+## Verify atomic commit/abort agreement across `Coordinator` and `Participant`.
+protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
     role Coordinator(1):  # exactly one coordinator node
         state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
         state yes_mask: int[0..3] = 0  # bitmask of participants that voted yes

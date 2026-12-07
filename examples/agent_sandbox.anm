@@ -1,21 +1,21 @@
-# agent_sandbox.anm — LLM Agent Security Reference Monitor & Tool Sandbox
-# Proves:
-#   1. SPARK: Token & API budget conservation (no negative balance or budget runaway)
-#   2. FSP/LTS: Unapproved shell execution is statically unreachable (ERROR=-1)
-#   3. Petri WF-Net: Multi-tool sub-agent execution is 1-safe, bounded, and Sound
+##! agent_sandbox.anm — LLM Agent Security Reference Monitor & Tool Sandbox
+##! Proves:
+##!   1. SPARK: Token & API budget conservation (no negative balance or budget runaway)
+##!   2. FSP/LTS: Unapproved shell execution is statically unreachable (ERROR=-1)
+##!   3. Petri WF-Net: Multi-tool sub-agent execution is 1-safe, bounded, and Sound
 
-# Refinement types: the remaining/spent token budget and the cost of one tool call.
+## Refinement types: the remaining/spent token budget and the cost of one tool call.
 type TokenBudget = int[0..100_000]
 type Cost        = int[1..5_000]
 
-# Per-session token accounting; the invariant caps total usage at 100,000 tokens.
+## Per-session token accounting; the invariant caps total usage at 100,000 tokens.
 entity AgentSession:
     budget_left: TokenBudget
     budget_spent: TokenBudget
     invariant: budget_left + budget_spent <= 100_000
 
-# Charge one tool call against the budget. SPARK proves the total is conserved
-# and that neither field can underflow or exceed its range.
+## Charge one tool call against the budget. SPARK proves the total is conserved
+## and that neither field can underflow or exceed its range.
 def charge_tool_call(mut sess: AgentSession, cost: Cost) -> bool:
     requires: sess.budget_left + sess.budget_spent <= 100_000
     ensures:  sess.budget_left + sess.budget_spent == old(sess.budget_left) + old(sess.budget_spent)  # old(e) = value of e on entry
@@ -25,8 +25,8 @@ def charge_tool_call(mut sess: AgentSession, cost: Cost) -> bool:
         return True
     return False
 
-# Reference monitor (FSP/LTS): a shell command may run only after an explicit
-# policy_allow, and every execution must be audited before the next approval.
+## Reference monitor (FSP/LTS): a shell command may run only after an explicit
+## policy_allow, and every execution must be audited before the next approval.
 monitor ToolGate:
     approved: control int[0..1] = 0  # `control` variable: part of the LTS state, checked by the per-state invariants
 
@@ -47,8 +47,8 @@ monitor ToolGate:
         invariant: approved == 0
         on log_audit -> Unapproved
 
-# Safety property: exec_shell is only accepted in Authorized, i.e. after policy_allow.
-# Any trace that violates it maps to the ERROR state and is rejected.
+## Safety property: exec_shell is only accepted in Authorized, i.e. after policy_allow.
+## Any trace that violates it maps to the ERROR state and is rejected.
 property NoUnapprovedShell:
     state Safe:
         on policy_allow -> Authorized
@@ -61,8 +61,8 @@ property NoUnapprovedShell:
 # Progress (liveness): the sandbox can always eventually audit or deny again.
 progress SandboxReturnsToSafe = {log_audit, deny_shell}
 
-# Petri/WF-Net: charge the budget, then run a read-only context fetch and a gated
-# shell call in parallel. The kernel proves soundness, 1-safety and no slot leaks.
+## Petri/WF-Net: charge the budget, then run a read-only context fetch and a gated
+## shell call in parallel. The kernel proves soundness, 1-safety and no slot leaks.
 workflow AgentPlan(mut sess: AgentSession, step_cost: Cost) -> bool:
     verify: sound, 1_safe
     pool sandbox_slot: int[0..2] = 2  # counting resource with 2 slots; every acquire must be released
@@ -90,7 +90,7 @@ workflow AgentPlan(mut sess: AgentSession, step_cost: Cost) -> bool:
     step abort_plan -> done:
         return False
 
-# Compose the workflow with the monitor and model-check the product state space.
+## Compose the workflow with the monitor and model-check the product state space.
 system AgentSecurityCell:
     compose:
         agent: AgentPlan
@@ -100,7 +100,7 @@ system AgentSecurityCell:
         satisfies NoUnapprovedShell
         ltl: always (exec_shell -> eventually log_audit)
 
-# Run one plan with a 1,500-token step and check the resulting balances.
+## Run one plan with a 1,500-token step and check the resulting balances.
 def main() -> int:
     sess = AgentSession(budget_left=10_000, budget_spent=0)
     ran = run_workflow AgentPlan(mut sess, 1500)  # run_workflow executes the verified Petri workflow

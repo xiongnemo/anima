@@ -64,12 +64,21 @@
         <h2>1. Lexical structure</h2>
         <ul>
           <li><strong>Encoding &amp; layout:</strong> UTF-8 source files with Python-style indentation (<code>INDENT</code> / <code>DEDENT</code>, 4 spaces recommended; tabs and mixed indentation are rejected).</li>
-          <li><strong>Comments:</strong> Line comments begin with <code>#</code> and run to the end of the line.</li>
+          <li><strong>Comments &amp; doc comments:</strong> <code>#</code> starts an ordinary line comment; <code>##</code> attaches Markdown documentation to the immediately following declaration or member; <code>##!</code> documents the enclosing module. Surfaced by LSP hover/completion/signature help and <code>anima doc</code>.</li>
           <li><strong>Identifiers:</strong> ASCII letter or <code>_</code> followed by letters, digits, or <code>_</code>.</li>
           <li><strong>Integer literals:</strong> Signed 64-bit integers supporting decimal (<code>42</code>, <code>1_000_000</code>), hex (<code>0xFF</code>), binary (<code>0b1010</code>), and octal (<code>0o755</code>).</li>
-          <li><strong>Strings &amp; f-strings:</strong> Double or single quoted (<code>"hi\n"</code>, <code>'hi'</code>), escapes <code>\n \r \t \\ \" \' \xNN</code> (no NUL bytes). Format strings: <code>f"balance={acc.balance}"</code> (escape braces via <code>{{</code> / <code>}}</code>).</li>
+          <li><strong>Strings &amp; f-strings:</strong> Single-line (<code>"hi\n"</code>, <code>'hi'</code>) and triple-quoted multiline literals (<code>"""..."""</code>, <code>'''...'''</code>, with common leading indentation stripped). Escapes: <code>\n \r \t \\ \" \' \xNN</code> (no NUL bytes). Format strings: <code>f"balance={acc.balance}"</code> and <code>f"""..."""</code> (escape braces via <code>{{</code> / <code>}}</code>).</li>
           <li><strong>Booleans &amp; none:</strong> <code>True</code>, <code>False</code>, <code>None</code>.</li>
         </ul>
+<pre><code class="language-anima">##! Module documentation comment (describes the current file).
+
+## Declaration documentation comment with inline `code`.
+def banner(name: str, count: int) -&gt; str:
+    # Ordinary comment (ignored by `anima doc` and LSP hover)
+    return f"""
+    Hello, {name}!
+    Items: {count}
+    """</code></pre>
         <h3>Hard keywords</h3>
         <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
 run_workflow  and  or  not  implies  True  False  None  with</code></pre>
@@ -366,9 +375,14 @@ model FileSystem:  # Alloy-style bounded relational model
 
       <section id="cli" class="section-block">
         <h2>14. CLI, LSP &amp; diagnostics</h2>
-<pre><code>anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
+<pre><code>anima init    [dir]
+anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
 anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
 anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
+anima fmt     [--check | -w] [path...]
+anima lint    [--json] [--deny-warnings] [path...]
+anima doc     [--format md|json] [-o out_path] [path...]
+anima test    [--verbose] [path...]
 anima disasm  &lt;file.anm&gt;
 anima uml     [--format mermaid|dot] &lt;file.anm&gt;
 anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;

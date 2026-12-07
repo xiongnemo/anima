@@ -1,31 +1,31 @@
-# Interactive transactional key-value store: a REPL with BEGIN / COMMIT /
-# ROLLBACK, checked by SPARK + FSP/LTS + Petri before it runs.
-#
-#   anima run examples/txn_kv.anm
-#   > begin
-#   > set user:1 Ada Lovelace
-#   > get user:1
-#   > commit
-#
-# This is a single-client, in-memory store with the transactions that
-# examples/mini_redis.anm does not have yet. Behind std.socket and the RESP2
-# parser of mini_redis.anm, BEGIN / COMMIT / ROLLBACK become Redis's MULTI /
-# EXEC / DISCARD for redis-cli; examples/mini_redis_raft.anm then shows how to
-# replicate the committed writes.
-#
-# SPARK proves a transaction never stages more than 32 writes and that a
-# closed transaction holds nothing; FSP/LTS proves COMMIT and ROLLBACK only
-# happen inside BEGIN, with no deadlock and a transaction that can always end;
-# Petri/WF-Net proves the commit pipeline always completes and returns both the
-# write-ahead-log slot and the store lock.
+##! Interactive transactional key-value store: a REPL with BEGIN / COMMIT /
+##! ROLLBACK, checked by SPARK + FSP/LTS + Petri before it runs.
+##!
+##!   anima run examples/txn_kv.anm
+##!   > begin
+##!   > set user:1 Ada Lovelace
+##!   > get user:1
+##!   > commit
+##!
+##! This is a single-client, in-memory store with the transactions that
+##! examples/mini_redis.anm does not have yet. Behind std.socket and the RESP2
+##! parser of mini_redis.anm, BEGIN / COMMIT / ROLLBACK become Redis's MULTI /
+##! EXEC / DISCARD for redis-cli; examples/mini_redis_raft.anm then shows how to
+##! replicate the committed writes.
+##!
+##! SPARK proves a transaction never stages more than 32 writes and that a
+##! closed transaction holds nothing; FSP/LTS proves COMMIT and ROLLBACK only
+##! happen inside BEGIN, with no deadlock and a transaction that can always end;
+##! Petri/WF-Net proves the commit pipeline always completes and returns both the
+##! write-ahead-log slot and the store lock.
 import std.bytes as bytes  # byte views, used to split a command line into words
 import std.io as io  # interactive stdin/stdout (end of input is an Err, not a crash)
 
 type OpCount = int[0..32]  # refinement type: at most 32 staged writes per transaction
 
-# UML class for the database. `puts` and `dels` are the staged writes of the
-# open transaction; they reach `store` only on commit. The invariant says a
-# closed transaction holds no staged writes.
+## UML class for the database. `puts` and `dels` are the staged writes of the
+## open transaction; they reach `store` only on commit. The invariant says a
+## closed transaction holds no staged writes.
 entity Db:
     store: map[str, str]  # committed data
     puts: map[str, str]  # staged SET k v
@@ -35,14 +35,14 @@ entity Db:
     commits: int[0..1_000_000]  # committed transactions (bounded counter)
     invariant: open == 1 or ops == 0  # a closed transaction stages nothing
 
-# Start a transaction. Only legal when none is open (the caller checks).
+## Start a transaction. Only legal when none is open (the caller checks).
 def begin(mut db: Db):
     requires: db.open == 0
     ensures: db.open == 1 and db.ops == 0
     db.open = 1
     db.ops = 0
 
-# Stage one write. `?`-free: a full transaction is reported, never overflowed.
+## Stage one write. `?`-free: a full transaction is reported, never overflowed.
 def stage(mut db: Db, k: str, v: str, is_del: bool) -> bool:
     requires: db.open == 1
     ensures: db.open == 1  # staging never closes the transaction
@@ -57,7 +57,7 @@ def stage(mut db: Db, k: str, v: str, is_del: bool) -> bool:
     db.ops = db.ops + 1
     return True
 
-# Throw the staged writes away.
+## Throw the staged writes away.
 def rollback(mut db: Db):
     requires: db.open == 1
     ensures: db.open == 0 and db.ops == 0  # closed and empty, as the invariant needs
@@ -66,7 +66,7 @@ def rollback(mut db: Db):
     db.open = 0
     db.ops = 0
 
-# Apply the staged writes to the store, all of them, then close.
+## Apply the staged writes to the store, all of them, then close.
 def apply(mut db: Db):
     requires: db.open == 1
     ensures: db.open == 0 and db.ops == 0
@@ -82,7 +82,7 @@ def apply(mut db: Db):
     if db.commits < 1_000_000:
         db.commits = db.commits + 1
 
-# Read a key as the open transaction sees it: staged writes first.
+## Read a key as the open transaction sees it: staged writes first.
 def read(db: Db, k: str) -> Option[str]:
     if db.open == 1 and k in db.dels:
         return None
@@ -92,8 +92,8 @@ def read(db: Db, k: str) -> Option[str]:
         return Some(db.store[k])
     return None
 
-# FSP/LTS model of one client session. Outside a transaction every write is
-# applied at once (autocommit); inside one it is staged.
+## FSP/LTS model of one client session. Outside a transaction every write is
+## applied at once (autocommit); inside one it is staged.
 monitor Session:
     in_txn: control int[0..1] = 0
 
@@ -110,7 +110,7 @@ monitor Session:
         on rollback -> Auto:
             in_txn = 0
 
-# Safety property: COMMIT and ROLLBACK only inside BEGIN, never two BEGINs.
+## Safety property: COMMIT and ROLLBACK only inside BEGIN, never two BEGINs.
 property TxnBrackets:
     state Outside:
         on begin -> Inside
@@ -118,9 +118,9 @@ property TxnBrackets:
         on commit -> Outside
         on rollback -> Outside
 
-# Petri/WF-Net for COMMIT. The log record and the store update are two
-# resources: a write-ahead-log slot and the store lock. The kernel proves every
-# path returns both, never holds two tokens in one place, and always ends.
+## Petri/WF-Net for COMMIT. The log record and the store update are two
+## resources: a write-ahead-log slot and the store lock. The kernel proves every
+## path returns both, never holds two tokens in one place, and always ends.
 workflow Commit(mut db: Db) -> bool:
     verify: sound, 1_safe
     pool wal: int[0..1] = 1  # one write-ahead-log slot
@@ -150,8 +150,8 @@ workflow Commit(mut db: Db) -> bool:
     step refuse -> done:
         return False
 
-# The user may type any command at any time; the Session monitor decides which
-# ones are legal right now. The REPL itself never needs to track the session.
+## The user may type any command at any time; the Session monitor decides which
+## ones are legal right now. The REPL itself never needs to track the session.
 machine Repl:
     state Ready:
         on Session.write -> Ready  # SET or DEL
@@ -161,7 +161,7 @@ machine Repl:
 # Progress: from every reachable state a transaction can still end.
 progress CanFinish = {commit, rollback}
 
-# The REPL, the session protocol and the commit pipeline, model-checked together.
+## The REPL, the session protocol and the commit pipeline, model-checked together.
 system Client:
     compose:
         repl: Repl
@@ -172,9 +172,9 @@ system Client:
         satisfies TxnBrackets
         satisfies CanFinish  # an open transaction can always still end
 
-# Split a line into at most 3 words: the command, the key, and the rest (so a
-# value may hold spaces, leading ones included: only the one space after the
-# key separates them). For any command but `set`, trailing spaces are ignored. Every byte read is proved inside the view.
+## Split a line into at most 3 words: the command, the key, and the rest (so a
+## value may hold spaces, leading ones included: only the one space after the
+## key separates them). For any command but `set`, trailing spaces are ignored. Every byte read is proved inside the view.
 def words(line: str) -> list[str]:
     bv = bytes.from_str(line)
     n = bv.len()
