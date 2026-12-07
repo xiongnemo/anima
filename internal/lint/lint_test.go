@@ -165,6 +165,60 @@ def main() -> int:
 `,
 			wantCode: "W011",
 		},
+		{
+			name: "W001 qualified run_workflow and variant pattern credit import",
+			src: `import "./flows.anm" as fl
+import "./types.anm" as ty
+
+def run_one(v: int) -> int:
+    res = run_workflow fl.Job(v)
+    match res:
+        ty.Done(n) -> return n
+        _ -> return 0
+`,
+			absent: "W001",
+		},
+		{
+			name: "W003 lambda parameter does not credit unused outer parameter",
+			src: `def f(x: int, xs: list[int]) -> list[int]:
+    return xs |> map((x) => x + 1)
+`,
+			wantCode: "W003",
+		},
+		{
+			name: "W001 local variable does not credit unused same-named import",
+			src: `import std.io as io
+
+def main() -> int:
+    io = 42
+    return io
+`,
+			wantCode: "W001",
+		},
+		{
+			name: "W002 unused local in one branch not hidden by read in sibling branch",
+			src: `def f(flag: bool) -> int:
+    if flag:
+        tmp = 1
+        return 0
+    else:
+        tmp = 2
+        return tmp
+`,
+			wantCode: "W002",
+		},
+		{
+			name: "W004 unused self-recursive helper is still reported",
+			src: `def dead_rec(n: int) -> int:
+    if n <= 0:
+        return 0
+    return dead_rec(n - 1)
+
+def main() -> int:
+    return 0
+`,
+			wantCode: "W004",
+		},
 	}
 
 	for _, tc := range tests {
@@ -181,4 +235,26 @@ def main() -> int:
 			}
 		})
 	}
+}
+
+func TestW002SideEffectAdvice(t *testing.T) {
+	findings, err := AnalyzeSource("test.anm", `def side() -> int:
+    return 1
+
+def main() -> int:
+    res = side()
+    return 0
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Code == "W002" {
+			if f.Fix == "" || f.Fix == "prefix with '_' (e.g. _res) or remove the assignment" {
+				t.Fatalf("expected side-effect-safe fix advice, got %q", f.Fix)
+			}
+			return
+		}
+	}
+	t.Fatalf("expected W002 finding, got %+v", findings)
 }
