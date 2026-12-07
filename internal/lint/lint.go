@@ -794,7 +794,7 @@ func (l *linter) reportUnusedLocals(scope *localScope) {
 		}
 		fix := fmt.Sprintf("prefix with '_' (e.g. _%s) or remove the assignment", b.name)
 		if b.hasEffect {
-			fix = fmt.Sprintf("prefix with '_' (e.g. _%s) or keep only the right-hand call", b.name)
+			fix = fmt.Sprintf("prefix with '_' (e.g. _%s) to ignore the value", b.name)
 		}
 		l.add(
 			"W002", "unused-variable", SeverityWarning, b.span,
