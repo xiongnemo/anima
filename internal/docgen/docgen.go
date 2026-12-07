@@ -175,11 +175,15 @@ func BuildModuleDoc(filePath, src string) (*ModuleDoc, error) {
 				vnames := make([]string, 0, len(decl.Variants))
 				for _, v := range decl.Variants {
 					vnames = append(vnames, v.Name)
+					varDoc := ""
+					if v.Span.Line != decl.Span.Line {
+						varDoc = idx.DocForLine(v.Span.Line)
+					}
 					members = append(members, MemberDoc{
 						Name:      v.Name,
 						Kind:      "variant",
 						Signature: formatVariant(v),
-						Doc:       idx.DocForLine(v.Span.Line),
+						Doc:       varDoc,
 						Line:      v.Span.Line,
 					})
 				}

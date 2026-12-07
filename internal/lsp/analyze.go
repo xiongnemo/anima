@@ -465,13 +465,18 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 			}
 		}
 	}
-	addSym := func(e symbolEntry) {
-		attachDoc(&e)
+	addSymRaw := func(e symbolEntry, withDoc bool) {
+		if withDoc {
+			attachDoc(&e)
+		}
 		snap.Outline = append(snap.Outline, e)
 		if _, exists := snap.Symbols[e.Name]; !exists {
 			snap.SymbolOrder = append(snap.SymbolOrder, e.Name)
 			snap.Symbols[e.Name] = e
 		}
+	}
+	addSym := func(e symbolEntry) {
+		addSymRaw(e, true)
 	}
 
 	for _, d := range prog.Decls {
@@ -520,7 +525,7 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 				Span:     decl.Span,
 			})
 			for _, v := range decl.Variants {
-				addSym(symbolEntry{
+				addSymRaw(symbolEntry{
 					Name:     v.Name,
 					Kind:     SymbolKindEvent,
 					CompKind: CompletionKindClass,
@@ -528,7 +533,7 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 					Doc:      fmt.Sprintf("```anima\n%s :: %s\n```", v.Name, decl.Name),
 					URI:      uri,
 					Span:     v.Span,
-				})
+				}, v.Span.Line != decl.Span.Line)
 			}
 
 		case *ast.EntityDecl:
