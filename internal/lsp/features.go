@@ -1337,10 +1337,10 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 }
 
 // isTypeAnnotationPos reports whether the identifier token at aliasIdx sits in a
-// type-annotation position (after `->` or `<ident>:` or inside generic `[...]`),
-// where local value bindings never shadow import aliases.
-func isTypeAnnotationPos(toks []lexer.Token, aliasIdx int) bool {
-	if aliasIdx <= 0 || aliasIdx >= len(toks) {
+// type-annotation position (`def ... -> T:`, `<ident>: T` at statement/param/field
+// level, or inside generic `[...]`), where local value bindings never shadow import aliases.
+func isTypeAnnotationPos(toks []lexer.Token, aliasIdx int, braceDepth int) bool {
+	if braceDepth > 0 || aliasIdx <= 0 || aliasIdx >= len(toks) {
 		return false
 	}
 	bracketDepth := 0
@@ -1348,9 +1348,32 @@ func isTypeAnnotationPos(toks []lexer.Token, aliasIdx int) bool {
 		tk := toks[k]
 		switch tk.Kind {
 		case lexer.TokArrow:
-			return true
+			// Return type annotation only: `def name(...) -> T:` (not a `match` arm `pat -> expr`).
+			if k < 1 || toks[k-1].Kind != lexer.TokRParen {
+				return false
+			}
+			depth := 0
+			for p := k - 1; p >= 0; p-- {
+				if toks[p].Kind == lexer.TokRParen {
+					depth++
+				} else if toks[p].Kind == lexer.TokLParen {
+					depth--
+					if depth == 0 {
+						return p >= 2 && toks[p-1].Kind == lexer.TokIdent && toks[p-2].Kind == lexer.TokDef
+					}
+				}
+			}
+			return false
 		case lexer.TokColon:
-			return k > 0 && toks[k-1].Kind == lexer.TokIdent
+			if k < 1 || toks[k-1].Kind != lexer.TokIdent {
+				return false
+			}
+			if k == 1 {
+				return true
+			}
+			prev := toks[k-2].Kind
+			return prev == lexer.TokNewline || prev == lexer.TokIndent || prev == lexer.TokDedent ||
+				prev == lexer.TokLParen || prev == lexer.TokComma
 		case lexer.TokRBracket:
 			bracketDepth++
 		case lexer.TokLBracket:
@@ -1374,6 +1397,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 	lines := strings.Split(src, "\n")
 	var out []Range
 	parenDepth := 0
+	braceDepth := 0
 	for i, tok := range toks {
 		switch tok.Kind {
 		case lexer.TokLParen:
@@ -1381,6 +1405,12 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		case lexer.TokRParen:
 			if parenDepth > 0 {
 				parenDepth--
+			}
+		case lexer.TokLBrace:
+			braceDepth++
+		case lexer.TokRBrace:
+			if braceDepth > 0 {
+				braceDepth--
 			}
 		}
 		if opts.minLine1 > 0 && tok.Span.Line < opts.minLine1 {
@@ -1405,7 +1435,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 			continue
 		}
 		if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
-			if !(opts.requireAlias != "" && opts.declIsType && i >= 2 && isTypeAnnotationPos(toks, i-2)) {
+			if !(opts.requireAlias != "" && opts.declIsType && i >= 2 && isTypeAnnotationPos(toks, i-2, braceDepth)) {
 				continue
 			}
 		}

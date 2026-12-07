@@ -629,9 +629,18 @@ def test_edges(xs: list[int], flag: bool) -> int:
 	typeUseURI := PathToURI(typeUsePath)
 	typeUseSrc := `import "./typelib.anm" as tl
 
+entity Holder:
+    Item: int
+
 def keep(tl: tl.Item) -> tl.Item:
     copy: tl.Item = tl
     return copy
+
+def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
+    m = {k: tl.Item}
+    match opt:
+        Some(v) -> return tl.Item + v
+        None -> return m[k]
 `
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: typeUseURI, LanguageID: "anima", Version: 1, Text: typeUseSrc},
