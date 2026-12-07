@@ -466,19 +466,22 @@ def safety(unused_param: int) -> int:
 		t.Fatalf("expected 2 edits (param + return, NOT escaped \\{{name}}), got %+v", escEdit.Changes[escURI])
 	}
 
-	// 5. Loop variable shadowing a top-level function only shadows inside the loop, not outside.
+	// 5. Multiple loop variables shadowing a top-level function only shadow inside each loop, not outside.
 	loopPath := filepath.Join(tmp, "loopshadow.anm")
 	loopURI := PathToURI(loopPath)
 	loopSrc := `def item(x: int) -> int:
     return x + 1
 
-def caller(xs: list[int]) -> int:
+def caller(xs: list[int], ys: list[int]) -> int:
     a = item(1)
     acc = 0
     for item in xs:
         acc = acc + item
     b = item(2)
-    return a + acc + b
+    for item in ys:
+        acc = acc + item
+    c = item(3)
+    return a + acc + b + c
 `
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: loopURI, LanguageID: "anima", Version: 1, Text: loopSrc},
@@ -491,8 +494,8 @@ def caller(xs: list[int]) -> int:
 	})
 	var loopEdit WorkspaceEdit
 	decodeResult(t, loopRen.Result, &loopEdit)
-	if len(loopEdit.Changes[loopURI]) != 3 {
-		t.Fatalf("expected 3 edits (decl + item(1) + item(2), excluding loop var), got %+v", loopEdit.Changes[loopURI])
+	if len(loopEdit.Changes[loopURI]) != 4 {
+		t.Fatalf("expected 4 edits (decl + item(1) + item(2) + item(3), excluding both loop vars), got %+v", loopEdit.Changes[loopURI])
 	}
 
 	// 6. Find All References starting on imported call `lib.helper(1)` must return both lib.anm and caller.anm.

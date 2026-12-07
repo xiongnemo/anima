@@ -1425,11 +1425,94 @@ func blockEndLine1(lines []string, headerLine1 int, maxLine1 int) int {
 	return last
 }
 
+func collectShadowSpansInStmts(stmts []ast.Stmt, lines []string, ident string, blockEnd int, out *[]lineSpan) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *ast.LetAssignStmt:
+			if s.Name == ident && s.Span.Line > 0 {
+				*out = append(*out, lineSpan{start: s.Span.Line, end: blockEnd})
+			}
+		case *ast.ForStmt:
+			loopEnd := blockEndLine1(lines, s.Span.Line, blockEnd)
+			if s.Var == ident && s.Span.Line > 0 {
+				*out = append(*out, lineSpan{start: s.Span.Line, end: loopEnd})
+			}
+			collectShadowSpansInStmts(s.Body, lines, ident, loopEnd, out)
+		case *ast.IfStmt:
+			for _, br := range s.Branches {
+				collectShadowSpansInStmts(br.Body, lines, ident, blockEnd, out)
+			}
+			collectShadowSpansInStmts(s.Else, lines, ident, blockEnd, out)
+		case *ast.WhileStmt:
+			collectShadowSpansInStmts(s.Body, lines, ident, blockEnd, out)
+		case *ast.MatchStmt:
+			for _, arm := range s.Arms {
+				armEnd := blockEnd
+				if arm.Span.Line > 0 {
+					armEnd = blockEndLine1(lines, arm.Span.Line, blockEnd)
+				}
+				if patternBindsIdent(arm.Pattern, ident) && arm.Span.Line > 0 {
+					*out = append(*out, lineSpan{start: arm.Span.Line, end: armEnd})
+				}
+				collectShadowSpansInStmts(arm.Body, lines, ident, armEnd, out)
+			}
+		}
+	}
+}
+
+func patternBindsIdent(pat ast.Pattern, ident string) bool {
+	if pat == nil {
+		return false
+	}
+	switch p := pat.(type) {
+	case *ast.VarPat:
+		return p.Name == ident
+	case *ast.VariantPat:
+		for _, sub := range p.Fields {
+			if patternBindsIdent(sub, ident) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 	if snap == nil {
 		return nil
 	}
 	var spans []lineSpan
+	if snap.Program != nil {
+		inFile := func(sp ast.Span) bool {
+			return snap.Path == "" || sp.File == "" || sameFile(sp.File, snap.Path)
+		}
+		for _, d := range snap.Program.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || !inFile(fn.Span) {
+				continue
+			}
+			sc := findScopeAtLine(snap, fn.Span.Line)
+			startLine := fn.Span.Line
+			endLine := len(snap.Lines)
+			if sc != nil {
+				startLine = sc.StartLine
+				endLine = sc.EndLine
+			}
+			paramShadows := false
+			for _, p := range fn.Params {
+				if p.Name == ident {
+					paramShadows = true
+					break
+				}
+			}
+			if paramShadows {
+				spans = append(spans, lineSpan{start: startLine, end: endLine})
+				continue
+			}
+			collectShadowSpansInStmts(fn.Body, snap.Lines, ident, endLine, &spans)
+		}
+		return spans
+	}
 	for _, sc := range snap.Scopes {
 		b, shadows := sc.Bindings[ident]
 		if !shadows {
@@ -1441,8 +1524,6 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 		}
 		startLine := b.Span.Line
 		endLine := sc.EndLine
-		// If the binding is introduced by a block header (`for ident in ...:` or `match` arm),
-		// scope shadowing to that block so calls outside the block are still found.
 		if startLine-1 >= 0 && startLine-1 < len(snap.Lines) {
 			trimmed := strings.TrimSpace(snap.Lines[startLine-1])
 			if strings.HasPrefix(trimmed, "for ") && strings.HasSuffix(trimmed, ":") {
