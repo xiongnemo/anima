@@ -1189,8 +1189,10 @@ func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDep
 	return true
 }
 
-// findIdentRangesInFStr scans `{expr}` interpolations inside a single-line f-string
-// token and returns UTF-16 ranges matching ident under opts.
+// findIdentRangesInFStr unescapes a single-line f-string token identically to
+// lexer.lexString while retaining a map back to rawLine byte offsets, then scans
+// `{expr}` interpolations identically to the parser (so `f"\{{name}}"` is treated
+// as escaped literal braces, not an interpolation).
 func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, ident string, opts identSearchOpts) []Range {
 	if fstrByteStart < 0 || fstrByteStart+2 >= len(rawLine) {
 		return nil
@@ -1199,28 +1201,57 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 	if quote != '"' && quote != '\'' {
 		return nil
 	}
-	var out []Range
+	var unescaped []byte
+	var rawIdx []int
 	i := fstrByteStart + 2
 	for i < len(rawLine) {
 		ch := rawLine[i]
-		if ch == '\\' {
+		if ch == '\\' && i+1 < len(rawLine) {
+			next := rawLine[i+1]
+			var outByte byte
+			switch next {
+			case 'n':
+				outByte = '\n'
+			case 'r':
+				outByte = '\r'
+			case 't':
+				outByte = '\t'
+			case '\\':
+				outByte = '\\'
+			case '"':
+				outByte = '"'
+			case '\'':
+				outByte = '\''
+			default:
+				outByte = next
+			}
+			unescaped = append(unescaped, outByte)
+			rawIdx = append(rawIdx, i+1)
 			i += 2
 			continue
 		}
 		if ch == quote {
 			break
 		}
-		if ch == '{' {
-			if i+1 < len(rawLine) && rawLine[i+1] == '{' {
-				i += 2
+		unescaped = append(unescaped, ch)
+		rawIdx = append(rawIdx, i)
+		i++
+	}
+
+	var out []Range
+	u := 0
+	for u < len(unescaped) {
+		if unescaped[u] == '{' {
+			if u+1 < len(unescaped) && unescaped[u+1] == '{' {
+				u += 2
 				continue
 			}
-			exprStart := i + 1
+			exprStart := u + 1
 			depth := 1
 			j := exprStart
 			var innerQuote byte
-			for j < len(rawLine) && depth > 0 {
-				c := rawLine[j]
+			for j < len(unescaped) && depth > 0 {
+				c := unescaped[j]
 				if innerQuote != 0 {
 					if c == '\\' {
 						j += 2
@@ -1245,7 +1276,7 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 				j++
 			}
 			if depth == 0 && j > exprStart {
-				exprSrc := rawLine[exprStart:j]
+				exprSrc := string(unescaped[exprStart:j])
 				if exprToks, err := lexer.Lex(filePath, exprSrc); err == nil {
 					pDepth := 0
 					for k, et := range exprToks {
@@ -1260,21 +1291,27 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) {
 							continue
 						}
-						byteStart := exprStart + (et.Span.Col - 1)
-						byteEnd := byteStart + len(ident)
-						if byteStart >= 0 && byteEnd <= len(rawLine) {
-							out = append(out, Range{
-								Start: Position{Line: line0, Character: byteColToUTF16(rawLine, byteStart)},
-								End:   Position{Line: line0, Character: byteColToUTF16(rawLine, byteEnd)},
-							})
+						uStart := exprStart + (et.Span.Col - 1)
+						if uStart >= 0 && uStart < len(rawIdx) {
+							byteStart := rawIdx[uStart]
+							byteEnd := byteStart + len(ident)
+							if byteStart >= 0 && byteEnd <= len(rawLine) && rawLine[byteStart:byteEnd] == ident {
+								out = append(out, Range{
+									Start: Position{Line: line0, Character: byteColToUTF16(rawLine, byteStart)},
+									End:   Position{Line: line0, Character: byteColToUTF16(rawLine, byteEnd)},
+								})
+							}
 						}
 					}
 				}
-				i = j + 1
+				u = j + 1
 				continue
 			}
+		} else if unescaped[u] == '}' && u+1 < len(unescaped) && unescaped[u+1] == '}' {
+			u += 2
+			continue
 		}
-		i++
+		u++
 	}
 	return out
 }
@@ -1339,9 +1376,9 @@ func isKeyword(w string) bool {
 	return false
 }
 
-func isCursorOnMemberAccess(lines []string, pos Position) bool {
+func memberPrefixBeforeCursor(lines []string, pos Position) (string, bool) {
 	if pos.Line < 0 || pos.Line >= len(lines) {
-		return false
+		return "", false
 	}
 	line := lines[pos.Line]
 	bcol := utf16ColToByte(line, pos.Character)
@@ -1352,7 +1389,40 @@ func isCursorOnMemberAccess(lines []string, pos Position) bool {
 	for start > 0 && isIdentChar(line[start-1]) {
 		start--
 	}
-	return start > 0 && line[start-1] == '.'
+	if start == 0 || line[start-1] != '.' {
+		return "", false
+	}
+	pEnd := start - 1
+	pStart := pEnd
+	for pStart > 0 && isIdentChar(line[pStart-1]) {
+		pStart--
+	}
+	return line[pStart:pEnd], true
+}
+
+func isCursorOnMemberAccess(lines []string, pos Position) bool {
+	_, ok := memberPrefixBeforeCursor(lines, pos)
+	return ok
+}
+
+func blockEndLine1(lines []string, headerLine1 int, maxLine1 int) int {
+	idx := headerLine1 - 1
+	if idx < 0 || idx >= len(lines) {
+		return maxLine1
+	}
+	headerIndent := leadingIndent(lines[idx])
+	last := headerLine1
+	for i := idx + 1; i < len(lines) && i+1 <= maxLine1; i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if leadingIndent(lines[i]) <= headerIndent {
+			break
+		}
+		last = i + 1
+	}
+	return last
 }
 
 func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
@@ -1361,9 +1431,25 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 	}
 	var spans []lineSpan
 	for _, sc := range snap.Scopes {
-		if _, shadows := sc.Bindings[ident]; shadows {
-			spans = append(spans, lineSpan{start: sc.StartLine, end: sc.EndLine})
+		b, shadows := sc.Bindings[ident]
+		if !shadows {
+			continue
 		}
+		if b.IsParam || b.Span.Line <= sc.StartLine {
+			spans = append(spans, lineSpan{start: sc.StartLine, end: sc.EndLine})
+			continue
+		}
+		startLine := b.Span.Line
+		endLine := sc.EndLine
+		// If the binding is introduced by a block header (`for ident in ...:` or `match` arm),
+		// scope shadowing to that block so calls outside the block are still found.
+		if startLine-1 >= 0 && startLine-1 < len(snap.Lines) {
+			trimmed := strings.TrimSpace(snap.Lines[startLine-1])
+			if strings.HasPrefix(trimmed, "for ") && strings.HasSuffix(trimmed, ":") {
+				endLine = blockEndLine1(snap.Lines, startLine, sc.EndLine)
+			}
+		}
+		spans = append(spans, lineSpan{start: startLine, end: endLine})
 	}
 	return spans
 }
@@ -1427,6 +1513,86 @@ func importAliasInSource(filePath, src, targetPath string) string {
 	return ""
 }
 
+func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Location {
+	var locs []Location
+	ownRanges := findIdentRangesInSource(declSnap.Path, declSnap.Text, word, identSearchOpts{
+		skipMemberAccess: true,
+		shadowedRanges:   shadowedLineSpansForTopLevel(declSnap, word),
+	})
+	for _, r := range ownRanges {
+		locs = append(locs, Location{URI: declSnap.URI, Range: r})
+	}
+
+	seenPath := map[string]bool{}
+	if abs, err := filepath.Abs(declSnap.Path); err == nil {
+		seenPath[abs] = true
+	}
+
+	s.mu.Lock()
+	openDocs := make([]*docSnapshot, 0, len(s.docs))
+	for _, doc := range s.docs {
+		openDocs = append(openDocs, doc)
+	}
+	rootURI := s.rootURI
+	s.mu.Unlock()
+
+	for _, doc := range openDocs {
+		if sameFile(doc.Path, declSnap.Path) {
+			continue
+		}
+		if abs, err := filepath.Abs(doc.Path); err == nil {
+			seenPath[abs] = true
+		}
+		if alias := importAliasForTarget(doc.Imports, declSnap.Path); alias != "" {
+			for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{requireAlias: alias}) {
+				locs = append(locs, Location{URI: doc.URI, Range: r})
+			}
+		}
+	}
+
+	// Also scan closed .anm files under workspace root (or declaring file's directory).
+	searchRoot := ""
+	if rootURI != "" {
+		searchRoot = URIToPath(rootURI)
+	} else if declSnap.Path != "" {
+		searchRoot = filepath.Dir(declSnap.Path)
+	}
+	if searchRoot != "" {
+		_ = filepath.WalkDir(searchRoot, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if name == ".git" || name == "node_modules" || name == "dist" || name == "build" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(p, ".anm") {
+				return nil
+			}
+			abs, err := filepath.Abs(p)
+			if err == nil && seenPath[abs] {
+				return nil
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return nil
+			}
+			src := string(data)
+			if alias := importAliasInSource(p, src, declSnap.Path); alias != "" {
+				uri := PathToURI(p)
+				for _, r := range findIdentRangesInSource(p, src, word, identSearchOpts{requireAlias: alias}) {
+					locs = append(locs, Location{URI: uri, Range: r})
+				}
+			}
+			return nil
+		})
+	}
+	return locs
+}
+
 func (s *Server) handleReferences(params ReferenceParams) []Location {
 	snap := s.getDoc(params.TextDocument.URI)
 	if snap == nil {
@@ -1437,7 +1603,19 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 		return nil
 	}
 
-	onMember := isCursorOnMemberAccess(snap.Lines, params.Position)
+	prefix, onMember := memberPrefixBeforeCursor(snap.Lines, params.Position)
+
+	// 0. Qualified reference to a local imported module (`alias.sym`): resolve the
+	// declaring module and return all references across the declaring file and all callers.
+	if onMember && prefix != "" {
+		if imp, ok := snap.Imports[prefix]; ok && imp.IsLocal && imp.TargetFS != "" {
+			if targetSnap := s.getImportedDoc(imp.TargetFS); targetSnap != nil {
+				if _, isTop := targetSnap.Symbols[word]; isTop {
+					return s.findTopLevelReferences(targetSnap, word)
+				}
+			}
+		}
+	}
 
 	// 1. Local variable or parameter (only when cursor is NOT on `.member`).
 	if !onMember {
@@ -1462,83 +1640,7 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	// locals and `.member` accesses) plus both open and closed importing files in workspace.
 	if !onMember {
 		if _, isTop := snap.Symbols[word]; isTop {
-			var locs []Location
-			ownRanges := findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{
-				skipMemberAccess: true,
-				shadowedRanges:   shadowedLineSpansForTopLevel(snap, word),
-			})
-			for _, r := range ownRanges {
-				locs = append(locs, Location{URI: snap.URI, Range: r})
-			}
-
-			seenPath := map[string]bool{}
-			if abs, err := filepath.Abs(snap.Path); err == nil {
-				seenPath[abs] = true
-			}
-
-			s.mu.Lock()
-			openDocs := make([]*docSnapshot, 0, len(s.docs))
-			for _, doc := range s.docs {
-				openDocs = append(openDocs, doc)
-			}
-			rootURI := s.rootURI
-			s.mu.Unlock()
-
-			for _, doc := range openDocs {
-				if sameFile(doc.Path, snap.Path) {
-					continue
-				}
-				if abs, err := filepath.Abs(doc.Path); err == nil {
-					seenPath[abs] = true
-				}
-				if alias := importAliasForTarget(doc.Imports, snap.Path); alias != "" {
-					for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{requireAlias: alias}) {
-						locs = append(locs, Location{URI: doc.URI, Range: r})
-					}
-				}
-			}
-
-			// Also scan closed .anm files under workspace root (or declaring file's directory).
-			searchRoot := ""
-			if rootURI != "" {
-				searchRoot = URIToPath(rootURI)
-			} else if snap.Path != "" {
-				searchRoot = filepath.Dir(snap.Path)
-			}
-			if searchRoot != "" {
-				_ = filepath.WalkDir(searchRoot, func(p string, d fs.DirEntry, err error) error {
-					if err != nil {
-						return nil
-					}
-					if d.IsDir() {
-						name := d.Name()
-						if name == ".git" || name == "node_modules" || name == "dist" || name == "build" {
-							return filepath.SkipDir
-						}
-						return nil
-					}
-					if !strings.HasSuffix(p, ".anm") {
-						return nil
-					}
-					abs, err := filepath.Abs(p)
-					if err == nil && seenPath[abs] {
-						return nil
-					}
-					data, err := os.ReadFile(p)
-					if err != nil {
-						return nil
-					}
-					src := string(data)
-					if alias := importAliasInSource(p, src, snap.Path); alias != "" {
-						uri := PathToURI(p)
-						for _, r := range findIdentRangesInSource(p, src, word, identSearchOpts{requireAlias: alias}) {
-							locs = append(locs, Location{URI: uri, Range: r})
-						}
-					}
-					return nil
-				})
-			}
-			return locs
+			return s.findTopLevelReferences(snap, word)
 		}
 	}
 

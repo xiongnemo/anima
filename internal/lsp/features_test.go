@@ -442,4 +442,72 @@ def safety(unused_param: int) -> int:
 			}
 		}
 	}
+
+	// 4. Escaped f-string braces `f"\{{name}}"` must NOT be treated as an interpolation reference.
+	escPath := filepath.Join(tmp, "esc.anm")
+	escURI := PathToURI(escPath)
+	escSrc := `def foo(name: int) -> int:
+    s = f"\{{name}}"
+    print(s)
+    return name
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: escURI, LanguageID: "anima", Version: 1, Text: escSrc},
+	})
+	_ = tc.readDiagnostics()
+	escRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: escURI},
+		Position:     Position{Line: 0, Character: 9},
+		NewName:      "title",
+	})
+	var escEdit WorkspaceEdit
+	decodeResult(t, escRen.Result, &escEdit)
+	if len(escEdit.Changes[escURI]) != 2 {
+		t.Fatalf("expected 2 edits (param + return, NOT escaped \\{{name}}), got %+v", escEdit.Changes[escURI])
+	}
+
+	// 5. Loop variable shadowing a top-level function only shadows inside the loop, not outside.
+	loopPath := filepath.Join(tmp, "loopshadow.anm")
+	loopURI := PathToURI(loopPath)
+	loopSrc := `def item(x: int) -> int:
+    return x + 1
+
+def caller(xs: list[int]) -> int:
+    a = item(1)
+    acc = 0
+    for item in xs:
+        acc = acc + item
+    b = item(2)
+    return a + acc + b
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: loopURI, LanguageID: "anima", Version: 1, Text: loopSrc},
+	})
+	_ = tc.readDiagnostics()
+	loopRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: loopURI},
+		Position:     Position{Line: 0, Character: 5},
+		NewName:      "inc",
+	})
+	var loopEdit WorkspaceEdit
+	decodeResult(t, loopRen.Result, &loopEdit)
+	if len(loopEdit.Changes[loopURI]) != 3 {
+		t.Fatalf("expected 3 edits (decl + item(1) + item(2), excluding loop var), got %+v", loopEdit.Changes[loopURI])
+	}
+
+	// 6. Find All References starting on imported call `lib.helper(1)` must return both lib.anm and caller.anm.
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: closedImporterURI, LanguageID: "anima", Version: 1, Text: closedImporterSrc},
+	})
+	_ = tc.readDiagnostics()
+	impRefsMsg := tc.call("textDocument/references", ReferenceParams{
+		TextDocument: TextDocumentIdentifier{URI: closedImporterURI},
+		Position:     Position{Line: 3, Character: 16},
+		Context:      ReferenceContext{IncludeDeclaration: true},
+	})
+	var impRefs []Location
+	decodeResult(t, impRefsMsg.Result, &impRefs)
+	if len(impRefs) != 2 {
+		t.Fatalf("expected 2 cross-file references from lib.helper(1), got %+v", impRefs)
+	}
 }
