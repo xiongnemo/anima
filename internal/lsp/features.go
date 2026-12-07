@@ -1486,6 +1486,15 @@ func patternBindsIdent(pat ast.Pattern, ident string) bool {
 	return false
 }
 
+func lineInSpans(line1 int, spans []lineSpan) bool {
+	for _, sp := range spans {
+		if line1 >= sp.start && line1 <= sp.end {
+			return true
+		}
+	}
+	return false
+}
+
 func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 	if snap == nil {
 		return nil
@@ -1634,7 +1643,10 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 			seenPath[abs] = true
 		}
 		if alias := importAliasForTarget(doc.Imports, declSnap.Path); alias != "" {
-			for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{requireAlias: alias}) {
+			for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{
+				requireAlias:   alias,
+				shadowedRanges: shadowedLineSpansForTopLevel(doc, alias),
+			}) {
 				locs = append(locs, Location{URI: doc.URI, Range: r})
 			}
 		}
@@ -1696,12 +1708,15 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	prefix, onMember := memberPrefixBeforeCursor(snap.Lines, params.Position)
 
 	// 0. Qualified reference to a local imported module (`alias.sym`): resolve the
-	// declaring module and return all references across the declaring file and all callers.
+	// declaring module and return all references across the declaring file and all callers,
+	// unless `alias` is shadowed by a local variable/parameter at the cursor line.
 	if onMember && prefix != "" {
 		if imp, ok := snap.Imports[prefix]; ok && imp.IsLocal && imp.TargetFS != "" {
-			if targetSnap := s.getImportedDoc(imp.TargetFS); targetSnap != nil {
-				if _, isTop := targetSnap.Symbols[word]; isTop {
-					return s.findTopLevelReferences(targetSnap, word)
+			if !lineInSpans(params.Position.Line+1, shadowedLineSpansForTopLevel(snap, prefix)) {
+				if targetSnap := s.getImportedDoc(imp.TargetFS); targetSnap != nil {
+					if _, isTop := targetSnap.Symbols[word]; isTop {
+						return s.findTopLevelReferences(targetSnap, word)
+					}
 				}
 			}
 		}

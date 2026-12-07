@@ -514,7 +514,8 @@ def caller(xs: list[int], ys: list[int]) -> int:
 		t.Fatalf("expected 4 edits (decl + item(1) + item(2) + item(3), excluding both loop vars), got %+v", loopEdit.Changes[loopURI])
 	}
 
-	// 6. Find All References starting on imported call `lib.helper(1)` must return both lib.anm and caller.anm.
+	// 6. Find All References starting on imported call `lib.helper(1)` must return both lib.anm and caller.anm,
+	// while a parameter shadowing `lib` must NOT jump to lib.anm.
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: closedImporterURI, LanguageID: "anima", Version: 1, Text: closedImporterSrc},
 	})
@@ -528,5 +529,32 @@ def caller(xs: list[int], ys: list[int]) -> int:
 	decodeResult(t, impRefsMsg.Result, &impRefs)
 	if len(impRefs) != 2 {
 		t.Fatalf("expected 2 cross-file references from lib.helper(1), got %+v", impRefs)
+	}
+
+	shadowImpPath := filepath.Join(tmp, "shadow_imp.anm")
+	shadowImpURI := PathToURI(shadowImpPath)
+	shadowImpSrc := `import "./lib.anm" as lib
+
+entity Box:
+    helper: int
+
+def use_param(lib: Box) -> int:
+    return lib.helper
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: shadowImpURI, LanguageID: "anima", Version: 1, Text: shadowImpSrc},
+	})
+	_ = tc.readDiagnostics()
+	shRefsMsg := tc.call("textDocument/references", ReferenceParams{
+		TextDocument: TextDocumentIdentifier{URI: shadowImpURI},
+		Position:     Position{Line: 6, Character: 16},
+		Context:      ReferenceContext{IncludeDeclaration: true},
+	})
+	var shRefs []Location
+	decodeResult(t, shRefsMsg.Result, &shRefs)
+	for _, loc := range shRefs {
+		if loc.URI == libURI {
+			t.Fatalf("expected shadowed parameter `lib.helper` not to resolve to imported lib.anm, got %+v", shRefs)
+		}
 	}
 }
