@@ -984,8 +984,10 @@ func (s *Server) handleCodeAction(params CodeActionParams) []CodeAction {
 					},
 				},
 			})
-		case "W002", "W003":
-			// Prefix the identifier at the diagnostic position with '_'.
+		case "W002":
+			// Prefix the unused local identifier at the diagnostic position with '_'.
+			// (W003 unused parameters are excluded because Anima supports named-argument
+			// calls like `f(x=1)`, so renaming only the declaration would break callers.)
 			col := d.Range.Start.Character
 			if col >= 0 && col < len(lineText) {
 				actions = append(actions, CodeAction{
@@ -1004,32 +1006,98 @@ func (s *Server) handleCodeAction(params CodeActionParams) []CodeAction {
 				})
 			}
 		case "W005":
-			actions = append(actions, CodeAction{
-				Title:       "Remove unreachable statement",
-				Kind:        "quickfix",
-				Diagnostics: []Diagnostic{d},
-				IsPreferred: true,
-				Edit: &WorkspaceEdit{
-					Changes: map[string][]TextEdit{
-						snap.URI: {{Range: deleteLineRange, NewText: ""}},
+			// Only offer single-line deletion for standalone (non-block) statements so we
+			// never orphan an indented block body (e.g. `if`/`for`/`while`/`match`).
+			if isSafeSingleLineStmt(snap.Lines, lineIdx) {
+				actions = append(actions, CodeAction{
+					Title:       "Remove unreachable statement",
+					Kind:        "quickfix",
+					Diagnostics: []Diagnostic{d},
+					IsPreferred: true,
+					Edit: &WorkspaceEdit{
+						Changes: map[string][]TextEdit{
+							snap.URI: {{Range: deleteLineRange, NewText: ""}},
+						},
 					},
-				},
-			})
+				})
+			}
 		case "W009":
-			actions = append(actions, CodeAction{
-				Title:       "Remove redundant self-assignment",
-				Kind:        "quickfix",
-				Diagnostics: []Diagnostic{d},
-				IsPreferred: true,
-				Edit: &WorkspaceEdit{
-					Changes: map[string][]TextEdit{
-						snap.URI: {{Range: deleteLineRange, NewText: ""}},
+			// Only delete the whole line when the self-assignment is the entire statement
+			// on that line (not an inline match arm like `pat -> x = x`).
+			if isStandaloneSelfAssignLine(lineText) {
+				actions = append(actions, CodeAction{
+					Title:       "Remove redundant self-assignment",
+					Kind:        "quickfix",
+					Diagnostics: []Diagnostic{d},
+					IsPreferred: true,
+					Edit: &WorkspaceEdit{
+						Changes: map[string][]TextEdit{
+							snap.URI: {{Range: deleteLineRange, NewText: ""}},
+						},
 					},
-				},
-			})
+				})
+			}
 		}
 	}
 	return actions
+}
+
+func leadingIndent(s string) int {
+	n := 0
+	for n < len(s) && (s[n] == ' ' || s[n] == '\t') {
+		n++
+	}
+	return n
+}
+
+func isSafeSingleLineStmt(lines []string, lineIdx int) bool {
+	if lineIdx < 0 || lineIdx >= len(lines) {
+		return false
+	}
+	trimmed := strings.TrimSpace(lines[lineIdx])
+	if trimmed == "" || strings.HasSuffix(trimmed, ":") {
+		return false
+	}
+	curIndent := leadingIndent(lines[lineIdx])
+	for i := lineIdx + 1; i < len(lines); i++ {
+		t := strings.TrimSpace(lines[i])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		return leadingIndent(lines[i]) <= curIndent
+	}
+	return true
+}
+
+func isStandaloneSelfAssignLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if idx := strings.IndexByte(trimmed, '#'); idx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:idx])
+	}
+	parts := strings.Split(trimmed, "=")
+	if len(parts) != 2 {
+		return false
+	}
+	lhs := strings.TrimSpace(parts[0])
+	rhs := strings.TrimSpace(parts[1])
+	return lhs != "" && lhs == rhs && isValidIdent(lhs)
+}
+
+func isValidIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if i == 0 {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+				return false
+			}
+		} else if !isIdentChar(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // --- Lexer-accurate identifier occurrences (References, DocumentHighlight, Rename) ---
