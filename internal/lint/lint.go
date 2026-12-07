@@ -606,10 +606,66 @@ func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, shadow
 }
 
 type localBinding struct {
-	name    string
-	span    ast.Span
-	read    bool
-	isParam bool
+	name      string
+	span      ast.Span
+	read      bool
+	isParam   bool
+	hasEffect bool
+}
+
+func exprMayHaveEffect(e ast.Expr) bool {
+	if e == nil {
+		return false
+	}
+	switch ex := e.(type) {
+	case *ast.CallExpr, *ast.RunWorkflowExpr, *ast.PipeExpr, *ast.TryExpr:
+		return true
+	case *ast.UnaryExpr:
+		return exprMayHaveEffect(ex.Expr)
+	case *ast.BinaryExpr:
+		return exprMayHaveEffect(ex.Left) || exprMayHaveEffect(ex.Right)
+	case *ast.FieldExpr:
+		return exprMayHaveEffect(ex.Object)
+	case *ast.IndexExpr:
+		return exprMayHaveEffect(ex.List) || exprMayHaveEffect(ex.Index)
+	case *ast.ListLit:
+		for _, el := range ex.Elems {
+			if exprMayHaveEffect(el) {
+				return true
+			}
+		}
+	case *ast.MapLit:
+		for _, ent := range ex.Entries {
+			if exprMayHaveEffect(ent.Key) || exprMayHaveEffect(ent.Value) {
+				return true
+			}
+		}
+	case *ast.FStrExpr:
+		for _, part := range ex.Parts {
+			if part.IsExpr && exprMayHaveEffect(part.Expr) {
+				return true
+			}
+		}
+	case *ast.MatchExpr:
+		if exprMayHaveEffect(ex.Subject) {
+			return true
+		}
+		for _, arm := range ex.Arms {
+			if exprMayHaveEffect(arm.Guard) || exprMayHaveEffect(arm.Value) {
+				return true
+			}
+		}
+	case *ast.WithExpr:
+		if exprMayHaveEffect(ex.Base) {
+			return true
+		}
+		for _, f := range ex.Fields {
+			if exprMayHaveEffect(f.Value) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type localScope struct {
@@ -654,8 +710,12 @@ func (l *linter) analyzeBlockBindings(stmts []ast.Stmt, scope *localScope) {
 		case *ast.LetAssignStmt:
 			l.markExprScopeReads(s.Value, scope)
 			if s.Name != "" && s.Name != "_" {
-				if scope.lookup(s.Name) == nil {
-					scope.declare(s.Name, s.Span, false)
+				b := scope.lookup(s.Name)
+				if b == nil {
+					b = scope.declare(s.Name, s.Span, false)
+				}
+				if exprMayHaveEffect(s.Value) {
+					b.hasEffect = true
 				}
 			}
 		case *ast.CompoundAssignStmt:
@@ -717,10 +777,14 @@ func (l *linter) reportUnusedLocals(scope *localScope) {
 		if b.isParam || strings.HasPrefix(b.name, "_") || b.read {
 			continue
 		}
+		fix := fmt.Sprintf("prefix with '_' (e.g. _%s) or remove the assignment", b.name)
+		if b.hasEffect {
+			fix = fmt.Sprintf("prefix with '_' (e.g. _%s) or keep only the right-hand call", b.name)
+		}
 		l.add(
 			"W002", "unused-variable", SeverityWarning, b.span,
 			fmt.Sprintf("local variable %q is assigned but never used", b.name),
-			fmt.Sprintf("prefix with '_' (e.g. _%s) or remove the assignment", b.name),
+			fix,
 		)
 	}
 }
