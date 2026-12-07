@@ -290,16 +290,104 @@ func (l *linter) collectFuncGlobalRefs(fn *ast.FuncDecl) {
 		l.collectTypeRefs(p.Type)
 	}
 	l.collectTypeRefs(fn.ReturnType)
+	shadowed := map[string]bool{}
+	for _, p := range fn.Params {
+		if p.Name != "" {
+			shadowed[p.Name] = true
+		}
+	}
 	for _, req := range fn.Requires {
-		l.collectExprRefs(req, l.referencedSyms)
+		l.collectExprRefsScoped(req, l.referencedSyms, shadowed)
 	}
 	for _, ens := range fn.Ensures {
-		l.collectExprRefs(ens, l.referencedSyms)
+		l.collectExprRefsScoped(ens, l.referencedSyms, shadowed)
 	}
 	if fn.Decreases != nil {
-		l.collectExprRefs(fn.Decreases, l.referencedSyms)
+		l.collectExprRefsScoped(fn.Decreases, l.referencedSyms, shadowed)
 	}
-	l.collectStmtsRefs(fn.Body, l.referencedSyms, nil)
+	l.collectStmtsGlobalRefs(fn.Body, shadowed)
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	dst := make(map[string]bool, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func collectPatternBindings(p ast.Pattern, dst map[string]bool) {
+	switch pat := p.(type) {
+	case *ast.VarPat:
+		if pat.Name != "" && pat.Name != "_" {
+			dst[pat.Name] = true
+		}
+	case *ast.VariantPat:
+		for _, f := range pat.Fields {
+			collectPatternBindings(f, dst)
+		}
+	}
+}
+
+func (l *linter) collectStmtsGlobalRefs(stmts []ast.Stmt, shadowed map[string]bool) {
+	localShadow := cloneBoolMap(shadowed)
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *ast.LetAssignStmt:
+			if s.TypeAnno != nil {
+				l.collectTypeRefs(s.TypeAnno)
+			}
+			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			if s.Name != "" && s.Name != "_" {
+				localShadow[s.Name] = true
+			}
+		case *ast.CompoundAssignStmt:
+			l.collectExprRefsScoped(s.Target, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+		case *ast.FieldAssignStmt:
+			l.collectExprRefsScoped(s.Object, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+		case *ast.IndexAssignStmt:
+			l.collectExprRefsScoped(s.List, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Index, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+		case *ast.IfStmt:
+			for _, br := range s.Branches {
+				l.collectExprRefsScoped(br.Cond, l.referencedSyms, localShadow)
+				l.collectStmtsGlobalRefs(br.Body, localShadow)
+			}
+			l.collectStmtsGlobalRefs(s.Else, localShadow)
+		case *ast.MatchStmt:
+			l.collectExprRefsScoped(s.Subject, l.referencedSyms, localShadow)
+			for _, arm := range s.Arms {
+				l.collectPatternRefs(arm.Pattern, l.referencedSyms)
+				armShadow := cloneBoolMap(localShadow)
+				collectPatternBindings(arm.Pattern, armShadow)
+				l.collectExprRefsScoped(arm.Guard, l.referencedSyms, armShadow)
+				l.collectStmtsGlobalRefs(arm.Body, armShadow)
+			}
+		case *ast.ForStmt:
+			l.collectExprRefsScoped(s.Iterable, l.referencedSyms, localShadow)
+			loopShadow := cloneBoolMap(localShadow)
+			if s.Var != "" && s.Var != "_" {
+				loopShadow[s.Var] = true
+			}
+			l.collectStmtsGlobalRefs(s.Body, loopShadow)
+		case *ast.WhileStmt:
+			l.collectExprRefsScoped(s.Cond, l.referencedSyms, localShadow)
+			for _, inv := range s.Invariants {
+				l.collectExprRefsScoped(inv, l.referencedSyms, localShadow)
+			}
+			l.collectExprRefsScoped(s.Decreases, l.referencedSyms, localShadow)
+			l.collectStmtsGlobalRefs(s.Body, localShadow)
+		case *ast.ReturnStmt:
+			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+		case *ast.ExprStmt:
+			l.collectExprRefsScoped(s.Expr, l.referencedSyms, localShadow)
+		case *ast.CallStmt:
+			l.collectExprRefsScoped(s.Call, l.referencedSyms, localShadow)
+		}
+	}
 }
 
 func (l *linter) collectWorkflowRefs(wf *ast.WorkflowDecl) {
@@ -429,63 +517,77 @@ func (l *linter) collectPatternRefs(p ast.Pattern, reads map[string]bool) {
 }
 
 func (l *linter) collectExprRefs(e ast.Expr, reads map[string]bool) {
+	l.collectExprRefsScoped(e, reads, nil)
+}
+
+func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, shadowed map[string]bool) {
 	if e == nil {
 		return
 	}
 	switch ex := e.(type) {
 	case *ast.Ident:
-		reads[ex.Name] = true
+		if !shadowed[ex.Name] {
+			reads[ex.Name] = true
+		}
 	case *ast.FStrExpr:
 		for _, part := range ex.Parts {
 			if part.IsExpr {
-				l.collectExprRefs(part.Expr, reads)
+				l.collectExprRefsScoped(part.Expr, reads, shadowed)
 			}
 		}
 	case *ast.OldExpr:
-		l.collectExprRefs(ex.Inner, reads)
+		l.collectExprRefsScoped(ex.Inner, reads, shadowed)
 	case *ast.UnaryExpr:
-		l.collectExprRefs(ex.Expr, reads)
+		l.collectExprRefsScoped(ex.Expr, reads, shadowed)
 	case *ast.BinaryExpr:
-		l.collectExprRefs(ex.Left, reads)
-		l.collectExprRefs(ex.Right, reads)
+		l.collectExprRefsScoped(ex.Left, reads, shadowed)
+		l.collectExprRefsScoped(ex.Right, reads, shadowed)
 	case *ast.RangeExpr:
-		l.collectExprRefs(ex.Lo, reads)
-		l.collectExprRefs(ex.Hi, reads)
+		l.collectExprRefsScoped(ex.Lo, reads, shadowed)
+		l.collectExprRefsScoped(ex.Hi, reads, shadowed)
 	case *ast.FieldExpr:
-		l.collectExprRefs(ex.Object, reads)
+		l.collectExprRefsScoped(ex.Object, reads, shadowed)
 	case *ast.IndexExpr:
-		l.collectExprRefs(ex.List, reads)
-		l.collectExprRefs(ex.Index, reads)
+		l.collectExprRefsScoped(ex.List, reads, shadowed)
+		l.collectExprRefsScoped(ex.Index, reads, shadowed)
 	case *ast.CallExpr:
-		l.collectExprRefs(ex.Callee, reads)
+		l.collectExprRefsScoped(ex.Callee, reads, shadowed)
 		for _, ta := range ex.TypeArgs {
 			l.collectTypeRefs(ta)
 		}
 		for _, a := range ex.Args {
-			l.collectExprRefs(a.Value, reads)
+			l.collectExprRefsScoped(a.Value, reads, shadowed)
 		}
 	case *ast.LambdaExpr:
-		l.collectExprRefs(ex.Body, reads)
+		inner := cloneBoolMap(shadowed)
+		for _, p := range ex.Params {
+			if p != "" {
+				inner[p] = true
+			}
+		}
+		l.collectExprRefsScoped(ex.Body, reads, inner)
 	case *ast.PipeExpr:
-		l.collectExprRefs(ex.Left, reads)
-		l.collectExprRefs(ex.Right, reads)
+		l.collectExprRefsScoped(ex.Left, reads, shadowed)
+		l.collectExprRefsScoped(ex.Right, reads, shadowed)
 	case *ast.TryExpr:
-		l.collectExprRefs(ex.Inner, reads)
+		l.collectExprRefsScoped(ex.Inner, reads, shadowed)
 	case *ast.ListLit:
 		for _, el := range ex.Elems {
-			l.collectExprRefs(el, reads)
+			l.collectExprRefsScoped(el, reads, shadowed)
 		}
 	case *ast.MapLit:
 		for _, ent := range ex.Entries {
-			l.collectExprRefs(ent.Key, reads)
-			l.collectExprRefs(ent.Value, reads)
+			l.collectExprRefsScoped(ent.Key, reads, shadowed)
+			l.collectExprRefsScoped(ent.Value, reads, shadowed)
 		}
 	case *ast.MatchExpr:
-		l.collectExprRefs(ex.Subject, reads)
+		l.collectExprRefsScoped(ex.Subject, reads, shadowed)
 		for _, arm := range ex.Arms {
 			l.collectPatternRefs(arm.Pattern, reads)
-			l.collectExprRefs(arm.Guard, reads)
-			l.collectExprRefs(arm.Value, reads)
+			armShadow := cloneBoolMap(shadowed)
+			collectPatternBindings(arm.Pattern, armShadow)
+			l.collectExprRefsScoped(arm.Guard, reads, armShadow)
+			l.collectExprRefsScoped(arm.Value, reads, armShadow)
 		}
 	case *ast.RunWorkflowExpr:
 		markRef(reads, ex.Name)
@@ -493,47 +595,169 @@ func (l *linter) collectExprRefs(e ast.Expr, reads map[string]bool) {
 			l.collectTypeRefs(ta)
 		}
 		for _, a := range ex.Args {
-			l.collectExprRefs(a.Value, reads)
+			l.collectExprRefsScoped(a.Value, reads, shadowed)
 		}
 	case *ast.WithExpr:
-		l.collectExprRefs(ex.Base, reads)
+		l.collectExprRefsScoped(ex.Base, reads, shadowed)
 		for _, f := range ex.Fields {
-			l.collectExprRefs(f.Value, reads)
+			l.collectExprRefsScoped(f.Value, reads, shadowed)
 		}
+	}
+}
+
+type localBinding struct {
+	name    string
+	span    ast.Span
+	read    bool
+	isParam bool
+}
+
+type localScope struct {
+	parent   *localScope
+	bindings map[string]*localBinding
+	order    []*localBinding
+}
+
+func newLocalScope(parent *localScope) *localScope {
+	return &localScope{parent: parent, bindings: map[string]*localBinding{}}
+}
+
+func (s *localScope) lookup(name string) *localBinding {
+	for cur := s; cur != nil; cur = cur.parent {
+		if b, ok := cur.bindings[name]; ok {
+			return b
+		}
+	}
+	return nil
+}
+
+func (s *localScope) declare(name string, sp ast.Span, isParam bool) *localBinding {
+	b := &localBinding{name: name, span: sp, isParam: isParam}
+	s.bindings[name] = b
+	s.order = append(s.order, b)
+	return b
+}
+
+func (l *linter) markExprScopeReads(e ast.Expr, scope *localScope) {
+	reads := map[string]bool{}
+	l.collectExprRefsScoped(e, reads, nil)
+	for name := range reads {
+		if b := scope.lookup(name); b != nil {
+			b.read = true
+		}
+	}
+}
+
+func (l *linter) analyzeBlockBindings(stmts []ast.Stmt, scope *localScope) {
+	for _, st := range stmts {
+		switch s := st.(type) {
+		case *ast.LetAssignStmt:
+			l.markExprScopeReads(s.Value, scope)
+			if s.Name != "" && s.Name != "_" {
+				if scope.lookup(s.Name) == nil {
+					scope.declare(s.Name, s.Span, false)
+				}
+			}
+		case *ast.CompoundAssignStmt:
+			l.markExprScopeReads(s.Target, scope)
+			l.markExprScopeReads(s.Value, scope)
+		case *ast.FieldAssignStmt:
+			l.markExprScopeReads(s.Object, scope)
+			l.markExprScopeReads(s.Value, scope)
+		case *ast.IndexAssignStmt:
+			l.markExprScopeReads(s.List, scope)
+			l.markExprScopeReads(s.Index, scope)
+			l.markExprScopeReads(s.Value, scope)
+		case *ast.IfStmt:
+			for _, br := range s.Branches {
+				l.markExprScopeReads(br.Cond, scope)
+				child := newLocalScope(scope)
+				l.analyzeBlockBindings(br.Body, child)
+				l.reportUnusedLocals(child)
+			}
+			if len(s.Else) > 0 {
+				child := newLocalScope(scope)
+				l.analyzeBlockBindings(s.Else, child)
+				l.reportUnusedLocals(child)
+			}
+		case *ast.MatchStmt:
+			l.markExprScopeReads(s.Subject, scope)
+			for _, arm := range s.Arms {
+				child := newLocalScope(scope)
+				l.markExprScopeReads(arm.Guard, child)
+				l.analyzeBlockBindings(arm.Body, child)
+				l.reportUnusedLocals(child)
+			}
+		case *ast.ForStmt:
+			l.markExprScopeReads(s.Iterable, scope)
+			child := newLocalScope(scope)
+			l.analyzeBlockBindings(s.Body, child)
+			l.reportUnusedLocals(child)
+		case *ast.WhileStmt:
+			l.markExprScopeReads(s.Cond, scope)
+			for _, inv := range s.Invariants {
+				l.markExprScopeReads(inv, scope)
+			}
+			l.markExprScopeReads(s.Decreases, scope)
+			child := newLocalScope(scope)
+			l.analyzeBlockBindings(s.Body, child)
+			l.reportUnusedLocals(child)
+		case *ast.ReturnStmt:
+			l.markExprScopeReads(s.Value, scope)
+		case *ast.ExprStmt:
+			l.markExprScopeReads(s.Expr, scope)
+		case *ast.CallStmt:
+			l.markExprScopeReads(s.Call, scope)
+		}
+	}
+}
+
+func (l *linter) reportUnusedLocals(scope *localScope) {
+	for _, b := range scope.order {
+		if b.isParam || strings.HasPrefix(b.name, "_") || b.read {
+			continue
+		}
+		l.add(
+			"W002", "unused-variable", SeverityWarning, b.span,
+			fmt.Sprintf("local variable %q is assigned but never used", b.name),
+			fmt.Sprintf("prefix with '_' (e.g. _%s) or remove the assignment", b.name),
+		)
 	}
 }
 
 // --- Per-function lint rules (W002, W003, W005, W006, W007, W008, W009) ---
 
 func (l *linter) lintFunc(fn *ast.FuncDecl) {
-	reads := map[string]bool{}
+	root := newLocalScope(nil)
+	paramSet := map[string]bool{}
+	for _, p := range fn.Params {
+		if p.Name != "" {
+			paramSet[p.Name] = true
+			root.declare(p.Name, p.Span, true)
+		}
+	}
+
 	for _, req := range fn.Requires {
-		l.collectExprRefs(req, reads)
+		l.markExprScopeReads(req, root)
 		l.lintExpr(req)
 	}
 	for _, ens := range fn.Ensures {
-		l.collectExprRefs(ens, reads)
+		l.markExprScopeReads(ens, root)
 		l.lintExpr(ens)
 	}
 	if fn.Decreases != nil {
-		l.collectExprRefs(fn.Decreases, reads)
+		l.markExprScopeReads(fn.Decreases, root)
 		l.lintExpr(fn.Decreases)
 	}
 
-	paramSet := map[string]bool{}
-	for _, p := range fn.Params {
-		paramSet[p.Name] = true
-	}
-
-	locals := map[string]ast.Span{}
-	l.collectStmtsRefs(fn.Body, reads, locals)
+	l.analyzeBlockBindings(fn.Body, root)
 
 	// W003: unused parameters.
 	for _, p := range fn.Params {
 		if p.Name == "" || strings.HasPrefix(p.Name, "_") {
 			continue
 		}
-		if !reads[p.Name] {
+		if b := root.bindings[p.Name]; b != nil && !b.read {
 			l.add(
 				"W003", "unused-parameter", SeverityWarning, p.Span,
 				fmt.Sprintf("parameter %q of %q is never used", p.Name, fn.Name),
@@ -542,19 +766,8 @@ func (l *linter) lintFunc(fn *ast.FuncDecl) {
 		}
 	}
 
-	// W002: unused local variables (excluding parameters which are checked by W003).
-	for name, sp := range locals {
-		if paramSet[name] || strings.HasPrefix(name, "_") {
-			continue
-		}
-		if !reads[name] {
-			l.add(
-				"W002", "unused-variable", SeverityWarning, sp,
-				fmt.Sprintf("local variable %q is assigned but never used", name),
-				fmt.Sprintf("prefix with '_' (e.g. _%s) or remove the assignment", name),
-			)
-		}
-	}
+	// W002: unused local variables in function body.
+	l.reportUnusedLocals(root)
 
 	// Statement-level rules: dead code (W005), shadowing (W006), redundant bool (W007),
 	// redundant if-bool (W008), self-assign (W009).
