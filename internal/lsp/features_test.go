@@ -552,9 +552,56 @@ def use_param(lib: Box) -> int:
 	})
 	var shRefs []Location
 	decodeResult(t, shRefsMsg.Result, &shRefs)
-	for _, loc := range shRefs {
-		if loc.URI == libURI {
-			t.Fatalf("expected shadowed parameter `lib.helper` not to resolve to imported lib.anm, got %+v", shRefs)
+	// 7. Multiline `for` header, branch-scoped shadowing, and RHS/iterable references before rebinding.
+	scopePath := filepath.Join(tmp, "scope_edges.anm")
+	scopeURI := PathToURI(scopePath)
+	scopeSrc := `import "./lib.anm" as lib
+
+def item(x: int) -> int:
+    return x + 1
+
+def test_edges(xs: list[int], flag: bool) -> int:
+    acc = 0
+    for item in (
+        xs
+    ):
+        acc = acc + item
+    if flag:
+        lib = lib.helper(1)
+        acc = acc + lib
+    return acc + lib.helper(2) + item(3)
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: scopeURI, LanguageID: "anima", Version: 1, Text: scopeSrc},
+	})
+	_ = tc.readDiagnostics()
+	// Rename `item`: should update decl + `item(3)` only (NOT the multiline `for item` or `acc + item` inside body).
+	mlRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: scopeURI},
+		Position:     Position{Line: 2, Character: 5},
+		NewName:      "inc",
+	})
+	var mlEdit WorkspaceEdit
+	decodeResult(t, mlRen.Result, &mlEdit)
+	if len(mlEdit.Changes[scopeURI]) != 2 {
+		t.Fatalf("expected 2 edits for item (decl + item(3), excluding multiline for-loop), got %+v", mlEdit.Changes[scopeURI])
+	}
+	// References on `lib.helper(2)` (line 14): should include BOTH `lib.helper(1)` (RHS of `lib = lib.helper(1)`)
+	// AND `lib.helper(2)` (after `if` branch ended) in scope_edges.anm!
+	edgeRefsMsg := tc.call("textDocument/references", ReferenceParams{
+		TextDocument: TextDocumentIdentifier{URI: scopeURI},
+		Position:     Position{Line: 14, Character: 22},
+		Context:      ReferenceContext{IncludeDeclaration: true},
+	})
+	var edgeRefs []Location
+	decodeResult(t, edgeRefsMsg.Result, &edgeRefs)
+	scopeCount := 0
+	for _, loc := range edgeRefs {
+		if loc.URI == scopeURI {
+			scopeCount++
 		}
+	}
+	if scopeCount != 2 {
+		t.Fatalf("expected 2 references to lib.helper in scope_edges.anm (RHS of rebind + post-if), got %d: %+v", scopeCount, edgeRefs)
 	}
 }

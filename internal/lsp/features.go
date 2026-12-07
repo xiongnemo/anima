@@ -1105,18 +1105,21 @@ func isValidIdent(s string) bool {
 
 // --- Lexer-accurate identifier occurrences (References, DocumentHighlight, Rename) ---
 
-type lineSpan struct {
-	start int
-	end   int
+// posSpan is a 1-based inclusive (line, col) range; startCol/endCol == 0 means full line.
+type posSpan struct {
+	startLine int
+	startCol  int
+	endLine   int
+	endCol    int
 }
 
 type identSearchOpts struct {
 	minLine1         int
 	maxLine1         int
-	skipMemberAccess bool       // skip `.ident`
-	skipNamedArg     bool       // skip `ident = ...` inside `(...)`
-	requireAlias     string     // only match `<alias>.ident`
-	shadowedRanges   []lineSpan // skip lines inside these 1-based [start,end] spans
+	skipMemberAccess bool      // skip `.ident`
+	skipNamedArg     bool      // skip `ident = ...` inside `(...)`
+	requireAlias     string    // only match `<alias>.ident`
+	shadowedRanges   []posSpan // skip occurrences inside these 1-based posSpans
 }
 
 func byteColToUTF16(line string, byteCol0 int) int {
@@ -1160,11 +1163,18 @@ func utf16ColToByte(line string, u16Col int) int {
 	return len(line)
 }
 
-func inShadowedRange(line1 int, ranges []lineSpan) bool {
+func posInShadowedRanges(line1, col1 int, ranges []posSpan) bool {
 	for _, r := range ranges {
-		if line1 >= r.start && line1 <= r.end {
-			return true
+		if line1 < r.startLine || line1 > r.endLine {
+			continue
 		}
+		if line1 == r.startLine && r.startCol > 0 && col1 < r.startCol {
+			continue
+		}
+		if line1 == r.endLine && r.endCol > 0 && col1 > r.endCol {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -1348,7 +1358,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		if opts.maxLine1 > 0 && tok.Span.Line > opts.maxLine1 {
 			continue
 		}
-		if len(opts.shadowedRanges) > 0 && inShadowedRange(tok.Span.Line, opts.shadowedRanges) {
+		if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
 			continue
 		}
 		line0 := tok.Span.Line - 1
@@ -1414,56 +1424,166 @@ func isCursorOnMemberAccess(lines []string, pos Position) bool {
 	return ok
 }
 
-func blockEndLine1(lines []string, headerLine1 int, maxLine1 int) int {
-	idx := headerLine1 - 1
-	if idx < 0 || idx >= len(lines) {
-		return maxLine1
+func stmtsMaxLine(stmts []ast.Stmt) int {
+	maxL := 0
+	for _, st := range stmts {
+		if sp := st.GetSpan(); sp.Line > maxL {
+			maxL = sp.Line
+		}
+		switch s := st.(type) {
+		case *ast.ForStmt:
+			if m := stmtsMaxLine(s.Body); m > maxL {
+				maxL = m
+			}
+		case *ast.WhileStmt:
+			if m := stmtsMaxLine(s.Body); m > maxL {
+				maxL = m
+			}
+		case *ast.IfStmt:
+			for _, br := range s.Branches {
+				if m := stmtsMaxLine(br.Body); m > maxL {
+					maxL = m
+				}
+			}
+			if m := stmtsMaxLine(s.Else); m > maxL {
+				maxL = m
+			}
+		case *ast.MatchStmt:
+			for _, arm := range s.Arms {
+				if arm.Span.Line > maxL {
+					maxL = arm.Span.Line
+				}
+				if m := stmtsMaxLine(arm.Body); m > maxL {
+					maxL = m
+				}
+			}
+		}
 	}
-	headerIndent := leadingIndent(lines[idx])
-	last := headerLine1
-	for i := idx + 1; i < len(lines) && i+1 <= maxLine1; i++ {
-		t := strings.TrimSpace(lines[i])
-		if t == "" || strings.HasPrefix(t, "#") {
+	return maxL
+}
+
+// bodyBlockEndLine1 returns the 1-based last line of a statement block using the first
+// body statement's indentation and the AST's max statement line, so multiline headers
+// (e.g. a `for` header closing at column 0) never truncate the block.
+func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
+	if len(body) == 0 {
+		return 0
+	}
+	firstLine := body[0].GetSpan().Line
+	if firstLine < 1 || firstLine > len(lines) {
+		return stmtsMaxLine(body)
+	}
+	bodyIndent := leadingIndent(lines[firstLine-1])
+	last := firstLine
+	limit := maxLine1
+	if limit > len(lines) || limit <= 0 {
+		limit = len(lines)
+	}
+	for l := firstLine + 1; l <= limit; l++ {
+		trimmed := strings.TrimSpace(lines[l-1])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if leadingIndent(lines[i]) <= headerIndent {
+		if leadingIndent(lines[l-1]) < bodyIndent {
 			break
 		}
-		last = i + 1
+		last = l
+	}
+	if m := stmtsMaxLine(body); m > last {
+		last = m
 	}
 	return last
 }
 
-func collectShadowSpansInStmts(stmts []ast.Stmt, lines []string, ident string, blockEnd int, out *[]lineSpan) {
-	for _, st := range stmts {
+// findForVarCol1 returns the 1-based column of the loop variable in `for <var> in ...`.
+func findForVarCol1(lines []string, line1 int, varName string) int {
+	if line1 < 1 || line1 > len(lines) || varName == "" {
+		return 0
+	}
+	line := lines[line1-1]
+	idx := strings.Index(line, "for ")
+	if idx < 0 {
+		return 0
+	}
+	rest := line[idx+4:]
+	offset := strings.Index(rest, varName)
+	if offset < 0 {
+		return 0
+	}
+	return idx + 4 + offset + 1
+}
+
+func collectShadowSpansInStmts(stmts []ast.Stmt, lines []string, ident string, blockEnd int, out *[]posSpan) {
+	for i, st := range stmts {
 		switch s := st.(type) {
 		case *ast.LetAssignStmt:
 			if s.Name == ident && s.Span.Line > 0 {
-				*out = append(*out, lineSpan{start: s.Span.Line, end: blockEnd})
+				// Shadow the LHS binding token itself, leaving the RHS initializer unshadowed.
+				*out = append(*out, posSpan{
+					startLine: s.Span.Line,
+					startCol:  s.Span.Col,
+					endLine:   s.Span.Line,
+					endCol:    s.Span.Col + len(s.Name) - 1,
+				})
+				// Shadow subsequent statements in the same block only (after this statement).
+				if i+1 < len(stmts) {
+					nextLine := stmts[i+1].GetSpan().Line
+					if nextLine > 0 && nextLine <= blockEnd {
+						*out = append(*out, posSpan{
+							startLine: nextLine,
+							endLine:   blockEnd,
+						})
+					}
+				}
 			}
 		case *ast.ForStmt:
-			loopEnd := blockEndLine1(lines, s.Span.Line, blockEnd)
+			bodyEnd := bodyBlockEndLine1(lines, s.Body, blockEnd)
 			if s.Var == ident && s.Span.Line > 0 {
-				*out = append(*out, lineSpan{start: s.Span.Line, end: loopEnd})
+				// Shadow the loop variable binding on the `for` line, leaving the iterable unshadowed.
+				if varCol := findForVarCol1(lines, s.Span.Line, s.Var); varCol > 0 {
+					*out = append(*out, posSpan{
+						startLine: s.Span.Line,
+						startCol:  varCol,
+						endLine:   s.Span.Line,
+						endCol:    varCol + len(s.Var) - 1,
+					})
+				}
+				if len(s.Body) > 0 && bodyEnd >= s.Body[0].GetSpan().Line {
+					*out = append(*out, posSpan{
+						startLine: s.Body[0].GetSpan().Line,
+						endLine:   bodyEnd,
+					})
+				}
 			}
-			collectShadowSpansInStmts(s.Body, lines, ident, loopEnd, out)
+			if bodyEnd > 0 {
+				collectShadowSpansInStmts(s.Body, lines, ident, bodyEnd, out)
+			}
 		case *ast.IfStmt:
 			for _, br := range s.Branches {
-				collectShadowSpansInStmts(br.Body, lines, ident, blockEnd, out)
+				if brEnd := bodyBlockEndLine1(lines, br.Body, blockEnd); brEnd > 0 {
+					collectShadowSpansInStmts(br.Body, lines, ident, brEnd, out)
+				}
 			}
-			collectShadowSpansInStmts(s.Else, lines, ident, blockEnd, out)
+			if elseEnd := bodyBlockEndLine1(lines, s.Else, blockEnd); elseEnd > 0 {
+				collectShadowSpansInStmts(s.Else, lines, ident, elseEnd, out)
+			}
 		case *ast.WhileStmt:
-			collectShadowSpansInStmts(s.Body, lines, ident, blockEnd, out)
+			if wEnd := bodyBlockEndLine1(lines, s.Body, blockEnd); wEnd > 0 {
+				collectShadowSpansInStmts(s.Body, lines, ident, wEnd, out)
+			}
 		case *ast.MatchStmt:
 			for _, arm := range s.Arms {
-				armEnd := blockEnd
-				if arm.Span.Line > 0 {
-					armEnd = blockEndLine1(lines, arm.Span.Line, blockEnd)
-				}
+				armEnd := bodyBlockEndLine1(lines, arm.Body, blockEnd)
 				if patternBindsIdent(arm.Pattern, ident) && arm.Span.Line > 0 {
-					*out = append(*out, lineSpan{start: arm.Span.Line, end: armEnd})
+					endL := armEnd
+					if endL < arm.Span.Line {
+						endL = arm.Span.Line
+					}
+					*out = append(*out, posSpan{startLine: arm.Span.Line, endLine: endL})
 				}
-				collectShadowSpansInStmts(arm.Body, lines, ident, armEnd, out)
+				if armEnd > 0 {
+					collectShadowSpansInStmts(arm.Body, lines, ident, armEnd, out)
+				}
 			}
 		}
 	}
@@ -1486,20 +1606,11 @@ func patternBindsIdent(pat ast.Pattern, ident string) bool {
 	return false
 }
 
-func lineInSpans(line1 int, spans []lineSpan) bool {
-	for _, sp := range spans {
-		if line1 >= sp.start && line1 <= sp.end {
-			return true
-		}
-	}
-	return false
-}
-
-func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
+func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []posSpan {
 	if snap == nil {
 		return nil
 	}
-	var spans []lineSpan
+	var spans []posSpan
 	if snap.Program != nil {
 		inFile := func(sp ast.Span) bool {
 			return snap.Path == "" || sp.File == "" || sameFile(sp.File, snap.Path)
@@ -1510,21 +1621,37 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 				continue
 			}
 			sc := findScopeAtLine(snap, fn.Span.Line)
-			startLine := fn.Span.Line
 			endLine := len(snap.Lines)
 			if sc != nil {
-				startLine = sc.StartLine
 				endLine = sc.EndLine
+			}
+			bodyEnd := bodyBlockEndLine1(snap.Lines, fn.Body, endLine)
+			if bodyEnd > 0 {
+				endLine = bodyEnd
 			}
 			paramShadows := false
 			for _, p := range fn.Params {
 				if p.Name == ident {
 					paramShadows = true
+					// Shadow the parameter name itself, leaving its type annotation unshadowed.
+					if p.Span.Line > 0 && p.Span.Col > 0 {
+						spans = append(spans, posSpan{
+							startLine: p.Span.Line,
+							startCol:  p.Span.Col,
+							endLine:   p.Span.Line,
+							endCol:    p.Span.Col + len(p.Name) - 1,
+						})
+					}
 					break
 				}
 			}
 			if paramShadows {
-				spans = append(spans, lineSpan{start: startLine, end: endLine})
+				if len(fn.Body) > 0 && endLine >= fn.Body[0].GetSpan().Line {
+					spans = append(spans, posSpan{
+						startLine: fn.Body[0].GetSpan().Line,
+						endLine:   endLine,
+					})
+				}
 				continue
 			}
 			collectShadowSpansInStmts(fn.Body, snap.Lines, ident, endLine, &spans)
@@ -1537,18 +1664,10 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
 			continue
 		}
 		if b.IsParam || b.Span.Line <= sc.StartLine {
-			spans = append(spans, lineSpan{start: sc.StartLine, end: sc.EndLine})
+			spans = append(spans, posSpan{startLine: sc.StartLine, endLine: sc.EndLine})
 			continue
 		}
-		startLine := b.Span.Line
-		endLine := sc.EndLine
-		if startLine-1 >= 0 && startLine-1 < len(snap.Lines) {
-			trimmed := strings.TrimSpace(snap.Lines[startLine-1])
-			if strings.HasPrefix(trimmed, "for ") && strings.HasSuffix(trimmed, ":") {
-				endLine = blockEndLine1(snap.Lines, startLine, sc.EndLine)
-			}
-		}
-		spans = append(spans, lineSpan{start: startLine, end: endLine})
+		spans = append(spans, posSpan{startLine: b.Span.Line, endLine: sc.EndLine})
 	}
 	return spans
 }
@@ -1712,7 +1831,8 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	// unless `alias` is shadowed by a local variable/parameter at the cursor line.
 	if onMember && prefix != "" {
 		if imp, ok := snap.Imports[prefix]; ok && imp.IsLocal && imp.TargetFS != "" {
-			if !lineInSpans(params.Position.Line+1, shadowedLineSpansForTopLevel(snap, prefix)) {
+			col1 := utf16ColToByte(snap.Lines[params.Position.Line], params.Position.Character) + 1
+			if !posInShadowedRanges(params.Position.Line+1, col1, shadowedLineSpansForTopLevel(snap, prefix)) {
 				if targetSnap := s.getImportedDoc(imp.TargetFS); targetSnap != nil {
 					if _, isTop := targetSnap.Symbols[word]; isTop {
 						return s.findTopLevelReferences(targetSnap, word)
