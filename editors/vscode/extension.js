@@ -355,30 +355,20 @@ function activate(context) {
     vscode.workspace.onDidChangeTextDocument((ev) => {
       if (ev.document.languageId !== 'anima' || !client || !client.ready) return;
       const key = ev.document.uri.toString();
-      if (changeTimers.has(key)) clearTimeout(changeTimers.get(key));
+      if (changeTimers.has(key)) clearTimeout(changeTimers.get(key).timer);
       const docRef = ev.document;
-      changeTimers.set(
-        key,
-        setTimeout(() => {
-          changeTimers.delete(key);
-          if (client && client.ready) client.didChange(docRef);
-        }, 180)
-      );
+      const timer = setTimeout(() => {
+        changeTimers.delete(key);
+        if (client && client.ready) client.didChange(docRef);
+      }, 180);
+      changeTimers.set(key, { timer, doc: docRef });
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
-      const key = doc.uri.toString();
-      if (changeTimers.has(key)) {
-        clearTimeout(changeTimers.get(key));
-        changeTimers.delete(key);
-      }
+      clearPendingChange(doc.uri.toString());
       if (doc.languageId === 'anima' && client && client.ready) client.didSave(doc);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
-      const key = doc.uri.toString();
-      if (changeTimers.has(key)) {
-        clearTimeout(changeTimers.get(key));
-        changeTimers.delete(key);
-      }
+      clearPendingChange(doc.uri.toString());
       if (doc.languageId === 'anima' && client && client.ready) client.didClose(doc);
     })
   );
@@ -387,6 +377,7 @@ function activate(context) {
     vscode.languages.registerHoverProvider('anima', {
       async provideHover(doc, pos) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/hover', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -399,6 +390,7 @@ function activate(context) {
     vscode.languages.registerDefinitionProvider('anima', {
       async provideDefinition(doc, pos) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/definition', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -416,6 +408,7 @@ function activate(context) {
     vscode.languages.registerDocumentSymbolProvider('anima', {
       async provideDocumentSymbols(doc) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/documentSymbol', {
           textDocument: { uri: doc.uri.toString() },
         });
@@ -427,6 +420,7 @@ function activate(context) {
       {
         async provideCompletionItems(doc, pos) {
           if (!client || !client.ready) return [];
+          flushPendingChange(doc);
           const res = await client.request('textDocument/completion', {
             textDocument: { uri: doc.uri.toString() },
             position: { line: pos.line, character: pos.character },
@@ -454,6 +448,7 @@ function activate(context) {
       {
         async provideSignatureHelp(doc, pos) {
           if (!client || !client.ready) return null;
+          flushPendingChange(doc);
           const res = await client.request('textDocument/signatureHelp', {
             textDocument: { uri: doc.uri.toString() },
             position: { line: pos.line, character: pos.character },
@@ -479,6 +474,7 @@ function activate(context) {
     vscode.languages.registerDocumentFormattingEditProvider('anima', {
       async provideDocumentFormattingEdits(doc, options) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/formatting', {
           textDocument: { uri: doc.uri.toString() },
           options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
@@ -492,6 +488,7 @@ function activate(context) {
       {
         async provideCodeActions(doc, range, ctx) {
           if (!client || !client.ready) return [];
+          flushPendingChange(doc);
           const res = await client.request('textDocument/codeAction', {
             textDocument: { uri: doc.uri.toString() },
             range: fromVSCodeRange(range),
@@ -521,6 +518,7 @@ function activate(context) {
     vscode.languages.registerReferenceProvider('anima', {
       async provideReferences(doc, pos, ctx) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/references', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -533,6 +531,7 @@ function activate(context) {
     vscode.languages.registerRenameProvider('anima', {
       async prepareRename(doc, pos) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/prepareRename', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -542,6 +541,7 @@ function activate(context) {
       },
       async provideRenameEdits(doc, pos, newName) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/rename', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -554,6 +554,7 @@ function activate(context) {
     vscode.languages.registerDocumentHighlightProvider('anima', {
       async provideDocumentHighlights(doc, pos) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/documentHighlight', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -565,6 +566,7 @@ function activate(context) {
     vscode.languages.registerInlayHintsProvider('anima', {
       async provideInlayHints(doc, range) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/inlayHint', {
           textDocument: { uri: doc.uri.toString() },
           range: fromVSCodeRange(range),
@@ -584,6 +586,7 @@ function activate(context) {
     vscode.languages.registerFoldingRangeProvider('anima', {
       async provideFoldingRanges(doc) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/foldingRange', {
           textDocument: { uri: doc.uri.toString() },
         });
@@ -618,6 +621,23 @@ function activate(context) {
 
 const changeTimers = new Map();
 
+function clearPendingChange(key) {
+  if (changeTimers.has(key)) {
+    clearTimeout(changeTimers.get(key).timer);
+    changeTimers.delete(key);
+  }
+}
+
+function flushPendingChange(doc) {
+  if (!doc || !client || !client.ready) return;
+  const key = doc.uri.toString();
+  if (changeTimers.has(key)) {
+    clearTimeout(changeTimers.get(key).timer);
+    changeTimers.delete(key);
+    client.didChange(doc);
+  }
+}
+
 function toVSCodeRange(r) {
   return new vscode.Range(
     new vscode.Position(r.start.line, r.start.character),
@@ -644,7 +664,7 @@ function toVSCodeWorkspaceEdit(edit) {
 }
 
 function deactivate() {
-  for (const t of changeTimers.values()) clearTimeout(t);
+  for (const entry of changeTimers.values()) clearTimeout(entry.timer);
   changeTimers.clear();
   if (client) {
     client.stop();
