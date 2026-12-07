@@ -1225,15 +1225,17 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 	isTriple := fstrByteStart+3 < len(firstLine) && firstLine[fstrByteStart+2] == quote && firstLine[fstrByteStart+3] == quote
 	if isTriple {
 		done := false
+		lineCont := false
 		for lIdx := line0; lIdx < len(lines) && !done; lIdx++ {
 			ln := lines[lIdx]
 			i := 0
 			if lIdx == line0 {
 				i = fstrByteStart + 4
-			} else {
+			} else if !lineCont {
 				unescaped = append(unescaped, '\n')
 				rawMap = append(rawMap, rawPos{line0: -1, byteCol: -1})
 			}
+			lineCont = false
 			for i < len(ln) {
 				ch := ln[i]
 				if ch == '\\' {
@@ -1261,6 +1263,7 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 						i += 2
 						continue
 					}
+					lineCont = true
 					break
 				}
 				if i+2 < len(ln) && ln[i] == quote && ln[i+1] == quote && ln[i+2] == quote {
