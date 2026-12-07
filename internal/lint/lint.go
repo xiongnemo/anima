@@ -812,16 +812,18 @@ func (l *linter) lintFunc(fn *ast.FuncDecl) {
 		l.markExprScopeReads(req, root)
 		l.lintExpr(req)
 	}
-	for _, ens := range fn.Ensures {
-		l.markExprScopeReads(ens, root)
-		l.lintExpr(ens)
-	}
 	if fn.Decreases != nil {
 		l.markExprScopeReads(fn.Decreases, root)
 		l.lintExpr(fn.Decreases)
 	}
 
 	l.analyzeBlockBindings(fn.Body, root)
+
+	// Postconditions (`ensures`) may reference locals declared in the function body.
+	for _, ens := range fn.Ensures {
+		l.markExprScopeReads(ens, root)
+		l.lintExpr(ens)
+	}
 
 	// W003: unused parameters.
 	for _, p := range fn.Params {
