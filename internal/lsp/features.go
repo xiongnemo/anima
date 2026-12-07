@@ -7,10 +7,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lexer"
+	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 )
@@ -1102,30 +1105,226 @@ func isValidIdent(s string) bool {
 
 // --- Lexer-accurate identifier occurrences (References, DocumentHighlight, Rename) ---
 
-func findIdentRangesInSource(filePath, src, ident string, minLine1, maxLine1 int) []Range {
+type lineSpan struct {
+	start int
+	end   int
+}
+
+type identSearchOpts struct {
+	minLine1         int
+	maxLine1         int
+	skipMemberAccess bool       // skip `.ident`
+	skipNamedArg     bool       // skip `ident = ...` inside `(...)`
+	requireAlias     string     // only match `<alias>.ident`
+	shadowedRanges   []lineSpan // skip lines inside these 1-based [start,end] spans
+}
+
+func byteColToUTF16(line string, byteCol0 int) int {
+	if byteCol0 <= 0 {
+		return 0
+	}
+	if byteCol0 > len(line) {
+		byteCol0 = len(line)
+	}
+	u16 := 0
+	for i := 0; i < byteCol0; {
+		r, size := utf8.DecodeRuneInString(line[i:])
+		if r > 0xFFFF {
+			u16 += 2
+		} else {
+			u16++
+		}
+		i += size
+	}
+	return u16
+}
+
+func utf16ColToByte(line string, u16Col int) int {
+	if u16Col <= 0 {
+		return 0
+	}
+	u16 := 0
+	for i := 0; i < len(line); {
+		if u16 >= u16Col {
+			return i
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		r1, r2 := utf16.EncodeRune(r)
+		if r1 != '\uFFFD' && r2 != '\uFFFD' {
+			u16 += 2
+		} else {
+			u16++
+		}
+		i += size
+	}
+	return len(line)
+}
+
+func inShadowedRange(line1 int, ranges []lineSpan) bool {
+	for _, r := range ranges {
+		if line1 >= r.start && line1 <= r.end {
+			return true
+		}
+	}
+	return false
+}
+
+func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDepth int, opts identSearchOpts) bool {
+	tok := toks[idx]
+	if tok.Kind != lexer.TokIdent || tok.Text != ident {
+		return false
+	}
+	if opts.requireAlias != "" {
+		if idx < 2 || toks[idx-1].Kind != lexer.TokDot || toks[idx-2].Kind != lexer.TokIdent || toks[idx-2].Text != opts.requireAlias {
+			return false
+		}
+		return true
+	}
+	if opts.skipMemberAccess && idx > 0 && toks[idx-1].Kind == lexer.TokDot {
+		return false
+	}
+	if opts.skipNamedArg && parenDepth > 0 && idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokAssign {
+		return false
+	}
+	return true
+}
+
+// findIdentRangesInFStr scans `{expr}` interpolations inside a single-line f-string
+// token and returns UTF-16 ranges matching ident under opts.
+func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, ident string, opts identSearchOpts) []Range {
+	if fstrByteStart < 0 || fstrByteStart+2 >= len(rawLine) {
+		return nil
+	}
+	quote := rawLine[fstrByteStart+1]
+	if quote != '"' && quote != '\'' {
+		return nil
+	}
+	var out []Range
+	i := fstrByteStart + 2
+	for i < len(rawLine) {
+		ch := rawLine[i]
+		if ch == '\\' {
+			i += 2
+			continue
+		}
+		if ch == quote {
+			break
+		}
+		if ch == '{' {
+			if i+1 < len(rawLine) && rawLine[i+1] == '{' {
+				i += 2
+				continue
+			}
+			exprStart := i + 1
+			depth := 1
+			j := exprStart
+			var innerQuote byte
+			for j < len(rawLine) && depth > 0 {
+				c := rawLine[j]
+				if innerQuote != 0 {
+					if c == '\\' {
+						j += 2
+						continue
+					}
+					if c == innerQuote {
+						innerQuote = 0
+					}
+					j++
+					continue
+				}
+				if c == '"' || c == '\'' {
+					innerQuote = c
+				} else if c == '{' {
+					depth++
+				} else if c == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				j++
+			}
+			if depth == 0 && j > exprStart {
+				exprSrc := rawLine[exprStart:j]
+				if exprToks, err := lexer.Lex(filePath, exprSrc); err == nil {
+					pDepth := 0
+					for k, et := range exprToks {
+						switch et.Kind {
+						case lexer.TokLParen:
+							pDepth++
+						case lexer.TokRParen:
+							if pDepth > 0 {
+								pDepth--
+							}
+						}
+						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) {
+							continue
+						}
+						byteStart := exprStart + (et.Span.Col - 1)
+						byteEnd := byteStart + len(ident)
+						if byteStart >= 0 && byteEnd <= len(rawLine) {
+							out = append(out, Range{
+								Start: Position{Line: line0, Character: byteColToUTF16(rawLine, byteStart)},
+								End:   Position{Line: line0, Character: byteColToUTF16(rawLine, byteEnd)},
+							})
+						}
+					}
+				}
+				i = j + 1
+				continue
+			}
+		}
+		i++
+	}
+	return out
+}
+
+func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) []Range {
 	toks, err := lexer.Lex(filePath, src)
 	if err != nil {
 		return nil
 	}
+	lines := strings.Split(src, "\n")
 	var out []Range
-	for _, tok := range toks {
-		if tok.Kind != lexer.TokIdent || tok.Text != ident {
+	parenDepth := 0
+	for i, tok := range toks {
+		switch tok.Kind {
+		case lexer.TokLParen:
+			parenDepth++
+		case lexer.TokRParen:
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		}
+		if opts.minLine1 > 0 && tok.Span.Line < opts.minLine1 {
 			continue
 		}
-		if minLine1 > 0 && tok.Span.Line < minLine1 {
+		if opts.maxLine1 > 0 && tok.Span.Line > opts.maxLine1 {
 			continue
 		}
-		if maxLine1 > 0 && tok.Span.Line > maxLine1 {
+		if len(opts.shadowedRanges) > 0 && inShadowedRange(tok.Span.Line, opts.shadowedRanges) {
 			continue
 		}
 		line0 := tok.Span.Line - 1
-		col0 := tok.Span.Col - 1
-		if line0 < 0 || col0 < 0 {
+		if line0 < 0 || line0 >= len(lines) {
+			continue
+		}
+		rawLine := lines[line0]
+		if tok.Kind == lexer.TokFStr {
+			out = append(out, findIdentRangesInFStr(filePath, rawLine, line0, tok.Span.Col-1, ident, opts)...)
+			continue
+		}
+		if !tokenMatchesIdentFilter(toks, i, ident, parenDepth, opts) {
+			continue
+		}
+		byteStart := tok.Span.Col - 1
+		byteEnd := byteStart + len(ident)
+		if byteStart < 0 || byteEnd > len(rawLine) {
 			continue
 		}
 		out = append(out, Range{
-			Start: Position{Line: line0, Character: col0},
-			End:   Position{Line: line0, Character: col0 + len(ident)},
+			Start: Position{Line: line0, Character: byteColToUTF16(rawLine, byteStart)},
+			End:   Position{Line: line0, Character: byteColToUTF16(rawLine, byteEnd)},
 		})
 	}
 	return out
@@ -1140,22 +1339,57 @@ func isKeyword(w string) bool {
 	return false
 }
 
+func isCursorOnMemberAccess(lines []string, pos Position) bool {
+	if pos.Line < 0 || pos.Line >= len(lines) {
+		return false
+	}
+	line := lines[pos.Line]
+	bcol := utf16ColToByte(line, pos.Character)
+	if bcol >= len(line) && bcol > 0 {
+		bcol = len(line) - 1
+	}
+	start := bcol
+	for start > 0 && isIdentChar(line[start-1]) {
+		start--
+	}
+	return start > 0 && line[start-1] == '.'
+}
+
+func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []lineSpan {
+	if snap == nil {
+		return nil
+	}
+	var spans []lineSpan
+	for _, sc := range snap.Scopes {
+		if _, shadows := sc.Bindings[ident]; shadows {
+			spans = append(spans, lineSpan{start: sc.StartLine, end: sc.EndLine})
+		}
+	}
+	return spans
+}
+
 func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []DocumentHighlight {
 	snap := s.getDoc(params.TextDocument.URI)
 	if snap == nil {
 		return nil
 	}
-	_, word := wordAt(snap.Lines, params.Position)
-	if word == "" || isKeyword(word) {
+	word, _, ok := wordRangeAt(snap.Lines, params.Position)
+	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
-	minLine, maxLine := 0, 0
-	if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
+	opts := identSearchOpts{skipMemberAccess: true}
+	if isCursorOnMemberAccess(snap.Lines, params.Position) {
+		opts.skipMemberAccess = false
+	} else if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 		if _, isLocal := sc.Bindings[word]; isLocal {
-			minLine, maxLine = sc.StartLine, sc.EndLine
+			opts.minLine1 = sc.StartLine
+			opts.maxLine1 = sc.EndLine
+			opts.skipNamedArg = true
 		}
+	} else if _, isTop := snap.Symbols[word]; isTop {
+		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
 	}
-	ranges := findIdentRangesInSource(snap.Path, snap.Text, word, minLine, maxLine)
+	ranges := findIdentRangesInSource(snap.Path, snap.Text, word, opts)
 	out := make([]DocumentHighlight, 0, len(ranges))
 	for _, r := range ranges {
 		out = append(out, DocumentHighlight{Range: r, Kind: 1})
@@ -1163,49 +1397,170 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 	return out
 }
 
+func importAliasForTarget(imports map[string]importEntry, targetPath string) string {
+	for alias, imp := range imports {
+		if imp.IsLocal && imp.TargetFS != "" && sameFile(imp.TargetFS, targetPath) {
+			return alias
+		}
+	}
+	return ""
+}
+
+func importAliasInSource(filePath, src, targetPath string) string {
+	prog, _ := parser.Parse(filePath, src)
+	if prog == nil {
+		return ""
+	}
+	dir := filepath.Dir(filePath)
+	for _, d := range prog.Decls {
+		imp, ok := d.(*ast.ImportDecl)
+		if !ok || imp.Alias == "" {
+			continue
+		}
+		if strings.HasPrefix(imp.Path, "./") || strings.HasPrefix(imp.Path, "../") || strings.HasSuffix(imp.Path, ".anm") {
+			resolved := filepath.Clean(filepath.Join(dir, imp.Path))
+			if sameFile(resolved, targetPath) {
+				return imp.Alias
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) handleReferences(params ReferenceParams) []Location {
 	snap := s.getDoc(params.TextDocument.URI)
 	if snap == nil {
 		return nil
 	}
-	_, word := wordAt(snap.Lines, params.Position)
-	if word == "" || isKeyword(word) {
+	word, _, ok := wordRangeAt(snap.Lines, params.Position)
+	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
 
-	// If it's a local variable or parameter, scope references to the enclosing function.
-	if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
-		if _, isLocal := sc.Bindings[word]; isLocal {
-			ranges := findIdentRangesInSource(snap.Path, snap.Text, word, sc.StartLine, sc.EndLine)
-			locs := make([]Location, 0, len(ranges))
-			for _, r := range ranges {
+	onMember := isCursorOnMemberAccess(snap.Lines, params.Position)
+
+	// 1. Local variable or parameter (only when cursor is NOT on `.member`).
+	if !onMember {
+		if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
+			if _, isLocal := sc.Bindings[word]; isLocal {
+				ranges := findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{
+					minLine1:         sc.StartLine,
+					maxLine1:         sc.EndLine,
+					skipMemberAccess: true,
+					skipNamedArg:     true,
+				})
+				locs := make([]Location, 0, len(ranges))
+				for _, r := range ranges {
+					locs = append(locs, Location{URI: snap.URI, Range: r})
+				}
+				return locs
+			}
+		}
+	}
+
+	// 2. Top-level symbol declared in this file: search this file (excluding shadowed
+	// locals and `.member` accesses) plus both open and closed importing files in workspace.
+	if !onMember {
+		if _, isTop := snap.Symbols[word]; isTop {
+			var locs []Location
+			ownRanges := findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{
+				skipMemberAccess: true,
+				shadowedRanges:   shadowedLineSpansForTopLevel(snap, word),
+			})
+			for _, r := range ownRanges {
 				locs = append(locs, Location{URI: snap.URI, Range: r})
+			}
+
+			seenPath := map[string]bool{}
+			if abs, err := filepath.Abs(snap.Path); err == nil {
+				seenPath[abs] = true
+			}
+
+			s.mu.Lock()
+			openDocs := make([]*docSnapshot, 0, len(s.docs))
+			for _, doc := range s.docs {
+				openDocs = append(openDocs, doc)
+			}
+			rootURI := s.rootURI
+			s.mu.Unlock()
+
+			for _, doc := range openDocs {
+				if sameFile(doc.Path, snap.Path) {
+					continue
+				}
+				if abs, err := filepath.Abs(doc.Path); err == nil {
+					seenPath[abs] = true
+				}
+				if alias := importAliasForTarget(doc.Imports, snap.Path); alias != "" {
+					for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{requireAlias: alias}) {
+						locs = append(locs, Location{URI: doc.URI, Range: r})
+					}
+				}
+			}
+
+			// Also scan closed .anm files under workspace root (or declaring file's directory).
+			searchRoot := ""
+			if rootURI != "" {
+				searchRoot = URIToPath(rootURI)
+			} else if snap.Path != "" {
+				searchRoot = filepath.Dir(snap.Path)
+			}
+			if searchRoot != "" {
+				_ = filepath.WalkDir(searchRoot, func(p string, d fs.DirEntry, err error) error {
+					if err != nil {
+						return nil
+					}
+					if d.IsDir() {
+						name := d.Name()
+						if name == ".git" || name == "node_modules" || name == "dist" || name == "build" {
+							return filepath.SkipDir
+						}
+						return nil
+					}
+					if !strings.HasSuffix(p, ".anm") {
+						return nil
+					}
+					abs, err := filepath.Abs(p)
+					if err == nil && seenPath[abs] {
+						return nil
+					}
+					data, err := os.ReadFile(p)
+					if err != nil {
+						return nil
+					}
+					src := string(data)
+					if alias := importAliasInSource(p, src, snap.Path); alias != "" {
+						uri := PathToURI(p)
+						for _, r := range findIdentRangesInSource(p, src, word, identSearchOpts{requireAlias: alias}) {
+							locs = append(locs, Location{URI: uri, Range: r})
+						}
+					}
+					return nil
+				})
 			}
 			return locs
 		}
 	}
 
-	// Otherwise search the current document and all open workspace documents.
+	// 3. Fallback: references within current document only.
 	var locs []Location
-	seenURI := map[string]bool{}
-	s.mu.Lock()
-	openDocs := make([]*docSnapshot, 0, len(s.docs))
-	openDocs = append(openDocs, snap)
-	seenURI[snap.URI] = true
-	for uri, doc := range s.docs {
-		if !seenURI[uri] {
-			openDocs = append(openDocs, doc)
-			seenURI[uri] = true
-		}
-	}
-	s.mu.Unlock()
-
-	for _, doc := range openDocs {
-		for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, 0, 0) {
-			locs = append(locs, Location{URI: doc.URI, Range: r})
-		}
+	for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{}) {
+		locs = append(locs, Location{URI: snap.URI, Range: r})
 	}
 	return locs
+}
+
+func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string) bool {
+	if snap == nil || word == "" || isKeyword(word) || isCursorOnMemberAccess(snap.Lines, pos) {
+		return false
+	}
+	if sc := findScopeAtLine(snap, pos.Line+1); sc != nil {
+		if _, isLocal := sc.Bindings[word]; isLocal {
+			return true
+		}
+	}
+	_, isTop := snap.Symbols[word]
+	return isTop
 }
 
 func (s *Server) handlePrepareRename(params TextDocumentPositionParams) *PrepareRenameResult {
@@ -1214,7 +1569,7 @@ func (s *Server) handlePrepareRename(params TextDocumentPositionParams) *Prepare
 		return nil
 	}
 	word, rng, ok := wordRangeAt(snap.Lines, params.Position)
-	if !ok || word == "" || isKeyword(word) {
+	if !ok || !s.isSafeRenameTarget(snap, params.Position, word) {
 		return nil
 	}
 	return &PrepareRenameResult{Range: rng, Placeholder: word}
@@ -1222,11 +1577,11 @@ func (s *Server) handlePrepareRename(params TextDocumentPositionParams) *Prepare
 
 func (s *Server) handleRename(params RenameParams) *WorkspaceEdit {
 	snap := s.getDoc(params.TextDocument.URI)
-	if snap == nil || params.NewName == "" {
+	if snap == nil || !isValidIdent(params.NewName) || isKeyword(params.NewName) {
 		return nil
 	}
-	_, word := wordAt(snap.Lines, params.Position)
-	if word == "" || isKeyword(word) {
+	word, _, ok := wordRangeAt(snap.Lines, params.Position)
+	if !ok || !s.isSafeRenameTarget(snap, params.Position, word) {
 		return nil
 	}
 	locs := s.handleReferences(ReferenceParams{
@@ -1252,10 +1607,10 @@ func wordRangeAt(lines []string, pos Position) (string, Range, bool) {
 		return "", Range{}, false
 	}
 	line := lines[pos.Line]
-	col := pos.Character
-	if col < 0 {
+	if pos.Character < 0 {
 		return "", Range{}, false
 	}
+	col := utf16ColToByte(line, pos.Character)
 	if col >= len(line) && col > 0 {
 		col = len(line) - 1
 	}
@@ -1271,8 +1626,8 @@ func wordRangeAt(lines []string, pos Position) (string, Range, bool) {
 		end++
 	}
 	return line[start:end], Range{
-		Start: Position{Line: pos.Line, Character: start},
-		End:   Position{Line: pos.Line, Character: end},
+		Start: Position{Line: pos.Line, Character: byteColToUTF16(line, start)},
+		End:   Position{Line: pos.Line, Character: byteColToUTF16(line, end)},
 	}, true
 }
 

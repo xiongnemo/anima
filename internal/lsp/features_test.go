@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -321,5 +322,124 @@ def probe(car: Car, xs: list[int]) -> int:
 	}
 	if !foundCar {
 		t.Errorf("expected workspace symbol 'Car', got %+v", syms)
+	}
+}
+
+func TestLSPRenameAndCodeActionSafety(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tmp := t.TempDir()
+	libPath := filepath.Join(tmp, "lib.anm")
+	libURI := PathToURI(libPath)
+	closedImporterPath := filepath.Join(tmp, "caller.anm")
+	closedImporterURI := PathToURI(closedImporterPath)
+
+	closedImporterSrc := `import "./lib.anm" as lib
+
+def use_it() -> int:
+    return lib.helper(1)
+`
+	if err := os.WriteFile(closedImporterPath, []byte(closedImporterSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = tc.call("initialize", map[string]any{"rootUri": PathToURI(tmp)})
+
+	libSrc := `entity Car:
+    floor: int
+
+def helper(floor: int) -> int:
+    c = Car(floor=1)
+    msg = f"你好 {floor} {c.floor}"
+    print(msg)
+    return floor + c.floor
+
+def safety(unused_param: int) -> int:
+    x = 1
+    match x:
+        1 -> x = x
+        _ -> x = 2
+    return x
+    if x > 0:
+        return 1
+`
+	if err := os.WriteFile(libPath, []byte(libSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{
+			URI:        libURI,
+			LanguageID: "anima",
+			Version:    1,
+			Text:       libSrc,
+		},
+	})
+	diags := tc.readDiagnostics()
+
+	// 1. Rename local parameter `floor` (line 3: `def helper(floor: int) -> int:`)
+	// Must rename: param decl (line 3), f-string `{floor}` (line 5, UTF-16 column!), return `floor` (line 7).
+	// Must NOT touch: `Car(floor=1)` (line 4), `c.floor` (line 5 & line 7), or entity field `floor: int` (line 1).
+	renMsg := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: libURI},
+		Position:     Position{Line: 3, Character: 12},
+		NewName:      "lvl",
+	})
+	var wsEdit WorkspaceEdit
+	decodeResult(t, renMsg.Result, &wsEdit)
+	edits := wsEdit.Changes[libURI]
+	if len(edits) != 3 {
+		t.Fatalf("expected exactly 3 edits for local 'floor' (decl, f-string, return), got %d: %+v", len(edits), edits)
+	}
+	// Verify line 5 edit is UTF-16 column 16 (`    msg = f"你好 {` = 16 UTF-16 units, NOT 20 UTF-8 bytes!).
+	foundFStrEdit := false
+	for _, ed := range edits {
+		if ed.Range.Start.Line == 5 {
+			foundFStrEdit = true
+			if ed.Range.Start.Character != 16 || ed.Range.End.Character != 21 {
+				t.Errorf("expected UTF-16 range [16,21] on Unicode f-string line, got [%d,%d]", ed.Range.Start.Character, ed.Range.End.Character)
+			}
+		}
+		if ed.Range.Start.Line == 1 || ed.Range.Start.Line == 4 {
+			t.Errorf("rename of local 'floor' must not touch entity field or named arg on line %d", ed.Range.Start.Line)
+		}
+	}
+	if !foundFStrEdit {
+		t.Errorf("expected f-string interpolation {floor} on line 5 to be renamed, got %+v", edits)
+	}
+
+	// 2. Rename top-level function `helper` (line 3: `def helper(...)`)
+	// Must update BOTH lib.anm AND closed caller.anm!
+	renTop := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: libURI},
+		Position:     Position{Line: 3, Character: 5},
+		NewName:      "compute",
+	})
+	var wsTop WorkspaceEdit
+	decodeResult(t, renTop.Result, &wsTop)
+	if len(wsTop.Changes[libURI]) != 1 {
+		t.Errorf("expected 1 edit in lib.anm for 'helper', got %+v", wsTop.Changes[libURI])
+	}
+	if len(wsTop.Changes[closedImporterURI]) != 1 {
+		t.Errorf("expected 1 edit in closed caller.anm for 'lib.helper', got %+v", wsTop.Changes[closedImporterURI])
+	}
+
+	// 3. CodeAction safety: W003, W005 on block header, W009 on inline match arm must NOT offer destructive quick fixes.
+	for _, d := range diags.Diagnostics {
+		if d.Source != "anima-lint" {
+			continue
+		}
+		if d.Code == "W003" || d.Code == "W005" || d.Code == "W009" {
+			caMsg := tc.call("textDocument/codeAction", CodeActionParams{
+				TextDocument: TextDocumentIdentifier{URI: libURI},
+				Range:        d.Range,
+				Context:      CodeActionContext{Diagnostics: []Diagnostic{d}},
+			})
+			var acts []CodeAction
+			decodeResult(t, caMsg.Result, &acts)
+			if len(acts) != 0 {
+				t.Errorf("expected no unsafe quick fix for %s on line %d, got %+v", d.Code, d.Range.Start.Line, acts)
+			}
+		}
 	}
 }
