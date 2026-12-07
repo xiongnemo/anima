@@ -167,6 +167,92 @@
     "strings": {
       "patterns": [
         {
+          "name": "string.interpolated.block.anima",
+          "begin": "(f)(\\\"\\\"\\\")",
+          "end": "\\\"\\\"\\\"",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.anima"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#fstring-triple-dq-content"
+            }
+          ]
+        },
+        {
+          "name": "string.interpolated.block.anima",
+          "begin": "(f)(''')",
+          "end": "'''",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.string.anima"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#fstring-triple-sq-content"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.block.anima",
+          "begin": "\\\"\\\"\\\"",
+          "end": "\\\"\\\"\\\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.block.anima",
+          "begin": "'''",
+          "end": "'''",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#escapes"
+            }
+          ]
+        },
+        {
           "name": "string.interpolated.anima",
           "begin": "(f)(\\\")",
           "end": "\\\"",
@@ -249,6 +335,80 @@
           "patterns": [
             {
               "include": "#escapes"
+            }
+          ]
+        }
+      ]
+    },
+    "fstring-triple-dq-content": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.anima",
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
+        },
+        {
+          "name": "meta.interpolation.anima",
+          "contentName": "source.anima.embedded",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=\"\"\")",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#expression"
+            }
+          ]
+        }
+      ]
+    },
+    "fstring-triple-sq-content": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.brace.anima",
+          "match": "(?:\\\\?\\{){2}|(?:\\\\?\\}){2}"
+        },
+        {
+          "name": "constant.character.escape.anima",
+          "match": "\\\\[ntr\\\\\\\"'0]"
+        },
+        {
+          "name": "constant.character.escape.other.anima",
+          "match": "\\\\[^{}]"
+        },
+        {
+          "name": "meta.interpolation.anima",
+          "contentName": "source.anima.embedded",
+          "begin": "\\\\?\\{",
+          "end": "\\\\?\\}|(?=''')",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.begin.anima"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.anima"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#expression"
             }
           ]
         }

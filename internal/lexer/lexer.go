@@ -249,7 +249,8 @@ func Lex(file, src string) ([]Token, error) {
 		return -1, 0, "", false
 	}
 
-	for lineIdx, rawLine := range lines {
+	for lineIdx := 0; lineIdx < len(lines); lineIdx++ {
+		rawLine := lines[lineIdx]
 		lineNo := lineIdx + 1
 		if isBlankOrComment(rawLine) {
 			continue
@@ -317,9 +318,21 @@ func Lex(file, src string) ([]Token, error) {
 			}
 			col := i + 1
 
-			// f-string: f"..." or f'...'
+			// f-string: f"""...""", f'''...''', f"...", or f'...'
 			if ch == 'f' && i+1 < len(rawLine) && (rawLine[i+1] == '"' || rawLine[i+1] == '\'') {
 				quote := rawLine[i+1]
+				if i+3 < len(rawLine) && rawLine[i+2] == quote && rawLine[i+3] == quote {
+					val, endLineIdx, nextI, err := lexMultilineString(lines, lineIdx, i+1, quote, file, lineNo, col)
+					if err != nil {
+						return nil, err
+					}
+					emit(TokFStr, val, 0, lineNo, col)
+					lineIdx = endLineIdx
+					rawLine = lines[lineIdx]
+					lineNo = lineIdx + 1
+					i = nextI
+					continue
+				}
 				val, nextI, err := lexString(rawLine, i+1, quote, file, lineNo, col)
 				if err != nil {
 					return nil, err
@@ -329,8 +342,20 @@ func Lex(file, src string) ([]Token, error) {
 				continue
 			}
 
-			// Normal string literal
+			// Normal string literal: """...""", '''...''', "...", or '...'
 			if ch == '"' || ch == '\'' {
+				if i+2 < len(rawLine) && rawLine[i+1] == ch && rawLine[i+2] == ch {
+					val, endLineIdx, nextI, err := lexMultilineString(lines, lineIdx, i, ch, file, lineNo, col)
+					if err != nil {
+						return nil, err
+					}
+					emit(TokStr, val, 0, lineNo, col)
+					lineIdx = endLineIdx
+					rawLine = lines[lineIdx]
+					lineNo = lineIdx + 1
+					i = nextI
+					continue
+				}
 				val, nextI, err := lexString(rawLine, i, ch, file, lineNo, col)
 				if err != nil {
 					return nil, err
@@ -669,4 +694,143 @@ func lexString(line string, start int, quote byte, file string, lineNo, col int)
 		i++
 	}
 	return "", 0, fmt.Errorf("%s:%d:%d: unterminated string literal", file, lineNo, col)
+}
+
+func lexMultilineString(lines []string, startLineIdx, startCol int, quote byte, file string, startLineNo, startTokenCol int) (string, int, int, error) {
+	var rawLines []string
+	var cur strings.Builder
+
+	for lineIdx := startLineIdx; lineIdx < len(lines); lineIdx++ {
+		line := lines[lineIdx]
+		i := 0
+		if lineIdx == startLineIdx {
+			i = startCol + 3
+		}
+		for i < len(line) {
+			ch := line[i]
+			if ch == '\\' {
+				if i+1 < len(line) {
+					cur.WriteByte('\\')
+					cur.WriteByte(line[i+1])
+					i += 2
+					continue
+				}
+				// Backslash at end of line: line continuation if another line follows.
+				if lineIdx+1 >= len(lines) {
+					return "", 0, 0, fmt.Errorf("%s:%d:%d: unterminated escape in multiline string", file, startLineNo, startTokenCol)
+				}
+				cur.WriteByte('\\')
+				i++
+				continue
+			}
+			if i+2 < len(line) && line[i] == quote && line[i+1] == quote && line[i+2] == quote {
+				extra := 0
+				for extra < 2 && i+3+extra < len(line) && line[i+3+extra] == quote {
+					cur.WriteByte(quote)
+					extra++
+				}
+				rawLines = append(rawLines, cur.String())
+				joined := dedentRawLines(rawLines)
+				val, err := unescapeMultiline(joined, file, startLineNo, startTokenCol)
+				if err != nil {
+					return "", 0, 0, err
+				}
+				return val, lineIdx, i + 3 + extra, nil
+			}
+			cur.WriteByte(ch)
+			i++
+		}
+		rawLines = append(rawLines, cur.String())
+		cur.Reset()
+	}
+	return "", 0, 0, fmt.Errorf("%s:%d:%d: unterminated multiline string literal", file, startLineNo, startTokenCol)
+}
+
+func dedentRawLines(rawLines []string) string {
+	if len(rawLines) == 0 {
+		return ""
+	}
+	if len(rawLines) == 1 {
+		return rawLines[0]
+	}
+	lines := rawLines
+	if lines[0] == "" {
+		lines = lines[1:]
+	}
+	if len(lines) > 0 && strings.Trim(lines[len(lines)-1], " \t") == "" {
+		lines = lines[:len(lines)-1]
+		if len(lines) > 0 {
+			last := lines[len(lines)-1]
+			bs := 0
+			for bs < len(last) && last[len(last)-1-bs] == '\\' {
+				bs++
+			}
+			if bs%2 == 1 {
+				lines[len(lines)-1] = last[:len(last)-1]
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	minIndent := -1
+	for _, ln := range lines {
+		if strings.Trim(ln, " \t") == "" {
+			continue
+		}
+		k := 0
+		for k < len(ln) && (ln[k] == ' ' || ln[k] == '\t') {
+			k++
+		}
+		if minIndent == -1 || k < minIndent {
+			minIndent = k
+		}
+	}
+	if minIndent <= 0 {
+		return strings.Join(lines, "\n")
+	}
+	out := make([]string, len(lines))
+	for idx, ln := range lines {
+		if strings.Trim(ln, " \t") == "" {
+			out[idx] = ""
+		} else {
+			out[idx] = ln[minIndent:]
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func unescapeMultiline(s, file string, lineNo, col int) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			if i+1 >= len(s) {
+				return "", fmt.Errorf("%s:%d:%d: unterminated escape in multiline string", file, lineNo, col)
+			}
+			esc := s[i+1]
+			switch esc {
+			case '\n':
+				// Line continuation: skip backslash and newline.
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			case '\\':
+				b.WriteByte('\\')
+			case '"':
+				b.WriteByte('"')
+			case '\'':
+				b.WriteByte('\'')
+			default:
+				b.WriteByte(esc)
+			}
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String(), nil
 }

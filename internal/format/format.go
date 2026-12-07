@@ -41,8 +41,20 @@ func Format(file, src string) (string, error) {
 	outLines := make([]string, 0, len(rawLines))
 	blankRun := 0
 	parenDepth := 0
+	inTripleQuote := byte(0)
 
 	for _, raw := range rawLines {
+		if inTripleQuote != 0 {
+			// Inside a multiline string literal: preserve the line verbatim.
+			outLines = append(outLines, raw)
+			nextQ, delta := scanTripleQuoteAndParens(raw, inTripleQuote)
+			inTripleQuote = nextQ
+			parenDepth += delta
+			if parenDepth < 0 {
+				parenDepth = 0
+			}
+			continue
+		}
 		trimmedRight := strings.TrimRight(raw, " \t")
 		if strings.TrimSpace(trimmedRight) == "" {
 			if len(outLines) == 0 {
@@ -94,7 +106,9 @@ func Format(file, src string) (string, error) {
 		outLines = append(outLines, canonIndent+formattedCode)
 
 		if !isCommentOnly {
-			parenDepth += parenDelta(rest)
+			nextQ, delta := scanTripleQuoteAndParens(rest, 0)
+			inTripleQuote = nextQ
+			parenDepth += delta
 			if parenDepth < 0 {
 				parenDepth = 0
 			}
@@ -154,26 +168,51 @@ func matchIndentLevel(stack []int, cols int) int {
 	return 0
 }
 
-func parenDelta(line string) int {
+func scanTripleQuoteAndParens(line string, inTriple byte) (byte, int) {
 	delta := 0
 	inStr := byte(0)
-	for i := 0; i < len(line); i++ {
+	i := 0
+	for i < len(line) {
 		ch := line[i]
+		if inTriple != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i += 2
+				continue
+			}
+			if i+2 < len(line) && line[i] == inTriple && line[i+1] == inTriple && line[i+2] == inTriple {
+				extra := 0
+				for extra < 2 && i+3+extra < len(line) && line[i+3+extra] == inTriple {
+					extra++
+				}
+				i += 3 + extra
+				inTriple = 0
+				continue
+			}
+			i++
+			continue
+		}
 		if inStr != 0 {
 			if ch == '\\' && i+1 < len(line) {
-				i++
+				i += 2
 				continue
 			}
 			if ch == inStr {
 				inStr = 0
 			}
+			i++
 			continue
 		}
 		if ch == '#' {
 			break
 		}
 		if ch == '"' || ch == '\'' {
+			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
+				inTriple = ch
+				i += 3
+				continue
+			}
 			inStr = ch
+			i++
 			continue
 		}
 		switch ch {
@@ -182,8 +221,9 @@ func parenDelta(line string) int {
 		case ')', ']', '}':
 			delta--
 		}
+		i++
 	}
-	return delta
+	return inTriple, delta
 }
 
 // formatLineCode splits code from an optional trailing `# comment` and normalizes
@@ -202,8 +242,24 @@ func formatLineCode(line string) string {
 
 func splitCodeComment(line string) (string, string) {
 	inStr := byte(0)
+	inTriple := byte(0)
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
+		if inTriple != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if i+2 < len(line) && line[i] == inTriple && line[i+1] == inTriple && line[i+2] == inTriple {
+				extra := 0
+				for extra < 2 && i+3+extra < len(line) && line[i+3+extra] == inTriple {
+					extra++
+				}
+				i += 2 + extra
+				inTriple = 0
+			}
+			continue
+		}
 		if inStr != 0 {
 			if ch == '\\' && i+1 < len(line) {
 				i++
@@ -215,6 +271,11 @@ func splitCodeComment(line string) (string, string) {
 			continue
 		}
 		if ch == '"' || ch == '\'' {
+			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
+				inTriple = ch
+				i += 2
+				continue
+			}
 			inStr = ch
 			continue
 		}
@@ -234,13 +295,33 @@ func normalizeInlineSpacing(code string) string {
 	i := 0
 	for i < n {
 		ch := code[i]
-		// Preserve string literals (including f"..." and f'...') verbatim.
+		// Preserve string literals (including """...""", '''...''', f"...", f"""...""") verbatim.
 		if ch == '"' || ch == '\'' || (ch == 'f' && i+1 < n && (code[i+1] == '"' || code[i+1] == '\'')) {
 			start := i
 			if ch == 'f' {
 				i++
 			}
 			q := code[i]
+			if i+2 < n && code[i+1] == q && code[i+2] == q {
+				i += 3
+				for i < n {
+					if code[i] == '\\' && i+1 < n {
+						i += 2
+						continue
+					}
+					if i+2 < n && code[i] == q && code[i+1] == q && code[i+2] == q {
+						extra := 0
+						for extra < 2 && i+3+extra < n && code[i+3+extra] == q {
+							extra++
+						}
+						i += 3 + extra
+						break
+					}
+					i++
+				}
+				b.WriteString(code[start:i])
+				continue
+			}
 			i++
 			for i < n && code[i] != q {
 				if code[i] == '\\' && i+1 < n {

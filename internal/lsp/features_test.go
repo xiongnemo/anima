@@ -714,4 +714,29 @@ def use_named() -> int:
 	if len(namedTopEdit.Changes[namedTopURI]) != 1 {
 		t.Fatalf("expected 1 edit for top-level item (decl only, NOT named arg label), got %+v", namedTopEdit.Changes[namedTopURI])
 	}
+
+	// 11. Multiline f-string interpolation rename (`f"""..."""`).
+	mlFstrPath := filepath.Join(tmp, "ml_fstr.anm")
+	mlFstrURI := PathToURI(mlFstrPath)
+	mlFstrSrc := `def greet(user: str) -> str:
+    msg = f"""
+        Hello {user}!
+        Welcome back, {user}.
+        """
+    return msg
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: mlFstrURI, LanguageID: "anima", Version: 1, Text: mlFstrSrc},
+	})
+	_ = tc.readDiagnostics()
+	mlFstrRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: mlFstrURI},
+		Position:     Position{Line: 0, Character: 11},
+		NewName:      "member",
+	})
+	var mlFstrEdit WorkspaceEdit
+	decodeResult(t, mlFstrRen.Result, &mlFstrEdit)
+	if len(mlFstrEdit.Changes[mlFstrURI]) != 3 {
+		t.Fatalf("expected 3 edits for user (param + 2 multiline f-string interpolations), got %+v", mlFstrEdit.Changes[mlFstrURI])
+	}
 }

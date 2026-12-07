@@ -76,3 +76,22 @@ func TestFormatAllExamplesAndSelfhostIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatMultilineStringPreserved(t *testing.T) {
+	src := `def main() -> int:
+    msg = """
+        # not a comment
+        a  ->  b
+
+        done
+        """
+    return 0
+`
+	got, err := Format("ml.anm", src)
+	if err != nil {
+		t.Fatalf("Format failed: %v", err)
+	}
+	if got != src {
+		t.Fatalf("multiline string altered by formatter:\ngot:\n%s\nwant:\n%s", got, src)
+	}
+}

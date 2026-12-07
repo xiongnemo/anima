@@ -33,6 +33,11 @@ entity StrScan:
     val: str
     next_i: Pos
 
+entity MultiStrScan:
+    val: str
+    end_line_idx: int[0..1_000_000]
+    next_i: Pos
+
 entity IndentScan:
     indent: int[0..1_000_000]
     pos: Pos
@@ -43,6 +48,7 @@ entity LineLexResult:
     bracket_depth: int[0..10_000]
     emitted: bool
     last_kind: str
+    end_line_idx: int[0..1_000_000]
 
 entity OneTokResult:
     tok: Token
@@ -271,6 +277,206 @@ def lex_string(src: bytes.ByteView, start: Pos, end: Pos, quote: ByteVal, line_n
         else:
             i = i + 1
     return Err(f"{line_no}:{col}: unterminated string literal")
+
+def is_ws_only_bytes(b: bytes.ByteView) -> bool:
+    n = b.len()
+    i = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        c = b.read_u8(i)
+        if c != 32 and c != 9:
+            return False
+        i = i + 1
+    return True
+
+def count_leading_ws_bytes(b: bytes.ByteView) -> int[0..10_000_000]:
+    n = b.len()
+    if n > 10_000_000:
+        return 0
+    i: int[0..10_000_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n
+        decreases: n - i
+        c = b.read_u8(i)
+        if c != 32 and c != 9:
+            return i
+        i = i + 1
+    return i
+
+def trim_odd_trailing_backslash(b: bytes.ByteView) -> bytes.ByteView:
+    n = b.len()
+    if n == 0 or n > 10_000_000:
+        return b
+    bs: int[0..10_000_000] = 0
+    while bs < n:
+        invariant: bs >= 0 and bs <= n
+        decreases: n - bs
+        if b.read_u8(n - 1 - bs) != 92:
+            if bs % 2 == 1:
+                return b.slice(0, n - 1)
+            return b
+        bs = bs + 1
+    if bs % 2 == 1:
+        return b.slice(0, n - 1)
+    return b
+
+def unescape_multiline_bytes(b: bytes.ByteView, line_no: LineNo, col: ColNo) -> Result[str, str]:
+    n = b.len()
+    if n > 10_000_000:
+        return Err(f"{line_no}:{col}: multiline string too long")
+    out = bytes.from_str("")
+    chunk_start: int[0..10_000_000] = 0
+    has_out = False
+    i: int[0..10_000_000] = 0
+    while i < n:
+        invariant: i >= 0 and i <= n and chunk_start >= 0 and chunk_start <= i
+        decreases: n - i
+        ch = b.read_u8(i)
+        if ch == 92:
+            if i + 1 >= n:
+                return Err(f"{line_no}:{col}: unterminated escape in multiline string")
+            if i > chunk_start:
+                out = out.concat(b.slice(chunk_start, i))
+                has_out = True
+            esc = b.read_u8(i + 1)
+            if esc == 10:
+                has_out = True
+            elif esc == 110:
+                out = out.concat(bytes.u8(10))
+                has_out = True
+            elif esc == 116:
+                out = out.concat(bytes.u8(9))
+                has_out = True
+            elif esc == 114:
+                out = out.concat(bytes.u8(13))
+                has_out = True
+            elif esc == 92:
+                out = out.concat(bytes.u8(92))
+                has_out = True
+            elif esc == 34:
+                out = out.concat(bytes.u8(34))
+                has_out = True
+            elif esc == 39:
+                out = out.concat(bytes.u8(39))
+                has_out = True
+            else:
+                out = out.concat(bytes.u8(esc))
+                has_out = True
+            i = i + 2
+            chunk_start = i
+        else:
+            i = i + 1
+    if not has_out:
+        return b.to_str()
+    if n > chunk_start:
+        out = out.concat(b.slice(chunk_start, n))
+    return out.to_str()
+
+def dedent_and_unescape_lines(raw_lines: list[bytes.ByteView], line_no: LineNo, col: ColNo) -> Result[str, str]:
+    total = len(raw_lines)
+    if total == 0:
+        return Ok("")
+    if total == 1:
+        return unescape_multiline_bytes(raw_lines[0], line_no, col)
+    start_idx = 0
+    end_idx = total
+    if raw_lines[0].len() == 0:
+        start_idx = 1
+    trimmed_tail = False
+    if end_idx > start_idx:
+        if is_ws_only_bytes(raw_lines[end_idx - 1]):
+            end_idx = end_idx - 1
+            trimmed_tail = True
+    if start_idx >= end_idx:
+        return Ok("")
+    min_indent = -1
+    k = start_idx
+    while k < end_idx:
+        invariant: k >= start_idx and k <= end_idx
+        decreases: end_idx - k
+        ln = raw_lines[k]
+        if not is_ws_only_bytes(ln):
+            w = count_leading_ws_bytes(ln)
+            if min_indent == -1 or w < min_indent:
+                min_indent = w
+        k = k + 1
+    joined = bytes.from_str("")
+    j = start_idx
+    while j < end_idx:
+        invariant: j >= start_idx and j <= end_idx
+        decreases: end_idx - j
+        if j > start_idx:
+            joined = joined.concat(bytes.u8(10))
+        ln = raw_lines[j]
+        if trimmed_tail and j == end_idx - 1:
+            ln = trim_odd_trailing_backslash(ln)
+        if not is_ws_only_bytes(ln):
+            if min_indent > 0 and min_indent <= ln.len():
+                joined = joined.concat(ln.slice(min_indent, ln.len()))
+            else:
+                joined = joined.concat(ln)
+        j = j + 1
+    return unescape_multiline_bytes(joined, line_no, col)
+
+def lex_multiline_string(
+    src: bytes.ByteView,
+    lines: list[LineInfo],
+    start_line_idx: int[0..1_000_000],
+    start_col: Pos,
+    quote: ByteVal,
+    start_line_no: LineNo,
+    start_token_col: ColNo
+) -> Result[MultiStrScan, str]:
+    num_lines = len(lines)
+    if start_line_idx >= num_lines or num_lines > 1_000_000:
+        return Err(f"{start_line_no}:{start_token_col}: unterminated multiline string literal")
+    raw_lines: list[bytes.ByteView] = []
+    l_idx: int[0..1_000_000] = start_line_idx
+    while l_idx < num_lines:
+        invariant: l_idx >= start_line_idx and l_idx <= num_lines
+        decreases: num_lines - l_idx
+        li = lines[l_idx]
+        lo = li.start
+        hi = li.end
+        if hi > src.len():
+            return Err(f"{start_line_no}:{start_token_col}: invalid line bounds")
+        i = lo
+        if l_idx == start_line_idx:
+            if start_col + 3 > hi:
+                return Err(f"{start_line_no}:{start_token_col}: unterminated multiline string literal")
+            i = start_col + 3
+        seg_start = i
+        while i < hi:
+            invariant: i >= seg_start and i <= hi
+            decreases: hi - i
+            ch = src.read_u8(i)
+            if ch == 92:
+                if i + 1 < hi:
+                    i = i + 2
+                else:
+                    if l_idx + 1 >= num_lines:
+                        return Err(f"{start_line_no}:{start_token_col}: unterminated escape in multiline string")
+                    i = i + 1
+            elif i + 2 < hi and ch == quote and src.read_u8(i + 1) == quote and src.read_u8(i + 2) == quote:
+                extra = 0
+                if i + 3 < hi and src.read_u8(i + 3) == quote:
+                    extra = 1
+                    if i + 4 < hi and src.read_u8(i + 4) == quote:
+                        extra = 2
+                seg_end = i + extra
+                if seg_end <= hi and seg_start <= seg_end:
+                    raw_lines = raw_lines.append(src.slice(seg_start, seg_end))
+                val = dedent_and_unescape_lines(raw_lines, start_line_no, start_token_col)?
+                next_pos = i + 3 + extra
+                if next_pos > hi:
+                    next_pos = hi
+                return Ok(MultiStrScan(val=val, end_line_idx=l_idx, next_i=next_pos))
+            else:
+                i = i + 1
+        raw_lines = raw_lines.append(src.slice(seg_start, hi))
+        l_idx = l_idx + 1
+    return Err(f"{start_line_no}:{start_token_col}: unterminated multiline string literal")
 
 def scan_num_end(src: bytes.ByteView, start: Pos, hi: Pos) -> Pos:
     requires: start < hi
@@ -519,6 +725,8 @@ def lex_one_token(src: bytes.ByteView, lo: Pos, hi: Pos, i: Pos, line_no: LineNo
 
 def lex_line_tokens(
     src: bytes.ByteView,
+    lines: list[LineInfo],
+    start_line_idx: int[0..1_000_000],
     lo: Pos,
     hi: Pos,
     pos: Pos,
@@ -530,39 +738,87 @@ def lex_line_tokens(
     requires: lo <= pos
     requires: pos <= hi
     requires: hi <= src.len()
+    requires: src.len() <= 10_000_000
     tokens = init_tokens
     bracket_depth: int[0..10_000] = init_bracket
     last_tok_kind = init_last_kind
     emitted = False
-    i = pos
-    while i < hi:
-        invariant: i >= pos and i <= hi and bracket_depth >= 0 and bracket_depth <= 10_000
-        decreases: hi - i
+    cur_line_idx: int[0..1_000_000] = start_line_idx
+    cur_lo: Pos = lo
+    cur_hi: Pos = hi
+    cur_line_no: LineNo = line_no
+    i: Pos = pos
+    num_lines = len(lines)
+    if num_lines > 1_000_000:
+        return Err("source exceeds line limit")
+    # Bound total line jumps + character advances across multiline strings.
+    budget = src.len() + 1
+    while i < cur_hi and budget > 0:
+        invariant: cur_lo >= 0 and cur_lo <= i and i <= cur_hi and cur_hi <= src.len() and cur_hi <= 10_000_000 and cur_line_no >= 1 and cur_line_no <= 1_000_000 and bracket_depth >= 0 and bracket_depth <= 10_000 and cur_line_idx >= start_line_idx and budget >= 0
+        decreases: budget
+        budget = budget - 1
         ch = src.read_u8(i)
         if ch == 32 or ch == 9:
             i = i + 1
         elif ch == 35:
-            i = hi
+            i = cur_hi
         else:
-            col_raw = i - lo + 1
+            col_raw = i - cur_lo + 1
             if col_raw < 1 or col_raw > 1_000_000:
-                return Err(f"{line_no}:1: line too long")
+                return Err(f"{cur_line_no}:1: line too long")
             col: ColNo = col_raw
-            res = lex_one_token(src, lo, hi, i, line_no, col)?
-            if res.bracket_delta == 1:
-                if bracket_depth >= 9_999:
-                    return Err(f"{line_no}:{col}: bracket nesting too deep")
-                bracket_depth = bracket_depth + 1
-            elif res.bracket_delta == -1:
-                if bracket_depth > 0:
-                    bracket_depth = bracket_depth - 1
-            tokens = tokens.append(res.tok)
-            last_tok_kind = res.tok.kind
-            emitted = True
-            if res.next_i <= i or res.next_i > hi:
-                return Err("lexer progress error")
-            i = res.next_i
-    return Ok(LineLexResult(tokens=tokens, bracket_depth=bracket_depth, emitted=emitted, last_kind=last_tok_kind))
+            handled_ml = False
+            if ch == 102 and i + 3 < cur_hi:
+                q2 = src.read_u8(i + 1)
+                if (q2 == 34 or q2 == 39) and src.read_u8(i + 2) == q2 and src.read_u8(i + 3) == q2:
+                    ms = lex_multiline_string(src, lines, cur_line_idx, i + 1, q2, cur_line_no, col)?
+                    tokens = tokens.append(Token(kind="FSTR", text=ms.val, int_val=0, line=cur_line_no, col=col))
+                    last_tok_kind = "FSTR"
+                    emitted = True
+                    if ms.end_line_idx < cur_line_idx or ms.end_line_idx >= num_lines:
+                        return Err("lexer progress error")
+                    cur_line_idx = ms.end_line_idx
+                    nli = lines[cur_line_idx]
+                    if nli.end > src.len() or ms.next_i < nli.start or ms.next_i > nli.end:
+                        return Err("lexer progress error")
+                    cur_lo = nli.start
+                    cur_hi = nli.end
+                    cur_line_no = nli.line_no
+                    i = ms.next_i
+                    handled_ml = True
+            if not handled_ml and (ch == 34 or ch == 39) and i + 2 < cur_hi:
+                if src.read_u8(i + 1) == ch and src.read_u8(i + 2) == ch:
+                    ms = lex_multiline_string(src, lines, cur_line_idx, i, ch, cur_line_no, col)?
+                    tokens = tokens.append(Token(kind="STR", text=ms.val, int_val=0, line=cur_line_no, col=col))
+                    last_tok_kind = "STR"
+                    emitted = True
+                    if ms.end_line_idx < cur_line_idx or ms.end_line_idx >= num_lines:
+                        return Err("lexer progress error")
+                    cur_line_idx = ms.end_line_idx
+                    nli = lines[cur_line_idx]
+                    if nli.end > src.len() or ms.next_i < nli.start or ms.next_i > nli.end:
+                        return Err("lexer progress error")
+                    cur_lo = nli.start
+                    cur_hi = nli.end
+                    cur_line_no = nli.line_no
+                    i = ms.next_i
+                    handled_ml = True
+            if not handled_ml:
+                res = lex_one_token(src, cur_lo, cur_hi, i, cur_line_no, col)?
+                if res.bracket_delta == 1:
+                    if bracket_depth >= 9_999:
+                        return Err(f"{cur_line_no}:{col}: bracket nesting too deep")
+                    bracket_depth = bracket_depth + 1
+                elif res.bracket_delta == -1:
+                    if bracket_depth > 0:
+                        bracket_depth = bracket_depth - 1
+                tokens = tokens.append(res.tok)
+                last_tok_kind = res.tok.kind
+                emitted = True
+                if res.next_i <= i or res.next_i > cur_hi:
+                    return Err("lexer progress error")
+                i = res.next_i
+    return Ok(LineLexResult(tokens=tokens, bracket_depth=bracket_depth, emitted=emitted, last_kind=last_tok_kind, end_line_idx=cur_line_idx))
 
 def lex_source(src_text: str) -> Result[list[Token], str]:
     src = bytes.from_str(src_text)
@@ -646,10 +902,13 @@ def lex_source(src_text: str) -> Result[list[Token], str]:
                                 return Err(f"{line_no}:1: inconsistent indentation level {indent}")
 
                 # Tokenize characters on this line starting from pos.
-                lr = lex_line_tokens(src, lo, hi, pos, line_no, bracket_depth, tokens, last_tok_kind)?
+                lr = lex_line_tokens(src, lines, line_idx, lo, hi, pos, line_no, bracket_depth, tokens, last_tok_kind)?
                 tokens = lr.tokens
                 bracket_depth = lr.bracket_depth
                 line_tokens_emitted = lr.emitted
+                if lr.end_line_idx >= line_idx and lr.end_line_idx < num_lines:
+                    line_idx = lr.end_line_idx
+                    line_no = lines[line_idx].line_no
                 if line_tokens_emitted:
                     last_tok_line = line_no
                     last_tok_kind = lr.last_kind
