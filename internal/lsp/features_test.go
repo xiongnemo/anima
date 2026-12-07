@@ -443,12 +443,15 @@ def safety(unused_param: int) -> int:
 		}
 	}
 
-	// 4. Escaped f-string braces `f"\{{name}}"` must NOT be treated as an interpolation reference.
+	// 4. Escaped f-string braces `f"\{{name}}"` must NOT be treated as an interpolation reference,
+	// and an escaped newline inside an interpolation must still map to the exact raw offset.
 	escPath := filepath.Join(tmp, "esc.anm")
 	escURI := PathToURI(escPath)
 	escSrc := `def foo(name: int) -> int:
     s = f"\{{name}}"
+    t = f"name {(1 +\nname)}"
     print(s)
+    print(t)
     return name
 `
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
@@ -462,8 +465,21 @@ def safety(unused_param: int) -> int:
 	})
 	var escEdit WorkspaceEdit
 	decodeResult(t, escRen.Result, &escEdit)
-	if len(escEdit.Changes[escURI]) != 2 {
-		t.Fatalf("expected 2 edits (param + return, NOT escaped \\{{name}}), got %+v", escEdit.Changes[escURI])
+	if len(escEdit.Changes[escURI]) != 3 {
+		t.Fatalf("expected 3 edits (param + interpolation after \\n + return), got %+v", escEdit.Changes[escURI])
+	}
+	// Verify the interpolation edit is on line 2 at the `name` AFTER `\n` (col 22), NOT literal "name" at col 10.
+	foundAfterNL := false
+	for _, ed := range escEdit.Changes[escURI] {
+		if ed.Range.Start.Line == 2 {
+			if ed.Range.Start.Character != 22 {
+				t.Fatalf("expected interpolation edit at col 22 after \\n, got %+v", ed)
+			}
+			foundAfterNL = true
+		}
+	}
+	if !foundAfterNL {
+		t.Fatalf("expected edit on line 2, got %+v", escEdit.Changes[escURI])
 	}
 
 	// 5. Multiple loop variables shadowing a top-level function only shadow inside each loop, not outside.

@@ -1277,6 +1277,12 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 			}
 			if depth == 0 && j > exprStart {
 				exprSrc := string(unescaped[exprStart:j])
+				exprLineStarts := []int{0}
+				for idx := 0; idx < len(exprSrc); idx++ {
+					if exprSrc[idx] == '\n' {
+						exprLineStarts = append(exprLineStarts, idx+1)
+					}
+				}
 				if exprToks, err := lexer.Lex(filePath, exprSrc); err == nil {
 					pDepth := 0
 					for k, et := range exprToks {
@@ -1291,7 +1297,10 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) {
 							continue
 						}
-						uStart := exprStart + (et.Span.Col - 1)
+						if et.Span.Line < 1 || et.Span.Line > len(exprLineStarts) {
+							continue
+						}
+						uStart := exprStart + exprLineStarts[et.Span.Line-1] + (et.Span.Col - 1)
 						if uStart >= 0 && uStart < len(rawIdx) {
 							byteStart := rawIdx[uStart]
 							byteEnd := byteStart + len(ident)
