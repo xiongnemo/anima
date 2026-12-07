@@ -877,4 +877,22 @@ def main() -> int:
 	if len(sigHelp.Signatures) == 0 || !strings.Contains(sigHelp.Signatures[0].Documentation, "Withdraw funds from wallet.") {
 		t.Fatalf("expected doc comment in signatureHelp, got: %+v", sigHelp)
 	}
+
+	// 5. Typed entity member completion (`w.`) includes field doc comment.
+	// Line 14: "    return w.balance" -> character 13 is right after "w."
+	compResp := tc.call("textDocument/completion", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 14, Character: 13},
+	})
+	var compList CompletionList
+	decodeResult(t, compResp.Result, &compList)
+	foundFieldDoc := false
+	for _, it := range compList.Items {
+		if it.Label == "balance" && strings.Contains(it.Documentation, "Remaining balance.") {
+			foundFieldDoc = true
+		}
+	}
+	if !foundFieldDoc {
+		t.Fatalf("expected balance completion item with field doc, got: %+v", compList.Items)
+	}
 }

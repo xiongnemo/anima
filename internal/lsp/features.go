@@ -592,22 +592,38 @@ func memberCompletionsForType(snap *docSnapshot, ty sema.Type, typeStr string) [
 	var items []CompletionItem
 	switch t := ty.(type) {
 	case *sema.EntityType:
+		var symMembers map[string]symbolEntry
+		if snap != nil {
+			if sym, ok := snap.Symbols[t.Name]; ok {
+				symMembers = sym.MemberDocs
+			}
+		}
 		for _, f := range t.Fields {
 			detail := ""
 			if f.Type != nil {
 				detail = f.Type.String()
 			}
+			doc := ""
+			if me, ok := symMembers[f.Name]; ok {
+				doc = me.Doc
+			}
 			items = append(items, CompletionItem{
-				Label:  f.Name,
-				Kind:   CompletionKindField,
-				Detail: detail,
+				Label:         f.Name,
+				Kind:          CompletionKindField,
+				Detail:        detail,
+				Documentation: doc,
 			})
 		}
 		for _, rel := range t.Relations {
+			doc := ""
+			if me, ok := symMembers[rel.Name]; ok {
+				doc = me.Doc
+			}
 			items = append(items, CompletionItem{
-				Label:  rel.Name,
-				Kind:   CompletionKindField,
-				Detail: fmt.Sprintf("rel -> %s", rel.Target),
+				Label:         rel.Name,
+				Kind:          CompletionKindField,
+				Detail:        fmt.Sprintf("rel -> %s", rel.Target),
+				Documentation: doc,
 			})
 		}
 		return items
