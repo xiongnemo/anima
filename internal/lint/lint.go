@@ -822,8 +822,8 @@ func (l *linter) lintBlock(stmts []ast.Stmt, outerNames map[string]bool) {
 			if s.Var != "" && !strings.HasPrefix(s.Var, "_") && outerNames[s.Var] {
 				l.add(
 					"W006", "shadowed-variable", SeverityHint, s.Span,
-					fmt.Sprintf("loop variable %q shadows an outer parameter", s.Var),
-					fmt.Sprintf("rename loop variable %q to avoid shadowing", s.Var),
+					fmt.Sprintf("loop variable %q overwrites parameter %q", s.Var, s.Var),
+					fmt.Sprintf("use a distinct name if overwriting %q was unintended (verify later reads)", s.Var),
 				)
 			}
 			l.lintBlock(s.Body, outerNames)
@@ -851,8 +851,8 @@ func (l *linter) checkPatternShadowing(p ast.Pattern, outerNames map[string]bool
 		if pat.Name != "" && !strings.HasPrefix(pat.Name, "_") && outerNames[pat.Name] {
 			l.add(
 				"W006", "shadowed-variable", SeverityHint, pat.Span,
-				fmt.Sprintf("pattern binding %q shadows an outer parameter", pat.Name),
-				fmt.Sprintf("rename pattern variable %q", pat.Name),
+				fmt.Sprintf("pattern binding %q overwrites parameter %q", pat.Name, pat.Name),
+				fmt.Sprintf("use a distinct name if overwriting %q was unintended (verify later reads)", pat.Name),
 			)
 		}
 	case *ast.VariantPat:
