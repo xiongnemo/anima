@@ -296,16 +296,23 @@ func (l *linter) collectFuncGlobalRefs(fn *ast.FuncDecl) {
 			shadowed[p.Name] = true
 		}
 	}
+	fnRefs := map[string]bool{}
 	for _, req := range fn.Requires {
-		l.collectExprRefsScoped(req, l.referencedSyms, shadowed)
+		l.collectExprRefsScoped(req, fnRefs, shadowed)
 	}
 	for _, ens := range fn.Ensures {
-		l.collectExprRefsScoped(ens, l.referencedSyms, shadowed)
+		l.collectExprRefsScoped(ens, fnRefs, shadowed)
 	}
 	if fn.Decreases != nil {
-		l.collectExprRefsScoped(fn.Decreases, l.referencedSyms, shadowed)
+		l.collectExprRefsScoped(fn.Decreases, fnRefs, shadowed)
 	}
-	l.collectStmtsGlobalRefs(fn.Body, shadowed)
+	l.collectStmtsGlobalRefs(fn.Body, fnRefs, shadowed)
+	for sym := range fnRefs {
+		if sym == fn.Name {
+			continue
+		}
+		l.referencedSyms[sym] = true
+	}
 }
 
 func cloneBoolMap(src map[string]bool) map[string]bool {
@@ -329,7 +336,7 @@ func collectPatternBindings(p ast.Pattern, dst map[string]bool) {
 	}
 }
 
-func (l *linter) collectStmtsGlobalRefs(stmts []ast.Stmt, shadowed map[string]bool) {
+func (l *linter) collectStmtsGlobalRefs(stmts []ast.Stmt, dst map[string]bool, shadowed map[string]bool) {
 	localShadow := cloneBoolMap(shadowed)
 	for _, st := range stmts {
 		switch s := st.(type) {
@@ -337,55 +344,55 @@ func (l *linter) collectStmtsGlobalRefs(stmts []ast.Stmt, shadowed map[string]bo
 			if s.TypeAnno != nil {
 				l.collectTypeRefs(s.TypeAnno)
 			}
-			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, localShadow)
 			if s.Name != "" && s.Name != "_" {
 				localShadow[s.Name] = true
 			}
 		case *ast.CompoundAssignStmt:
-			l.collectExprRefsScoped(s.Target, l.referencedSyms, localShadow)
-			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Target, dst, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, localShadow)
 		case *ast.FieldAssignStmt:
-			l.collectExprRefsScoped(s.Object, l.referencedSyms, localShadow)
-			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Object, dst, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, localShadow)
 		case *ast.IndexAssignStmt:
-			l.collectExprRefsScoped(s.List, l.referencedSyms, localShadow)
-			l.collectExprRefsScoped(s.Index, l.referencedSyms, localShadow)
-			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.List, dst, localShadow)
+			l.collectExprRefsScoped(s.Index, dst, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, localShadow)
 		case *ast.IfStmt:
 			for _, br := range s.Branches {
-				l.collectExprRefsScoped(br.Cond, l.referencedSyms, localShadow)
-				l.collectStmtsGlobalRefs(br.Body, localShadow)
+				l.collectExprRefsScoped(br.Cond, dst, localShadow)
+				l.collectStmtsGlobalRefs(br.Body, dst, localShadow)
 			}
-			l.collectStmtsGlobalRefs(s.Else, localShadow)
+			l.collectStmtsGlobalRefs(s.Else, dst, localShadow)
 		case *ast.MatchStmt:
-			l.collectExprRefsScoped(s.Subject, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Subject, dst, localShadow)
 			for _, arm := range s.Arms {
-				l.collectPatternRefs(arm.Pattern, l.referencedSyms)
+				l.collectPatternRefs(arm.Pattern, dst)
 				armShadow := cloneBoolMap(localShadow)
 				collectPatternBindings(arm.Pattern, armShadow)
-				l.collectExprRefsScoped(arm.Guard, l.referencedSyms, armShadow)
-				l.collectStmtsGlobalRefs(arm.Body, armShadow)
+				l.collectExprRefsScoped(arm.Guard, dst, armShadow)
+				l.collectStmtsGlobalRefs(arm.Body, dst, armShadow)
 			}
 		case *ast.ForStmt:
-			l.collectExprRefsScoped(s.Iterable, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Iterable, dst, localShadow)
 			loopShadow := cloneBoolMap(localShadow)
 			if s.Var != "" && s.Var != "_" {
 				loopShadow[s.Var] = true
 			}
-			l.collectStmtsGlobalRefs(s.Body, loopShadow)
+			l.collectStmtsGlobalRefs(s.Body, dst, loopShadow)
 		case *ast.WhileStmt:
-			l.collectExprRefsScoped(s.Cond, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Cond, dst, localShadow)
 			for _, inv := range s.Invariants {
-				l.collectExprRefsScoped(inv, l.referencedSyms, localShadow)
+				l.collectExprRefsScoped(inv, dst, localShadow)
 			}
-			l.collectExprRefsScoped(s.Decreases, l.referencedSyms, localShadow)
-			l.collectStmtsGlobalRefs(s.Body, localShadow)
+			l.collectExprRefsScoped(s.Decreases, dst, localShadow)
+			l.collectStmtsGlobalRefs(s.Body, dst, localShadow)
 		case *ast.ReturnStmt:
-			l.collectExprRefsScoped(s.Value, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, localShadow)
 		case *ast.ExprStmt:
-			l.collectExprRefsScoped(s.Expr, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Expr, dst, localShadow)
 		case *ast.CallStmt:
-			l.collectExprRefsScoped(s.Call, l.referencedSyms, localShadow)
+			l.collectExprRefsScoped(s.Call, dst, localShadow)
 		}
 	}
 }
