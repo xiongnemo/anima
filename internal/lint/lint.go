@@ -44,9 +44,10 @@ func Analyze(prog *ast.Program) []Finding {
 		return nil
 	}
 	l := &linter{
-		prog:           prog,
-		referencedSyms: map[string]bool{},
-		composedParts:  map[string]bool{},
+		prog:              prog,
+		referencedSyms:    map[string]bool{},
+		referencedImports: map[string]bool{},
+		composedParts:     map[string]bool{},
 	}
 	l.run()
 	sort.Slice(l.findings, func(i, j int) bool {
@@ -66,11 +67,12 @@ func Analyze(prog *ast.Program) []Finding {
 }
 
 type linter struct {
-	prog           *ast.Program
-	findings       []Finding
-	referencedSyms map[string]bool
-	composedParts  map[string]bool
-	hasMain        bool
+	prog              *ast.Program
+	findings          []Finding
+	referencedSyms    map[string]bool
+	referencedImports map[string]bool
+	composedParts     map[string]bool
+	hasMain           bool
 }
 
 func (l *linter) add(code, rule string, sev Severity, sp ast.Span, msg, fix string) {
@@ -164,7 +166,7 @@ func (l *linter) run() {
 		if imp.Alias == "" || strings.HasPrefix(imp.Alias, "_") {
 			continue
 		}
-		if !l.referencedSyms[imp.Alias] {
+		if !l.referencedImports[imp.Alias] && !l.referencedSyms[imp.Alias] {
 			l.add(
 				"W001", "unused-import", SeverityWarning, imp.Span,
 				fmt.Sprintf("imported module %q (alias %q) is never used", imp.Path, imp.Alias),
@@ -267,12 +269,12 @@ func (l *linter) collectTypeRefs(t ast.TypeExpr) {
 	case *ast.SimpleType:
 		l.referencedSyms[te.Name] = true
 		if dot := strings.IndexByte(te.Name, '.'); dot > 0 {
-			l.referencedSyms[te.Name[:dot]] = true
+			l.referencedImports[te.Name[:dot]] = true
 		}
 	case *ast.GenericType:
 		l.referencedSyms[te.Name] = true
 		if dot := strings.IndexByte(te.Name, '.'); dot > 0 {
-			l.referencedSyms[te.Name[:dot]] = true
+			l.referencedImports[te.Name[:dot]] = true
 		}
 		for _, a := range te.Args {
 			l.collectTypeRefs(a)
@@ -298,13 +300,13 @@ func (l *linter) collectFuncGlobalRefs(fn *ast.FuncDecl) {
 	}
 	fnRefs := map[string]bool{}
 	for _, req := range fn.Requires {
-		l.collectExprRefsScoped(req, fnRefs, shadowed)
+		l.collectExprRefsScoped(req, fnRefs, l.referencedImports, shadowed)
 	}
 	for _, ens := range fn.Ensures {
-		l.collectExprRefsScoped(ens, fnRefs, shadowed)
+		l.collectExprRefsScoped(ens, fnRefs, l.referencedImports, shadowed)
 	}
 	if fn.Decreases != nil {
-		l.collectExprRefsScoped(fn.Decreases, fnRefs, shadowed)
+		l.collectExprRefsScoped(fn.Decreases, fnRefs, l.referencedImports, shadowed)
 	}
 	l.collectStmtsGlobalRefs(fn.Body, fnRefs, shadowed)
 	for sym := range fnRefs {
@@ -344,55 +346,55 @@ func (l *linter) collectStmtsGlobalRefs(stmts []ast.Stmt, dst map[string]bool, s
 			if s.TypeAnno != nil {
 				l.collectTypeRefs(s.TypeAnno)
 			}
-			l.collectExprRefsScoped(s.Value, dst, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, l.referencedImports, localShadow)
 			if s.Name != "" && s.Name != "_" {
 				localShadow[s.Name] = true
 			}
 		case *ast.CompoundAssignStmt:
-			l.collectExprRefsScoped(s.Target, dst, localShadow)
-			l.collectExprRefsScoped(s.Value, dst, localShadow)
+			l.collectExprRefsScoped(s.Target, dst, l.referencedImports, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, l.referencedImports, localShadow)
 		case *ast.FieldAssignStmt:
-			l.collectExprRefsScoped(s.Object, dst, localShadow)
-			l.collectExprRefsScoped(s.Value, dst, localShadow)
+			l.collectExprRefsScoped(s.Object, dst, l.referencedImports, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, l.referencedImports, localShadow)
 		case *ast.IndexAssignStmt:
-			l.collectExprRefsScoped(s.List, dst, localShadow)
-			l.collectExprRefsScoped(s.Index, dst, localShadow)
-			l.collectExprRefsScoped(s.Value, dst, localShadow)
+			l.collectExprRefsScoped(s.List, dst, l.referencedImports, localShadow)
+			l.collectExprRefsScoped(s.Index, dst, l.referencedImports, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, l.referencedImports, localShadow)
 		case *ast.IfStmt:
 			for _, br := range s.Branches {
-				l.collectExprRefsScoped(br.Cond, dst, localShadow)
+				l.collectExprRefsScoped(br.Cond, dst, l.referencedImports, localShadow)
 				l.collectStmtsGlobalRefs(br.Body, dst, localShadow)
 			}
 			l.collectStmtsGlobalRefs(s.Else, dst, localShadow)
 		case *ast.MatchStmt:
-			l.collectExprRefsScoped(s.Subject, dst, localShadow)
+			l.collectExprRefsScoped(s.Subject, dst, l.referencedImports, localShadow)
 			for _, arm := range s.Arms {
-				l.collectPatternRefs(arm.Pattern, dst)
+				l.collectPatternRefs(arm.Pattern, dst, l.referencedImports)
 				armShadow := cloneBoolMap(localShadow)
 				collectPatternBindings(arm.Pattern, armShadow)
-				l.collectExprRefsScoped(arm.Guard, dst, armShadow)
+				l.collectExprRefsScoped(arm.Guard, dst, l.referencedImports, armShadow)
 				l.collectStmtsGlobalRefs(arm.Body, dst, armShadow)
 			}
 		case *ast.ForStmt:
-			l.collectExprRefsScoped(s.Iterable, dst, localShadow)
+			l.collectExprRefsScoped(s.Iterable, dst, l.referencedImports, localShadow)
 			loopShadow := cloneBoolMap(localShadow)
 			if s.Var != "" && s.Var != "_" {
 				loopShadow[s.Var] = true
 			}
 			l.collectStmtsGlobalRefs(s.Body, dst, loopShadow)
 		case *ast.WhileStmt:
-			l.collectExprRefsScoped(s.Cond, dst, localShadow)
+			l.collectExprRefsScoped(s.Cond, dst, l.referencedImports, localShadow)
 			for _, inv := range s.Invariants {
-				l.collectExprRefsScoped(inv, dst, localShadow)
+				l.collectExprRefsScoped(inv, dst, l.referencedImports, localShadow)
 			}
-			l.collectExprRefsScoped(s.Decreases, dst, localShadow)
+			l.collectExprRefsScoped(s.Decreases, dst, l.referencedImports, localShadow)
 			l.collectStmtsGlobalRefs(s.Body, dst, localShadow)
 		case *ast.ReturnStmt:
-			l.collectExprRefsScoped(s.Value, dst, localShadow)
+			l.collectExprRefsScoped(s.Value, dst, l.referencedImports, localShadow)
 		case *ast.ExprStmt:
-			l.collectExprRefsScoped(s.Expr, dst, localShadow)
+			l.collectExprRefsScoped(s.Expr, dst, l.referencedImports, localShadow)
 		case *ast.CallStmt:
-			l.collectExprRefsScoped(s.Call, dst, localShadow)
+			l.collectExprRefsScoped(s.Call, dst, l.referencedImports, localShadow)
 		}
 	}
 }
@@ -417,7 +419,7 @@ func (l *linter) collectWorkflowRefs(wf *ast.WorkflowDecl) {
 					if op.Target != "" {
 						l.referencedSyms[op.Target] = true
 						if dot := strings.IndexByte(op.Target, '.'); dot > 0 {
-							l.referencedSyms[op.Target[:dot]] = true
+							l.referencedImports[op.Target[:dot]] = true
 						}
 					}
 				}
@@ -477,7 +479,7 @@ func (l *linter) collectStmtsRefs(stmts []ast.Stmt, reads map[string]bool, bound
 		case *ast.MatchStmt:
 			l.collectExprRefs(s.Subject, reads)
 			for _, arm := range s.Arms {
-				l.collectPatternRefs(arm.Pattern, reads)
+				l.collectPatternRefs(arm.Pattern, reads, l.referencedImports)
 				l.collectExprRefs(arm.Guard, reads)
 				l.collectStmtsRefs(arm.Body, reads, bound)
 			}
@@ -501,33 +503,33 @@ func (l *linter) collectStmtsRefs(stmts []ast.Stmt, reads map[string]bool, bound
 	}
 }
 
-func markRef(dst map[string]bool, name string) {
-	if name == "" {
+func markQualifiedImport(dst map[string]bool, name string) {
+	if dst == nil {
 		return
 	}
-	dst[name] = true
 	if dot := strings.IndexByte(name, '.'); dot > 0 {
 		dst[name[:dot]] = true
 	}
 }
 
-func (l *linter) collectPatternRefs(p ast.Pattern, reads map[string]bool) {
+func (l *linter) collectPatternRefs(p ast.Pattern, reads map[string]bool, importsDst map[string]bool) {
 	if p == nil {
 		return
 	}
 	if vp, ok := p.(*ast.VariantPat); ok {
-		markRef(reads, vp.Name)
+		reads[vp.Name] = true
+		markQualifiedImport(importsDst, vp.Name)
 		for _, f := range vp.Fields {
-			l.collectPatternRefs(f, reads)
+			l.collectPatternRefs(f, reads, importsDst)
 		}
 	}
 }
 
 func (l *linter) collectExprRefs(e ast.Expr, reads map[string]bool) {
-	l.collectExprRefsScoped(e, reads, nil)
+	l.collectExprRefsScoped(e, reads, l.referencedImports, nil)
 }
 
-func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, shadowed map[string]bool) {
+func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, importsDst map[string]bool, shadowed map[string]bool) {
 	if e == nil {
 		return
 	}
@@ -539,31 +541,36 @@ func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, shadow
 	case *ast.FStrExpr:
 		for _, part := range ex.Parts {
 			if part.IsExpr {
-				l.collectExprRefsScoped(part.Expr, reads, shadowed)
+				l.collectExprRefsScoped(part.Expr, reads, importsDst, shadowed)
 			}
 		}
 	case *ast.OldExpr:
-		l.collectExprRefsScoped(ex.Inner, reads, shadowed)
+		l.collectExprRefsScoped(ex.Inner, reads, importsDst, shadowed)
 	case *ast.UnaryExpr:
-		l.collectExprRefsScoped(ex.Expr, reads, shadowed)
+		l.collectExprRefsScoped(ex.Expr, reads, importsDst, shadowed)
 	case *ast.BinaryExpr:
-		l.collectExprRefsScoped(ex.Left, reads, shadowed)
-		l.collectExprRefsScoped(ex.Right, reads, shadowed)
+		l.collectExprRefsScoped(ex.Left, reads, importsDst, shadowed)
+		l.collectExprRefsScoped(ex.Right, reads, importsDst, shadowed)
 	case *ast.RangeExpr:
-		l.collectExprRefsScoped(ex.Lo, reads, shadowed)
-		l.collectExprRefsScoped(ex.Hi, reads, shadowed)
+		l.collectExprRefsScoped(ex.Lo, reads, importsDst, shadowed)
+		l.collectExprRefsScoped(ex.Hi, reads, importsDst, shadowed)
 	case *ast.FieldExpr:
-		l.collectExprRefsScoped(ex.Object, reads, shadowed)
+		if importsDst != nil {
+			if id, ok := ex.Object.(*ast.Ident); ok && !shadowed[id.Name] {
+				importsDst[id.Name] = true
+			}
+		}
+		l.collectExprRefsScoped(ex.Object, reads, importsDst, shadowed)
 	case *ast.IndexExpr:
-		l.collectExprRefsScoped(ex.List, reads, shadowed)
-		l.collectExprRefsScoped(ex.Index, reads, shadowed)
+		l.collectExprRefsScoped(ex.List, reads, importsDst, shadowed)
+		l.collectExprRefsScoped(ex.Index, reads, importsDst, shadowed)
 	case *ast.CallExpr:
-		l.collectExprRefsScoped(ex.Callee, reads, shadowed)
+		l.collectExprRefsScoped(ex.Callee, reads, importsDst, shadowed)
 		for _, ta := range ex.TypeArgs {
 			l.collectTypeRefs(ta)
 		}
 		for _, a := range ex.Args {
-			l.collectExprRefsScoped(a.Value, reads, shadowed)
+			l.collectExprRefsScoped(a.Value, reads, importsDst, shadowed)
 		}
 	case *ast.LambdaExpr:
 		inner := cloneBoolMap(shadowed)
@@ -572,42 +579,43 @@ func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, shadow
 				inner[p] = true
 			}
 		}
-		l.collectExprRefsScoped(ex.Body, reads, inner)
+		l.collectExprRefsScoped(ex.Body, reads, importsDst, inner)
 	case *ast.PipeExpr:
-		l.collectExprRefsScoped(ex.Left, reads, shadowed)
-		l.collectExprRefsScoped(ex.Right, reads, shadowed)
+		l.collectExprRefsScoped(ex.Left, reads, importsDst, shadowed)
+		l.collectExprRefsScoped(ex.Right, reads, importsDst, shadowed)
 	case *ast.TryExpr:
-		l.collectExprRefsScoped(ex.Inner, reads, shadowed)
+		l.collectExprRefsScoped(ex.Inner, reads, importsDst, shadowed)
 	case *ast.ListLit:
 		for _, el := range ex.Elems {
-			l.collectExprRefsScoped(el, reads, shadowed)
+			l.collectExprRefsScoped(el, reads, importsDst, shadowed)
 		}
 	case *ast.MapLit:
 		for _, ent := range ex.Entries {
-			l.collectExprRefsScoped(ent.Key, reads, shadowed)
-			l.collectExprRefsScoped(ent.Value, reads, shadowed)
+			l.collectExprRefsScoped(ent.Key, reads, importsDst, shadowed)
+			l.collectExprRefsScoped(ent.Value, reads, importsDst, shadowed)
 		}
 	case *ast.MatchExpr:
-		l.collectExprRefsScoped(ex.Subject, reads, shadowed)
+		l.collectExprRefsScoped(ex.Subject, reads, importsDst, shadowed)
 		for _, arm := range ex.Arms {
-			l.collectPatternRefs(arm.Pattern, reads)
+			l.collectPatternRefs(arm.Pattern, reads, importsDst)
 			armShadow := cloneBoolMap(shadowed)
 			collectPatternBindings(arm.Pattern, armShadow)
-			l.collectExprRefsScoped(arm.Guard, reads, armShadow)
-			l.collectExprRefsScoped(arm.Value, reads, armShadow)
+			l.collectExprRefsScoped(arm.Guard, reads, importsDst, armShadow)
+			l.collectExprRefsScoped(arm.Value, reads, importsDst, armShadow)
 		}
 	case *ast.RunWorkflowExpr:
-		markRef(reads, ex.Name)
+		reads[ex.Name] = true
+		markQualifiedImport(importsDst, ex.Name)
 		for _, ta := range ex.TypeArgs {
 			l.collectTypeRefs(ta)
 		}
 		for _, a := range ex.Args {
-			l.collectExprRefsScoped(a.Value, reads, shadowed)
+			l.collectExprRefsScoped(a.Value, reads, importsDst, shadowed)
 		}
 	case *ast.WithExpr:
-		l.collectExprRefsScoped(ex.Base, reads, shadowed)
+		l.collectExprRefsScoped(ex.Base, reads, importsDst, shadowed)
 		for _, f := range ex.Fields {
-			l.collectExprRefsScoped(f.Value, reads, shadowed)
+			l.collectExprRefsScoped(f.Value, reads, importsDst, shadowed)
 		}
 	}
 }
@@ -703,7 +711,7 @@ func (s *localScope) declare(name string, sp ast.Span, isParam bool) *localBindi
 
 func (l *linter) markExprScopeReads(e ast.Expr, scope *localScope) {
 	reads := map[string]bool{}
-	l.collectExprRefsScoped(e, reads, nil)
+	l.collectExprRefsScoped(e, reads, nil, nil)
 	for name := range reads {
 		if b := scope.lookup(name); b != nil {
 			b.read = true
