@@ -10,11 +10,14 @@ Anima (`.anm`) is a statically typed, indentation-delimited systems and modeling
 ## 1. Lexical structure
 
 - **Encoding & layout**: UTF-8 source files with Python-style indentation (`INDENT` / `DEDENT`, 4 spaces recommended; tabs and mixed indentation are rejected).
-- **Comments**: Line comments start with `#` and run to the end of the line.
+- **Comments & doc comments**:
+  - `# ...` — ordinary line comment, ignored by documentation tools.
+  - `## ...` — declaration documentation comment (outer doc, like Rust `///`), attached to the immediately following declaration or member (`def`, `entity`, field, `type`, `workflow`, `machine`, `state`, etc.). Supports Markdown and is rendered by LSP Hover, Completion, Signature Help, and `anima doc`.
+  - `##! ...` — module documentation comment (inner doc, like Rust `//!`) at the top of a file, describing the entire module.
 - **Identifiers**: ASCII letter or `_` followed by letters, digits, or `_`.
 - **Integer literals**: Signed 64-bit integers (`int`). Supports decimal (`42`, `1_000_000`), hexadecimal (`0xFF`), binary (`0b1010`), and octal (`0o755`). Underscore separators are allowed between digits.
-- **String literals**: Double-quoted `"hello\n"` or single-quoted `'hello'`. Supports escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\xNN`. Strings cannot contain NUL (`\x00`).
-- **Format strings**: `f"balance={acc.balance}, ok={ok}"` interpolates expressions inside `{...}` (escape literal braces with `{{` and `}}`).
+- **String literals**: Double-quoted `"hello\n"` or single-quoted `'hello'`, plus triple-quoted multiline strings `"""..."""` and `'''...'''` (which automatically strip common leading indentation across physical lines). Supports escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\xNN`. Strings cannot contain NUL (`\x00`).
+- **Format strings**: `f"balance={acc.balance}, ok={ok}"` and multiline `f"""..."""` / `f'''...'''` interpolate expressions inside `{...}` (escape literal braces with `{{` and `}}`).
 - **Booleans & none**: `True`, `False`, `None`.
 
 ### Hard keywords
@@ -476,6 +479,10 @@ anima build   [-o out_bin] [--emit-c out.c] <file.anm>
 anima disasm  <file.anm>
 anima uml     [--format mermaid|dot] <file.anm>
 anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
+anima fmt     [--check] [path...]
+anima lint    [--json] [--deny-warnings] [path...]
+anima doc     [--format md|json] [-o out_path] [path...]
+anima test    [path...]
 anima studio  [--addr 127.0.0.1:7788] <file.anm>
 anima lsp
 anima stdlib

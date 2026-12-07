@@ -354,3 +354,87 @@ func TestCmdLint(t *testing.T) {
 		t.Fatalf("expected JSON output with W001 & W002, got code=%d out=%s", code, out)
 	}
 }
+
+func TestCmdDoc(t *testing.T) {
+	dir := t.TempDir()
+	src := `##! Ledger module docs.
+
+## Account balance entity.
+entity Account:
+    ## Current balance in cents.
+    balance: int[0..10000]
+
+# Plain comment, not a doc comment.
+def helper() -> int:
+    return 1
+
+## Deposit funds.
+def deposit(acc: Account, amt: int) -> int:
+    requires: amt > 0
+    return acc.balance + amt
+`
+	f1 := filepath.Join(dir, "ledger.anm")
+	if err := os.WriteFile(f1, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var code int
+	mdOut := captureStdout(t, func() {
+		code = cmdDoc([]string{f1})
+	})
+	if code != 0 {
+		t.Fatalf("cmdDoc markdown failed: code=%d out=%s", code, mdOut)
+	}
+	for _, want := range []string{"Ledger module docs.", "Account balance entity.", "Current balance in cents.", "Deposit funds."} {
+		if !strings.Contains(mdOut, want) {
+			t.Fatalf("expected %q in markdown doc output:\n%s", want, mdOut)
+		}
+	}
+	if strings.Contains(mdOut, "Plain comment, not a doc comment.") {
+		t.Fatalf("plain comment must not appear in doc output:\n%s", mdOut)
+	}
+
+	jsonOut := captureStdout(t, func() {
+		code = cmdDoc([]string{"--format", "json", f1})
+	})
+	if code != 0 || !strings.Contains(jsonOut, `"module_doc": "Ledger module docs."`) || !strings.Contains(jsonOut, `"Deposit funds."`) {
+		t.Fatalf("cmdDoc json failed: code=%d out=%s", code, jsonOut)
+	}
+
+	outFile := filepath.Join(dir, "out.md")
+	if code := cmdDoc([]string{"-o", outFile, f1}); code != 0 {
+		t.Fatalf("cmdDoc -o file failed: code=%d", code)
+	}
+	written, err := os.ReadFile(outFile)
+	if err != nil || !strings.Contains(string(written), "Deposit funds.") {
+		t.Fatalf("expected doc written to %s, err=%v content=%q", outFile, err, string(written))
+	}
+
+	// Directory output with colliding basenames (`a/api.anm`, `b/api.anm`, `c/api_2.anm`)
+	// must produce 3 distinct .md files without silently overwriting any module.
+	multiDir := filepath.Join(dir, "multi")
+	for _, sub := range []struct{ rel, doc string }{
+		{"a/api.anm", "##! Module A\ndef f() -> int:\n    return 1\n"},
+		{"b/api.anm", "##! Module B\ndef g() -> int:\n    return 2\n"},
+		{"c/api_2.anm", "##! Module C\ndef h() -> int:\n    return 3\n"},
+	} {
+		p := filepath.Join(multiDir, sub.rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(sub.doc), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outDir := filepath.Join(dir, "docs_out")
+	if code := cmdDoc([]string{"-o", outDir, multiDir}); code != 0 {
+		t.Fatalf("cmdDoc -o dir failed: code=%d", code)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 distinct doc files without overwrite, got %d: %+v", len(entries), entries)
+	}
+}
