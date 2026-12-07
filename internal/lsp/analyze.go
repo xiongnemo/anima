@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
@@ -41,17 +42,37 @@ type importEntry struct {
 	Span     ast.Span
 }
 
+type localBinding struct {
+	Name    string
+	TypeStr string
+	Type    sema.Type
+	IsParam bool
+	Span    ast.Span
+}
+
+type funcScope struct {
+	Name      string
+	StartLine int // 1-based
+	EndLine   int // 1-based
+	Bindings  map[string]localBinding
+	Order     []string
+}
+
 type docSnapshot struct {
-	URI         string
-	Path        string
-	Text        string
-	Lines       []string
-	Symbols     map[string]symbolEntry
-	SymbolOrder []string
-	Outline     []symbolEntry
-	Imports     map[string]importEntry
-	Diagnostics []Diagnostic
-	ParseFailed bool
+	URI          string
+	Path         string
+	Text         string
+	Lines        []string
+	Program      *ast.Program
+	Info         *sema.ProgramInfo
+	LintFindings []lint.Finding
+	Scopes       []funcScope
+	Symbols      map[string]symbolEntry
+	SymbolOrder  []string
+	Outline      []symbolEntry
+	Imports      map[string]importEntry
+	Diagnostics  []Diagnostic
+	ParseFailed  bool
 }
 
 var (
@@ -82,6 +103,9 @@ func cloneAndRefreshFallback(snap, prev *docSnapshot) {
 	}
 
 	snap.Imports = prev.Imports
+	snap.Program = prev.Program
+	snap.Info = prev.Info
+	snap.Scopes = prev.Scopes
 	snap.SymbolOrder = append([]string(nil), prev.SymbolOrder...)
 	for _, sym := range prev.Outline {
 		s2 := sym
@@ -114,7 +138,9 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	// Always parse raw AST first so symbols/hover/definition/outline work even if loader/sema fails.
 	rawProg, parseErr := parser.Parse(filePath, text)
 	if rawProg != nil {
+		snap.Program = rawProg
 		indexProgramSymbols(snap, rawProg, uri, filePath)
+		snap.Scopes = indexFuncScopes(rawProg, filePath, nil, len(snap.Lines))
 	} else if prev != nil {
 		// Preserve last-known symbols, outline, and imports during incomplete edits (e.g. typing `u.`),
 		// refreshing top-level declaration line numbers against the current buffer.
@@ -124,6 +150,26 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 		snap.ParseFailed = true
 		snap.Diagnostics = append(snap.Diagnostics, errorToDiagnostic(parseErr.Error(), "anima-parser", filePath, snap.Lines))
 		return snap
+	}
+
+	// Run static linter on the parsed AST.
+	snap.LintFindings = lint.Analyze(rawProg)
+	for _, f := range snap.LintFindings {
+		sev := SeverityWarning
+		if f.Severity == lint.SeverityHint {
+			sev = SeverityHint
+		}
+		msg := f.Message
+		if f.Fix != "" {
+			msg += " (" + f.Fix + ")"
+		}
+		snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
+			Range:    spanToRange(f.Span, snap.Lines),
+			Severity: sev,
+			Code:     f.Code,
+			Source:   "anima-lint",
+			Message:  msg,
+		})
 	}
 
 	// Load with local multi-file imports.
@@ -139,6 +185,9 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 		snap.Diagnostics = append(snap.Diagnostics, errorToDiagnostic(err.Error(), "anima-sema", filePath, snap.Lines))
 		return snap
 	}
+	snap.Program = prog
+	snap.Info = info
+	snap.Scopes = indexFuncScopes(prog, filePath, info, len(snap.Lines))
 
 	// Run all 5 formal verification kernels and map diagnostics accurately to this file.
 	sparkRep := spark.Verify(info)

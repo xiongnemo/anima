@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/xiongnemo/anima/internal/stdlib"
+	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/version"
 )
 
@@ -17,6 +17,7 @@ import (
 type Server struct {
 	mu       sync.Mutex
 	docs     map[string]*docSnapshot
+	rootURI  string
 	out      io.Writer
 	outMu    sync.Mutex
 	shutdown bool
@@ -94,14 +95,32 @@ func (s *Server) sendNotification(method string, params any) {
 func (s *Server) handleMessage(req *rpcMessage) {
 	switch req.Method {
 	case "initialize":
+		var initParams InitializeParams
+		_ = json.Unmarshal(req.Params, &initParams)
+		if initParams.RootURI != "" {
+			s.mu.Lock()
+			s.rootURI = initParams.RootURI
+			s.mu.Unlock()
+		}
 		res := InitializeResult{
 			Capabilities: ServerCapabilities{
-				TextDocumentSync:       1, // Full sync
-				HoverProvider:          true,
-				DefinitionProvider:     true,
-				DocumentSymbolProvider: true,
+				TextDocumentSync:           1, // Full sync
+				HoverProvider:              true,
+				DefinitionProvider:         true,
+				ReferencesProvider:         true,
+				DocumentHighlightProvider:  true,
+				DocumentSymbolProvider:     true,
+				WorkspaceSymbolProvider:    true,
+				DocumentFormattingProvider: true,
+				CodeActionProvider:         true,
+				RenameProvider:             &RenameOptions{PrepareProvider: true},
+				InlayHintProvider:          true,
+				FoldingRangeProvider:       true,
 				CompletionProvider: &CompletionOptions{
 					TriggerCharacters: []string{"."},
+				},
+				SignatureHelpProvider: &SignatureHelpOptions{
+					TriggerCharacters: []string{"(", ","},
 				},
 			},
 			ServerInfo: &ServerInfo{
@@ -195,6 +214,86 @@ func (s *Server) handleMessage(req *rpcMessage) {
 			return
 		}
 		s.sendResult(req.ID, s.handleCompletion(p))
+
+	case "textDocument/signatureHelp":
+		var p TextDocumentPositionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleSignatureHelp(p))
+
+	case "textDocument/formatting":
+		var p DocumentFormattingParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleFormatting(p))
+
+	case "textDocument/codeAction":
+		var p CodeActionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleCodeAction(p))
+
+	case "textDocument/references":
+		var p ReferenceParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleReferences(p))
+
+	case "textDocument/documentHighlight":
+		var p TextDocumentPositionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleDocumentHighlight(p))
+
+	case "textDocument/prepareRename":
+		var p TextDocumentPositionParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handlePrepareRename(p))
+
+	case "textDocument/rename":
+		var p RenameParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleRename(p))
+
+	case "textDocument/inlayHint":
+		var p InlayHintParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleInlayHint(p))
+
+	case "textDocument/foldingRange":
+		var p FoldingRangeParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleFoldingRange(p))
+
+	case "workspace/symbol":
+		var p WorkspaceSymbolParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			s.sendError(req.ID, errCodeInvalidParams, err.Error())
+			return
+		}
+		s.sendResult(req.ID, s.handleWorkspaceSymbol(p))
 
 	default:
 		if len(req.ID) > 0 {
@@ -329,11 +428,33 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 						return &Hover{Contents: MarkupContent{Kind: "markdown", Value: sym.Doc}}
 					}
 				}
-			} else if spec, ok := lookupStdlibDoc(imp.RawPath); ok {
-				return &Hover{Contents: MarkupContent{
-					Kind:  "markdown",
-					Value: fmt.Sprintf("**`%s.%s`**\n\n%s\n\n*Verification:* %s", imp.RawPath, word, spec.Description, spec.VerificationGuarantee),
-				}}
+			} else {
+				for _, ms := range sema.StdlibMemberSigs(imp.RawPath) {
+					if ms.Name == word {
+						val := fmt.Sprintf("```anima\n%s.%s\n```", imp.RawPath, ms.Label)
+						if spec, ok := lookupStdlibDoc(imp.RawPath); ok {
+							val += fmt.Sprintf("\n\n%s\n\n*Verification:* %s", spec.Description, spec.VerificationGuarantee)
+						}
+						return &Hover{Contents: MarkupContent{Kind: "markdown", Value: val}}
+					}
+				}
+				if spec, ok := lookupStdlibDoc(imp.RawPath); ok {
+					return &Hover{Contents: MarkupContent{
+						Kind:  "markdown",
+						Value: fmt.Sprintf("**`%s.%s`**\n\n%s\n\n*Verification:* %s", imp.RawPath, word, spec.Description, spec.VerificationGuarantee),
+					}}
+				}
+			}
+		}
+		// Hover on handle/builtin method (`stream.send_text`, `xs.append`, etc.).
+		if sc := findScopeAtLine(snap, p.Position.Line+1); sc != nil {
+			if b, ok := sc.Bindings[qual]; ok && b.Type != nil {
+				if sig := methodSignatureForType(b.Type, word); sig != nil {
+					return &Hover{Contents: MarkupContent{
+						Kind:  "markdown",
+						Value: fmt.Sprintf("```anima\n%s\n```", sig.Label),
+					}}
+				}
 			}
 		}
 		// Check entity field member hover across entities deterministically
@@ -357,9 +478,35 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 		}
 	}
 
+	// In-scope local variable or parameter hover
+	if sc := findScopeAtLine(snap, p.Position.Line+1); sc != nil {
+		if b, ok := sc.Bindings[word]; ok {
+			kind := "local"
+			if b.IsParam {
+				kind = "parameter"
+			}
+			tyStr := b.TypeStr
+			if tyStr == "" {
+				tyStr = "inferred"
+			}
+			return &Hover{Contents: MarkupContent{
+				Kind:  "markdown",
+				Value: fmt.Sprintf("```anima\n(%s) %s: %s\n```", kind, b.Name, tyStr),
+			}}
+		}
+	}
+
 	// Direct symbol in current document
 	if sym, ok := snap.Symbols[word]; ok {
 		return &Hover{Contents: MarkupContent{Kind: "markdown", Value: sym.Doc}}
+	}
+
+	// Built-in function hover
+	if b, ok := builtinByName[word]; ok {
+		return &Hover{Contents: MarkupContent{
+			Kind:  "markdown",
+			Value: fmt.Sprintf("```anima\nbuiltin %s(%s) -> %s\n```\n\n%s", b.Name, strings.Join(b.Params, ", "), b.Ret, b.Doc),
+		}}
 	}
 
 	// Import alias hover
@@ -410,6 +557,33 @@ func (s *Server) handleDefinition(p TextDocumentPositionParams) *Location {
 			return &Location{
 				URI:   PathToURI(imp.TargetFS),
 				Range: Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 1}},
+			}
+		}
+		// Jump to entity field definition (`car.floor` -> `floor` in `entity Car`).
+		if sc := findScopeAtLine(snap, p.Position.Line+1); sc != nil {
+			if b, ok := sc.Bindings[qual]; ok {
+				entName := b.TypeStr
+				if et, ok := b.Type.(*sema.EntityType); ok {
+					entName = et.Name
+				}
+				if sym, ok := snap.Symbols[entName]; ok && sym.MemberDocs != nil {
+					if m, ok := sym.MemberDocs[word]; ok {
+						return &Location{
+							URI:   sym.URI,
+							Range: spanToRange(m.Span, snap.Lines),
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Jump to in-scope local variable or parameter declaration
+	if sc := findScopeAtLine(snap, p.Position.Line+1); sc != nil {
+		if b, ok := sc.Bindings[word]; ok && b.Span.Line > 0 {
+			return &Location{
+				URI:   snap.URI,
+				Range: spanToRange(b.Span, snap.Lines),
 			}
 		}
 	}
@@ -468,91 +642,9 @@ func (s *Server) handleCompletion(p TextDocumentPositionParams) CompletionList {
 	if snap == nil {
 		return CompletionList{Items: []CompletionItem{}}
 	}
-
-	// Detect immediate dot-completion right before cursor: `<alias>.` or `<alias>.<identPrefix>`
-	if p.Position.Line >= 0 && p.Position.Line < len(snap.Lines) {
-		line := snap.Lines[p.Position.Line]
-		c := p.Position.Character
-		if c > len(line) {
-			c = len(line)
-		}
-		prefixText := line[:c]
-		// Walk backward over any partial identifier being typed after the dot.
-		identStart := len(prefixText)
-		for identStart > 0 && isIdentChar(prefixText[identStart-1]) {
-			identStart--
-		}
-		if identStart > 0 && prefixText[identStart-1] == '.' {
-			dot := identStart - 1
-			qStart := dot
-			for qStart > 0 && isIdentChar(prefixText[qStart-1]) {
-				qStart--
-			}
-			alias := prefixText[qStart:dot]
-			if alias == "std" && strings.HasPrefix(strings.TrimSpace(prefixText), "import ") {
-				items := make([]CompletionItem, 0, len(stdlib.Modules))
-				for _, mod := range stdlib.Modules {
-					suffix := strings.TrimPrefix(mod.Path, "std.")
-					items = append(items, CompletionItem{
-						Label:         suffix,
-						Kind:          CompletionKindModule,
-						Detail:        mod.Description,
-						Documentation: mod.VerificationGuarantee,
-					})
-				}
-				return CompletionList{Items: items}
-			}
-			if imp, ok := snap.Imports[alias]; ok {
-				if imp.IsLocal && imp.TargetFS != "" {
-					if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
-						items := make([]CompletionItem, 0, len(modSnap.SymbolOrder))
-						for _, name := range modSnap.SymbolOrder {
-							sym := modSnap.Symbols[name]
-							items = append(items, CompletionItem{
-								Label:         sym.Name,
-								Kind:          sym.CompKind,
-								Detail:        sym.Detail,
-								Documentation: sym.Doc,
-							})
-						}
-						return CompletionList{Items: items}
-					}
-				}
-			}
-		}
-	}
-
-	var items []CompletionItem
-	for _, name := range snap.SymbolOrder {
-		sym := snap.Symbols[name]
-		items = append(items, CompletionItem{
-			Label:         sym.Name,
-			Kind:          sym.CompKind,
-			Detail:        sym.Detail,
-			Documentation: sym.Doc,
-		})
-	}
-	for alias, imp := range snap.Imports {
-		items = append(items, CompletionItem{
-			Label:  alias,
-			Kind:   CompletionKindModule,
-			Detail: "import " + imp.RawPath,
-		})
-	}
-	for _, mod := range stdlib.Modules {
-		items = append(items, CompletionItem{
-			Label:         mod.Path,
-			Kind:          CompletionKindModule,
-			Detail:        mod.Description,
-			Documentation: mod.VerificationGuarantee,
-		})
-	}
-	for _, kw := range animaKeywords {
-		items = append(items, CompletionItem{
-			Label:  kw,
-			Kind:   CompletionKindKeyword,
-			Detail: docOrDetail(kw),
-		})
+	items := s.buildCompletions(snap, p.Position)
+	if items == nil {
+		items = []CompletionItem{}
 	}
 	return CompletionList{Items: items}
 }
