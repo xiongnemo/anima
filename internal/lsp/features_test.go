@@ -673,4 +673,32 @@ def dispatch(opt: Option[int]) -> int:
 	if len(matchEdit.Changes[matchURI]) != 2 {
 		t.Fatalf("expected 2 edits for item (decl + None arm's item(0)), got %+v", matchEdit.Changes[matchURI])
 	}
+
+	// 10. Top-level rename must NOT rewrite named argument labels (`identity(item = 7)`).
+	namedTopPath := filepath.Join(tmp, "named_top.anm")
+	namedTopURI := PathToURI(namedTopPath)
+	namedTopSrc := `def item(x: int) -> int:
+    return x + 1
+
+def identity(item: int) -> int:
+    return item
+
+def use_named() -> int:
+    item = identity(item = 7)
+    return item
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: namedTopURI, LanguageID: "anima", Version: 1, Text: namedTopSrc},
+	})
+	_ = tc.readDiagnostics()
+	namedTopRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: namedTopURI},
+		Position:     Position{Line: 0, Character: 5},
+		NewName:      "inc",
+	})
+	var namedTopEdit WorkspaceEdit
+	decodeResult(t, namedTopRen.Result, &namedTopEdit)
+	if len(namedTopEdit.Changes[namedTopURI]) != 1 {
+		t.Fatalf("expected 1 edit for top-level item (decl only, NOT named arg label), got %+v", namedTopEdit.Changes[namedTopURI])
+	}
 }

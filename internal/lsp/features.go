@@ -1739,6 +1739,7 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 			opts.skipNamedArg = true
 		}
 	} else if _, isTop := snap.Symbols[word]; isTop {
+		opts.skipNamedArg = true
 		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
 	}
 	ranges := findIdentRangesInSource(snap.Path, snap.Text, word, opts)
@@ -1783,6 +1784,7 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 	var locs []Location
 	ownRanges := findIdentRangesInSource(declSnap.Path, declSnap.Text, word, identSearchOpts{
 		skipMemberAccess: true,
+		skipNamedArg:     true,
 		shadowedRanges:   shadowedLineSpansForTopLevel(declSnap, word),
 	})
 	for _, r := range ownRanges {
