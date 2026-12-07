@@ -82,3 +82,65 @@ func TestLexerBitOperators(t *testing.T) {
 		}
 	}
 }
+
+func TestLexerMultilineStrings(t *testing.T) {
+	src := `def main() -> int:
+    a = """
+        hello
+            nested
+        world
+        """
+    b = '''
+        line1
+
+        line2
+    '''
+    c = f"""
+        hi {name}
+        "quoted"
+        """
+    d = """single "quoted" line"""
+    e = """ends with quote""""
+    g = """
+        escaped\nnot-dedent-breaker
+        ok
+        """
+    return 0
+`
+	toks, err := Lex("ml.anm", src)
+	if err != nil {
+		t.Fatalf("unexpected lex error: %v", err)
+	}
+	var strs []Token
+	for _, tk := range toks {
+		if tk.Kind == TokStr || tk.Kind == TokFStr {
+			strs = append(strs, tk)
+		}
+	}
+	want := []struct {
+		kind TokenKind
+		text string
+	}{
+		{TokStr, "hello\n    nested\nworld"},
+		{TokStr, "line1\n\nline2"},
+		{TokFStr, "hi {name}\n\"quoted\""},
+		{TokStr, `single "quoted" line`},
+		{TokStr, `ends with quote"`},
+		{TokStr, "escaped\nnot-dedent-breaker\nok"},
+	}
+	if len(strs) != len(want) {
+		t.Fatalf("got %d string tokens, want %d: %+v", len(strs), len(want), strs)
+	}
+	for i, w := range want {
+		if strs[i].Kind != w.kind || strs[i].Text != w.text {
+			t.Errorf("str[%d] = (%v, %q), want (%v, %q)", i, strs[i].Kind, strs[i].Text, w.kind, w.text)
+		}
+	}
+}
+
+func TestLexerUnterminatedMultilineString(t *testing.T) {
+	_, err := Lex("bad.anm", "x = \"\"\"\n    unclosed\n")
+	if err == nil {
+		t.Fatal("expected error for unterminated multiline string")
+	}
+}

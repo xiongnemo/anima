@@ -714,4 +714,74 @@ def use_named() -> int:
 	if len(namedTopEdit.Changes[namedTopURI]) != 1 {
 		t.Fatalf("expected 1 edit for top-level item (decl only, NOT named arg label), got %+v", namedTopEdit.Changes[namedTopURI])
 	}
+
+	// 11. Multiline f-string interpolation rename (`f"""..."""`).
+	mlFstrPath := filepath.Join(tmp, "ml_fstr.anm")
+	mlFstrURI := PathToURI(mlFstrPath)
+	mlFstrSrc := `def greet(user: str) -> str:
+    msg = f"""
+        Hello {user}!
+        Welcome back, {user}.
+        """
+    return msg
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: mlFstrURI, LanguageID: "anima", Version: 1, Text: mlFstrSrc},
+	})
+	_ = tc.readDiagnostics()
+	mlFstrRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: mlFstrURI},
+		Position:     Position{Line: 0, Character: 11},
+		NewName:      "member",
+	})
+	var mlFstrEdit WorkspaceEdit
+	decodeResult(t, mlFstrRen.Result, &mlFstrEdit)
+	if len(mlFstrEdit.Changes[mlFstrURI]) != 3 {
+		t.Fatalf("expected 3 edits for user (param + 2 multiline f-string interpolations), got %+v", mlFstrEdit.Changes[mlFstrURI])
+	}
+
+	// 12. Outdented multiline string inside a function must not truncate parameter shadow range.
+	outdentPath := filepath.Join(tmp, "ml_outdent.anm")
+	outdentURI := PathToURI(outdentPath)
+	outdentSrc := "def label() -> int:\n" +
+		"    return 1\n\n" +
+		"def use_param(label: int) -> str:\n" +
+		"    return f\"\"\"\n" +
+		"hi\n" +
+		"\"\"\" + f\"{label}\"\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: outdentURI, LanguageID: "anima", Version: 1, Text: outdentSrc},
+	})
+	_ = tc.readDiagnostics()
+	outdentRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: outdentURI},
+		Position:     Position{Line: 0, Character: 5},
+		NewName:      "title",
+	})
+	var outdentEdit WorkspaceEdit
+	decodeResult(t, outdentRen.Result, &outdentEdit)
+	if len(outdentEdit.Changes[outdentURI]) != 1 {
+		t.Fatalf("expected 1 edit for top-level label (must NOT rewrite shadowed param after outdented multiline string), got %+v", outdentEdit.Changes[outdentURI])
+	}
+
+	// 13. Line continuation joining two `{` in a multiline f-string must be treated as escaped literal braces.
+	contPath := filepath.Join(tmp, "ml_cont.anm")
+	contURI := PathToURI(contPath)
+	contSrc := "def fmt_lit(val: int) -> str:\n" +
+		"    return f\"\"\"{\\\n" +
+		"{val}}\"\"\"\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: contURI, LanguageID: "anima", Version: 1, Text: contSrc},
+	})
+	_ = tc.readDiagnostics()
+	contRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: contURI},
+		Position:     Position{Line: 0, Character: 13},
+		NewName:      "num",
+	})
+	var contEdit WorkspaceEdit
+	decodeResult(t, contRen.Result, &contEdit)
+	if len(contEdit.Changes[contURI]) != 1 {
+		t.Fatalf("expected 1 edit for val (param only, NOT escaped literal {{val}} joined by line continuation), got %+v", contEdit.Changes[contURI])
+	}
 }

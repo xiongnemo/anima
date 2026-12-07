@@ -1200,53 +1200,122 @@ func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDep
 	return true
 }
 
-// findIdentRangesInFStr unescapes a single-line f-string token identically to
-// lexer.lexString while retaining a map back to rawLine byte offsets, then scans
-// `{expr}` interpolations identically to the parser (so `f"\{{name}}"` is treated
-// as escaped literal braces, not an interpolation).
-func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, ident string, opts identSearchOpts) []Range {
-	if fstrByteStart < 0 || fstrByteStart+2 >= len(rawLine) {
+// findIdentRangesInFStr unescapes a single-line or multiline f-string token
+// identically to the lexer while retaining a map back to source (line0, byteCol)
+// positions, then scans `{expr}` interpolations identically to the parser.
+func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart int, ident string, opts identSearchOpts) []Range {
+	if line0 < 0 || line0 >= len(lines) {
 		return nil
 	}
-	quote := rawLine[fstrByteStart+1]
+	firstLine := lines[line0]
+	if fstrByteStart < 0 || fstrByteStart+2 >= len(firstLine) {
+		return nil
+	}
+	quote := firstLine[fstrByteStart+1]
 	if quote != '"' && quote != '\'' {
 		return nil
 	}
+	type rawPos struct {
+		line0   int
+		byteCol int
+	}
 	var unescaped []byte
-	var rawIdx []int
-	i := fstrByteStart + 2
-	for i < len(rawLine) {
-		ch := rawLine[i]
-		if ch == '\\' && i+1 < len(rawLine) {
-			next := rawLine[i+1]
-			var outByte byte
-			switch next {
-			case 'n':
-				outByte = '\n'
-			case 'r':
-				outByte = '\r'
-			case 't':
-				outByte = '\t'
-			case '\\':
-				outByte = '\\'
-			case '"':
-				outByte = '"'
-			case '\'':
-				outByte = '\''
-			default:
-				outByte = next
+	var rawMap []rawPos
+
+	isTriple := fstrByteStart+3 < len(firstLine) && firstLine[fstrByteStart+2] == quote && firstLine[fstrByteStart+3] == quote
+	if isTriple {
+		done := false
+		lineCont := false
+		for lIdx := line0; lIdx < len(lines) && !done; lIdx++ {
+			ln := lines[lIdx]
+			i := 0
+			if lIdx == line0 {
+				i = fstrByteStart + 4
+			} else if !lineCont {
+				unescaped = append(unescaped, '\n')
+				rawMap = append(rawMap, rawPos{line0: -1, byteCol: -1})
 			}
-			unescaped = append(unescaped, outByte)
-			rawIdx = append(rawIdx, i+1)
-			i += 2
-			continue
+			lineCont = false
+			for i < len(ln) {
+				ch := ln[i]
+				if ch == '\\' {
+					if i+1 < len(ln) {
+						next := ln[i+1]
+						var outByte byte
+						switch next {
+						case 'n':
+							outByte = '\n'
+						case 'r':
+							outByte = '\r'
+						case 't':
+							outByte = '\t'
+						case '\\':
+							outByte = '\\'
+						case '"':
+							outByte = '"'
+						case '\'':
+							outByte = '\''
+						default:
+							outByte = next
+						}
+						unescaped = append(unescaped, outByte)
+						rawMap = append(rawMap, rawPos{line0: lIdx, byteCol: i + 1})
+						i += 2
+						continue
+					}
+					lineCont = true
+					break
+				}
+				if i+2 < len(ln) && ln[i] == quote && ln[i+1] == quote && ln[i+2] == quote {
+					extra := 0
+					for extra < 2 && i+3+extra < len(ln) && ln[i+3+extra] == quote {
+						unescaped = append(unescaped, quote)
+						rawMap = append(rawMap, rawPos{line0: lIdx, byteCol: i + extra})
+						extra++
+					}
+					done = true
+					break
+				}
+				unescaped = append(unescaped, ch)
+				rawMap = append(rawMap, rawPos{line0: lIdx, byteCol: i})
+				i++
+			}
 		}
-		if ch == quote {
-			break
+	} else {
+		i := fstrByteStart + 2
+		for i < len(firstLine) {
+			ch := firstLine[i]
+			if ch == '\\' && i+1 < len(firstLine) {
+				next := firstLine[i+1]
+				var outByte byte
+				switch next {
+				case 'n':
+					outByte = '\n'
+				case 'r':
+					outByte = '\r'
+				case 't':
+					outByte = '\t'
+				case '\\':
+					outByte = '\\'
+				case '"':
+					outByte = '"'
+				case '\'':
+					outByte = '\''
+				default:
+					outByte = next
+				}
+				unescaped = append(unescaped, outByte)
+				rawMap = append(rawMap, rawPos{line0: line0, byteCol: i + 1})
+				i += 2
+				continue
+			}
+			if ch == quote {
+				break
+			}
+			unescaped = append(unescaped, ch)
+			rawMap = append(rawMap, rawPos{line0: line0, byteCol: i})
+			i++
 		}
-		unescaped = append(unescaped, ch)
-		rawIdx = append(rawIdx, i)
-		i++
 	}
 
 	var out []Range
@@ -1312,13 +1381,18 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 							continue
 						}
 						uStart := exprStart + exprLineStarts[et.Span.Line-1] + (et.Span.Col - 1)
-						if uStart >= 0 && uStart < len(rawIdx) {
-							byteStart := rawIdx[uStart]
+						if uStart >= 0 && uStart < len(rawMap) {
+							rp := rawMap[uStart]
+							if rp.line0 < 0 || rp.line0 >= len(lines) {
+								continue
+							}
+							targetLine := lines[rp.line0]
+							byteStart := rp.byteCol
 							byteEnd := byteStart + len(ident)
-							if byteStart >= 0 && byteEnd <= len(rawLine) && rawLine[byteStart:byteEnd] == ident {
+							if byteStart >= 0 && byteEnd <= len(targetLine) && targetLine[byteStart:byteEnd] == ident {
 								out = append(out, Range{
-									Start: Position{Line: line0, Character: byteColToUTF16(rawLine, byteStart)},
-									End:   Position{Line: line0, Character: byteColToUTF16(rawLine, byteEnd)},
+									Start: Position{Line: rp.line0, Character: byteColToUTF16(targetLine, byteStart)},
+									End:   Position{Line: rp.line0, Character: byteColToUTF16(targetLine, byteEnd)},
 								})
 							}
 						}
@@ -1491,7 +1565,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 			if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
 				continue
 			}
-			out = append(out, findIdentRangesInFStr(filePath, rawLine, line0, tok.Span.Col-1, ident, opts)...)
+			out = append(out, findIdentRangesInFStr(filePath, lines, line0, tok.Span.Col-1, ident, opts)...)
 			continue
 		}
 		if !tokenMatchesIdentFilter(toks, i, ident, parenDepth, opts) {
@@ -1591,9 +1665,56 @@ func stmtsMaxLine(stmts []ast.Stmt) int {
 	return maxL
 }
 
+// advanceTripleQuote scans a single line for triple-quoted string transitions,
+// returning the active triple-quote byte (`'"'`, `'\''`, or `0`) at end of line.
+func advanceTripleQuote(line string, inTriple byte) byte {
+	inStr := byte(0)
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inTriple != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if i+2 < len(line) && line[i] == inTriple && line[i+1] == inTriple && line[i+2] == inTriple {
+				extra := 0
+				for extra < 2 && i+3+extra < len(line) && line[i+3+extra] == inTriple {
+					extra++
+				}
+				i += 2 + extra
+				inTriple = 0
+			}
+			continue
+		}
+		if inStr != 0 {
+			if ch == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if ch == inStr {
+				inStr = 0
+			}
+			continue
+		}
+		if ch == '#' {
+			break
+		}
+		if ch == '"' || ch == '\'' {
+			if i+2 < len(line) && line[i+1] == ch && line[i+2] == ch {
+				inTriple = ch
+				i += 2
+				continue
+			}
+			inStr = ch
+		}
+	}
+	return inTriple
+}
+
 // bodyBlockEndLine1 returns the 1-based last line of a statement block using the first
 // body statement's indentation and the AST's max statement line, so multiline headers
-// (e.g. a `for` header closing at column 0) never truncate the block.
+// (e.g. a `for` header closing at column 0) and outdented multiline strings never
+// truncate the block.
 func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 	if len(body) == 0 {
 		return 0
@@ -1608,7 +1729,13 @@ func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 	if limit > len(lines) || limit <= 0 {
 		limit = len(lines)
 	}
+	inTriple := advanceTripleQuote(lines[firstLine-1], 0)
 	for l := firstLine + 1; l <= limit; l++ {
+		if inTriple != 0 {
+			last = l
+			inTriple = advanceTripleQuote(lines[l-1], inTriple)
+			continue
+		}
 		trimmed := strings.TrimSpace(lines[l-1])
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
@@ -1617,6 +1744,7 @@ func bodyBlockEndLine1(lines []string, body []ast.Stmt, maxLine1 int) int {
 			break
 		}
 		last = l
+		inTriple = advanceTripleQuote(lines[l-1], 0)
 	}
 	if m := stmtsMaxLine(body); m > last {
 		last = m
