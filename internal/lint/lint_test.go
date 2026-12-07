@@ -229,6 +229,15 @@ def main() -> int:
 			absent: "W002",
 		},
 		{
+			name: "W002 ensures result does not credit unused local named result",
+			src: `def f(x: int) -> int:
+    ensures: result == x + 1
+    result = 999
+    return x + 1
+`,
+			wantCode: "W002",
+		},
+		{
 			name: "W001 import alias colliding with enclosing function name is still credited",
 			src: `import std.io as io
 

@@ -827,9 +827,17 @@ func (l *linter) lintFunc(fn *ast.FuncDecl) {
 
 	l.analyzeBlockBindings(fn.Body, root)
 
-	// Postconditions (`ensures`) may reference locals declared in the function body.
+	// Postconditions (`ensures`) may reference locals declared in the function body,
+	// while `result` refers to the return value rather than a same-named local.
+	ensShadow := map[string]bool{"result": true}
 	for _, ens := range fn.Ensures {
-		l.markExprScopeReads(ens, root)
+		reads := map[string]bool{}
+		l.collectExprRefsScoped(ens, reads, nil, ensShadow)
+		for name := range reads {
+			if b := root.lookup(name); b != nil {
+				b.read = true
+			}
+		}
 		l.lintExpr(ens)
 	}
 
