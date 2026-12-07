@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/xiongnemo/anima/internal/lexer"
 )
 
 func TestMultilineStringVMAndNativeParity(t *testing.T) {
@@ -74,5 +76,45 @@ func TestMultilineStringVMAndNativeParity(t *testing.T) {
 	}
 	if string(nativeOut) != string(vmOut) {
 		t.Fatalf("VM vs native mismatch:\nVM:\n%q\nnative:\n%q", string(vmOut), string(nativeOut))
+	}
+
+	// Go vs selfhost lexer token parity on multiline string edge cases:
+	// - min_indent == 0 with whitespace-only blank line
+	// - continuation-only final line before closing delimiter
+	// - closing delimiter line length differing from opening line (TokNewline col)
+	edgeSrc := "def main() -> int:\n" +
+		"    a = \"\"\"\n" +
+		"line1\n" +
+		"   \n" +
+		"line2\n" +
+		"    \"\"\"\n" +
+		"    b = \"\"\"\n" +
+		"        hello\n" +
+		"  \\\n" +
+		"        \"\"\"\n" +
+		"    return 0\n"
+	edgePath := filepath.Join(tmp, "edge_ml.anm")
+	if err := os.WriteFile(edgePath, []byte(edgeSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goToks, err := lexer.Lex(edgePath, edgeSrc)
+	if err != nil {
+		t.Fatalf("Go lexer failed: %v", err)
+	}
+	goFormatted := formatGoTokens(goToks)
+
+	shLexerBin := filepath.Join(tmp, "selfhost_lexer")
+	if runtime.GOOS == "windows" {
+		shLexerBin += ".exe"
+	}
+	if out, err := exec.Command(animaBin, "build", "-o", shLexerBin, "../selfhost/lexer.anm").CombinedOutput(); err != nil {
+		t.Fatalf("build selfhost/lexer.anm failed: %v\n%s", err, out)
+	}
+	shOut, err := exec.Command(shLexerBin, "lex", edgePath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("selfhost lexer failed: %v\n%s", err, shOut)
+	}
+	if string(shOut) != goFormatted {
+		t.Fatalf("Go vs selfhost lexer mismatch on multiline edge cases:\nGo:\n%s\nSelfhost:\n%s", goFormatted, string(shOut))
 	}
 }

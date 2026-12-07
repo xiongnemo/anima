@@ -912,7 +912,10 @@ def lex_source(src_text: str) -> Result[list[Token], str]:
                 line_tokens_emitted = lr.emitted
                 if lr.end_line_idx >= line_idx and lr.end_line_idx < num_lines:
                     line_idx = lr.end_line_idx
-                    line_no = lines[line_idx].line_no
+                    li = lines[line_idx]
+                    lo = li.start
+                    hi = li.end
+                    line_no = li.line_no
                 if line_tokens_emitted:
                     last_tok_line = line_no
                     last_tok_kind = lr.last_kind
