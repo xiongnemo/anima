@@ -238,6 +238,14 @@ def main() -> int:
 			wantCode: "W002",
 		},
 		{
+			name: "W003 ensures old(result) credits parameter named result",
+			src: `def f(result: int) -> int:
+    ensures: result == old(result) or result == 0
+    return 0
+`,
+			absent: "W003",
+		},
+		{
 			name: "W001 import alias colliding with enclosing function name is still credited",
 			src: `import std.io as io
 

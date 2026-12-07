@@ -529,13 +529,15 @@ func (l *linter) collectExprRefs(e ast.Expr, reads map[string]bool) {
 	l.collectExprRefsScoped(e, reads, l.referencedImports, nil)
 }
 
+const postcondResultSentinel = "\x00postcond_result"
+
 func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, importsDst map[string]bool, shadowed map[string]bool) {
 	if e == nil {
 		return
 	}
 	switch ex := e.(type) {
 	case *ast.Ident:
-		if !shadowed[ex.Name] {
+		if !shadowed[ex.Name] && !(ex.Name == "result" && shadowed[postcondResultSentinel]) {
 			reads[ex.Name] = true
 		}
 	case *ast.FStrExpr:
@@ -545,7 +547,12 @@ func (l *linter) collectExprRefsScoped(e ast.Expr, reads map[string]bool, import
 			}
 		}
 	case *ast.OldExpr:
-		l.collectExprRefsScoped(ex.Inner, reads, importsDst, shadowed)
+		innerShadow := shadowed
+		if shadowed[postcondResultSentinel] {
+			innerShadow = cloneBoolMap(shadowed)
+			delete(innerShadow, postcondResultSentinel)
+		}
+		l.collectExprRefsScoped(ex.Inner, reads, importsDst, innerShadow)
 	case *ast.UnaryExpr:
 		l.collectExprRefsScoped(ex.Expr, reads, importsDst, shadowed)
 	case *ast.BinaryExpr:
@@ -827,9 +834,10 @@ func (l *linter) lintFunc(fn *ast.FuncDecl) {
 
 	l.analyzeBlockBindings(fn.Body, root)
 
-	// Postconditions (`ensures`) may reference locals declared in the function body,
-	// while `result` refers to the return value rather than a same-named local.
-	ensShadow := map[string]bool{"result": true}
+	// Postconditions (`ensures`) may reference locals declared in the function body;
+	// bare `result` refers to the return value rather than a same-named local, while
+	// `old(result)` reads the entry value of a parameter named `result`.
+	ensShadow := map[string]bool{postcondResultSentinel: true}
 	for _, ens := range fn.Ensures {
 		reads := map[string]bool{}
 		l.collectExprRefsScoped(ens, reads, nil, ensShadow)
