@@ -632,8 +632,12 @@ def test_edges(xs: list[int], flag: bool) -> int:
 entity Holder:
     Item: int
 
-def keep(tl: tl.Item) -> tl.Item:
+def keep(tl: tl.Item, cb: fn(int) -> tl.Item, opt: Option[int]) -> tl.Item:
     copy: tl.Item = tl
+    m: map[str, tl.Item] = {}
+    match opt:
+        Some(v) -> c: tl.Item = cb(v)
+        None -> pass
     return copy
 
 def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
@@ -653,8 +657,8 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
 	})
 	var typeEdit WorkspaceEdit
 	decodeResult(t, typeRen.Result, &typeEdit)
-	if len(typeEdit.Changes[typeUseURI]) != 3 {
-		t.Fatalf("expected 3 type-annotation edits in typeuse.anm (param type + return type + local type), got %+v", typeEdit.Changes[typeUseURI])
+	if len(typeEdit.Changes[typeUseURI]) != 6 {
+		t.Fatalf("expected 6 type-annotation edits in typeuse.anm (param + fn return + def return + local + map value + inline match local, excluding map literal & match expr fields), got %+v", typeEdit.Changes[typeUseURI])
 	}
 
 	// 9. Inline match arm binding a top-level function name must NOT hide calls in sibling match arms.
