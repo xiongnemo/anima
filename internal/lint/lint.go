@@ -406,12 +406,22 @@ func (l *linter) collectStmtsRefs(stmts []ast.Stmt, reads map[string]bool, bound
 	}
 }
 
+func markRef(dst map[string]bool, name string) {
+	if name == "" {
+		return
+	}
+	dst[name] = true
+	if dot := strings.IndexByte(name, '.'); dot > 0 {
+		dst[name[:dot]] = true
+	}
+}
+
 func (l *linter) collectPatternRefs(p ast.Pattern, reads map[string]bool) {
 	if p == nil {
 		return
 	}
 	if vp, ok := p.(*ast.VariantPat); ok {
-		reads[vp.Name] = true
+		markRef(reads, vp.Name)
 		for _, f := range vp.Fields {
 			l.collectPatternRefs(f, reads)
 		}
@@ -478,7 +488,7 @@ func (l *linter) collectExprRefs(e ast.Expr, reads map[string]bool) {
 			l.collectExprRefs(arm.Value, reads)
 		}
 	case *ast.RunWorkflowExpr:
-		reads[ex.Name] = true
+		markRef(reads, ex.Name)
 		for _, ta := range ex.TypeArgs {
 			l.collectTypeRefs(ta)
 		}
