@@ -55,7 +55,8 @@ func Format(file, src string) (string, error) {
 			}
 			continue
 		}
-		trimmedRight := strings.TrimRight(raw, " \t")
+		origIndent, rawRest := measureIndent(raw)
+		trimmedRight := strings.TrimRight(rawRest, " \t")
 		if strings.TrimSpace(trimmedRight) == "" {
 			if len(outLines) == 0 {
 				continue // skip leading blank lines
@@ -68,8 +69,17 @@ func Format(file, src string) (string, error) {
 		}
 		blankRun = 0
 
-		origIndent, rest := measureIndent(trimmedRight)
-		isCommentOnly := strings.HasPrefix(rest, "#")
+		isCommentOnly := strings.HasPrefix(trimmedRight, "#")
+		nextQ := byte(0)
+		delta := 0
+		if !isCommentOnly {
+			nextQ, delta = scanTripleQuoteAndParens(rawRest, 0)
+		}
+		rest := trimmedRight
+		if nextQ != 0 {
+			// Opening line of a multiline string: preserve trailing spaces inside the string.
+			rest = rawRest
+		}
 
 		var canonIndent string
 		if parenDepth > 0 {
@@ -102,11 +112,10 @@ func Format(file, src string) (string, error) {
 			canonIndent = strings.Repeat("    ", len(indentStack)-1)
 		}
 
-		formattedCode := formatLineCode(rest)
+		formattedCode := formatLineCode(rest, nextQ != 0)
 		outLines = append(outLines, canonIndent+formattedCode)
 
 		if !isCommentOnly {
-			nextQ, delta := scanTripleQuoteAndParens(rest, 0)
 			inTripleQuote = nextQ
 			parenDepth += delta
 			if parenDepth < 0 {
@@ -228,19 +237,19 @@ func scanTripleQuoteAndParens(line string, inTriple byte) (byte, int) {
 
 // formatLineCode splits code from an optional trailing `# comment` and normalizes
 // whitespace in the code portion without touching string literals or comments.
-func formatLineCode(line string) string {
-	code, comment := splitCodeComment(line)
+func formatLineCode(line string, keepTrailingWS bool) string {
+	code, comment := splitCodeComment(line, keepTrailingWS)
 	if code == "" {
 		return comment
 	}
-	normCode := normalizeInlineSpacing(code)
+	normCode := normalizeInlineSpacing(code, keepTrailingWS)
 	if comment == "" {
 		return normCode
 	}
 	return normCode + "  " + comment
 }
 
-func splitCodeComment(line string) (string, string) {
+func splitCodeComment(line string, keepTrailingWS bool) (string, string) {
 	inStr := byte(0)
 	inTriple := byte(0)
 	for i := 0; i < len(line); i++ {
@@ -283,12 +292,15 @@ func splitCodeComment(line string) (string, string) {
 			return strings.TrimRight(line[:i], " \t"), strings.TrimRight(line[i:], " \t")
 		}
 	}
+	if keepTrailingWS {
+		return line, ""
+	}
 	return strings.TrimRight(line, " \t"), ""
 }
 
 // normalizeInlineSpacing collapses runs of multiple spaces outside strings/comments
 // and ensures canonical spacing around commas and arrows (`->`, `=>`, `|>`).
-func normalizeInlineSpacing(code string) string {
+func normalizeInlineSpacing(code string, keepTrailingWS bool) string {
 	var b strings.Builder
 	b.Grow(len(code) + 8)
 	n := len(code)
@@ -410,6 +422,9 @@ func normalizeInlineSpacing(code string) string {
 
 		b.WriteByte(ch)
 		i++
+	}
+	if keepTrailingWS {
+		return b.String()
 	}
 	return strings.TrimRight(b.String(), " \t")
 }

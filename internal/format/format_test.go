@@ -94,4 +94,14 @@ func TestFormatMultilineStringPreserved(t *testing.T) {
 	if got != src {
 		t.Fatalf("multiline string altered by formatter:\ngot:\n%s\nwant:\n%s", got, src)
 	}
+
+	// Opening line of a multiline string ending with literal trailing spaces must format cleanly.
+	withTrailingSpaces := "def main() -> int:\n    msg = \"\"\"hello   \n    world\n    \"\"\"\n    return 0\n"
+	got2, err := Format("ml_trail.anm", withTrailingSpaces)
+	if err != nil {
+		t.Fatalf("Format failed on multiline string with opening-line trailing spaces: %v", err)
+	}
+	if got2 != withTrailingSpaces {
+		t.Fatalf("opening-line trailing spaces altered:\ngot:\n%q\nwant:\n%q", got2, withTrailingSpaces)
+	}
 }
