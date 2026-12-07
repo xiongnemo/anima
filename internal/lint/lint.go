@@ -149,6 +149,7 @@ func (l *linter) run() {
 			for _, inst := range decl.Instances {
 				l.composedParts[inst.TypeName] = true
 				l.referencedSyms[inst.TypeName] = true
+				markQualifiedImport(l.referencedImports, inst.TypeName)
 			}
 		case *ast.PropertyDecl:
 			l.checkPascalCase("property", decl.Name, decl.Span)

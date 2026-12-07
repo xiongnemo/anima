@@ -2,6 +2,8 @@ package lint
 
 import (
 	"testing"
+
+	"github.com/xiongnemo/anima/internal/ast"
 )
 
 func hasCode(findings []Finding, code string) bool {
@@ -305,4 +307,24 @@ def main() -> int:
 		}
 	}
 	t.Fatalf("expected W002 finding, got %+v", findings)
+}
+
+func TestW001SystemInstanceQualifiedImport(t *testing.T) {
+	prog := &ast.Program{
+		Decls: []ast.Decl{
+			&ast.ImportDecl{Path: "./machines.anm", Alias: "m", Span: ast.Span{Line: 1, Col: 1}},
+			&ast.SystemDecl{
+				Name: "Sys",
+				Span: ast.Span{Line: 3, Col: 1},
+				Instances: []ast.InstanceDecl{
+					{Name: "p", TypeName: "m.Worker", Span: ast.Span{Line: 5, Col: 9}},
+				},
+			},
+		},
+	}
+	for _, f := range Analyze(prog) {
+		if f.Code == "W001" {
+			t.Fatalf("unexpected W001 for import used by system instance: %+v", f)
+		}
+	}
 }
