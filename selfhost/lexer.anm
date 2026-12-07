@@ -396,6 +396,8 @@ def dedent_and_unescape_lines(raw_lines: list[bytes.ByteView], line_no: LineNo, 
         invariant: k >= start_idx and k <= end_idx
         decreases: end_idx - k
         ln = raw_lines[k]
+        if trimmed_tail and k == end_idx - 1:
+            ln = trim_odd_trailing_backslash(ln)
         if not is_ws_only_bytes(ln):
             w = count_leading_ws_bytes(ln)
             if min_indent == -1 or w < min_indent:
@@ -411,8 +413,10 @@ def dedent_and_unescape_lines(raw_lines: list[bytes.ByteView], line_no: LineNo, 
         ln = raw_lines[j]
         if trimmed_tail and j == end_idx - 1:
             ln = trim_odd_trailing_backslash(ln)
-        if not is_ws_only_bytes(ln):
-            if min_indent > 0 and min_indent <= ln.len():
+        if min_indent <= 0:
+            joined = joined.concat(ln)
+        elif not is_ws_only_bytes(ln):
+            if min_indent <= ln.len():
                 joined = joined.concat(ln.slice(min_indent, ln.len()))
             else:
                 joined = joined.concat(ln)
