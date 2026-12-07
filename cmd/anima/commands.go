@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/format"
+	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/vm"
 )
 
@@ -460,6 +462,77 @@ func collectAnmFiles(targets []string, testsOnly bool) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func cmdLint(args []string) int {
+	fsFlags := flag.NewFlagSet("lint", flag.ContinueOnError)
+	asJSON := fsFlags.Bool("json", false, "emit findings as JSON")
+	denyWarnings := fsFlags.Bool("deny-warnings", false, "exit with non-zero status if any warning or hint is reported")
+	if err := fsFlags.Parse(args); err != nil {
+		return 1
+	}
+
+	targets := fsFlags.Args()
+	if len(targets) == 0 {
+		targets = []string{"."}
+	}
+
+	files, err := collectAnmFiles(targets, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "lint: %v\n", err)
+		return 1
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "lint: no .anm files found")
+		return 1
+	}
+
+	var all []lint.Finding
+	parseErrors := 0
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "lint: read %s: %v\n", f, err)
+			parseErrors++
+			continue
+		}
+		findings, err := lint.AnalyzeSource(f, string(raw))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "lint: parse %s: %v\n", f, err)
+			parseErrors++
+			continue
+		}
+		all = append(all, findings...)
+	}
+
+	if *asJSON {
+		if all == nil {
+			all = []lint.Finding{}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(all)
+	} else {
+		for _, f := range all {
+			fmt.Printf("%s:%d:%d: %s[%s/%s]: %s\n", f.Span.File, f.Span.Line, f.Span.Col, f.Severity, f.Code, f.Rule, f.Message)
+			if f.Fix != "" {
+				fmt.Printf("  help: %s\n", f.Fix)
+			}
+		}
+		if len(all) == 0 && parseErrors == 0 {
+			fmt.Printf("lint: %d file(s) clean\n", len(files))
+		} else {
+			fmt.Printf("lint: %d finding(s) across %d file(s)\n", len(all), len(files))
+		}
+	}
+
+	if parseErrors > 0 {
+		return 1
+	}
+	if *denyWarnings && len(all) > 0 {
+		return 1
+	}
+	return 0
 }
 
 func indentLines(s, prefix string) string {
