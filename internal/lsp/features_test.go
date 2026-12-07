@@ -785,3 +785,96 @@ def use_named() -> int:
 		t.Fatalf("expected 1 edit for val (param only, NOT escaped literal {{val}} joined by line continuation), got %+v", contEdit.Changes[contURI])
 	}
 }
+
+func TestLSPDocCommentsHoverAndSignatureHelp(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+
+	tmp := t.TempDir()
+	_ = tc.call("initialize", map[string]any{"rootUri": PathToURI(tmp)})
+	tc.notify("initialized", map[string]any{})
+
+	modPath := filepath.Join(tmp, "mod_docs.anm")
+	modSrc := `##! Math helper module.
+
+## Add one to x.
+def inc(x: int) -> int:
+    return x + 1
+`
+	if err := os.WriteFile(modPath, []byte(modSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mainPath := filepath.Join(tmp, "main_docs.anm")
+	mainURI := PathToURI(mainPath)
+	mainSrc := `##! Application entrypoint.
+import "./mod_docs.anm" as mh
+
+## User wallet.
+entity Wallet:
+    ## Remaining balance.
+    balance: int[0..10000]
+
+# Ordinary comment, ignored by docs.
+def plain(n: int) -> int:
+    return n
+
+## Withdraw funds from wallet.
+def take_funds(w: Wallet, amt: int) -> int:
+    return w.balance
+
+def main() -> int:
+    w = Wallet(balance = 10)
+    a = take_funds(w, 5)
+    b = plain(mh.inc(a))
+    return b
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: mainURI, LanguageID: "anima", Version: 1, Text: mainSrc},
+	})
+	_ = tc.readDiagnostics()
+
+	// 1. Hover on `take_funds` call (line 18: "    a = take_funds(w, 5)") shows doc comment.
+	hovFn := tc.call("textDocument/hover", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 18, Character: 10},
+	})
+	var fnHover Hover
+	decodeResult(t, hovFn.Result, &fnHover)
+	if !strings.Contains(fnHover.Contents.Value, "Withdraw funds from wallet.") {
+		t.Fatalf("expected doc comment in function hover, got: %q", fnHover.Contents.Value)
+	}
+
+	// 2. Hover on `plain` call (line 19: "    b = plain(mh.inc(a))") must NOT include `# Ordinary comment`.
+	hovPlain := tc.call("textDocument/hover", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 19, Character: 10},
+	})
+	var plainHover Hover
+	decodeResult(t, hovPlain.Result, &plainHover)
+	if strings.Contains(plainHover.Contents.Value, "Ordinary comment") {
+		t.Fatalf("plain # comment must not appear in hover, got: %q", plainHover.Contents.Value)
+	}
+
+	// 3. Hover on imported module alias `mh` (line 19: "    b = plain(mh.inc(a))") shows `##!` module doc.
+	hovMod := tc.call("textDocument/hover", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 19, Character: 15},
+	})
+	var modHover Hover
+	decodeResult(t, hovMod.Result, &modHover)
+	if !strings.Contains(modHover.Contents.Value, "Math helper module.") {
+		t.Fatalf("expected ##! module doc in import hover, got: %q", modHover.Contents.Value)
+	}
+
+	// 4. SignatureHelp inside `take_funds(w, 5)` includes doc comment.
+	sigResp := tc.call("textDocument/signatureHelp", TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: mainURI},
+		Position:     Position{Line: 18, Character: 20},
+	})
+	var sigHelp SignatureHelp
+	decodeResult(t, sigResp.Result, &sigHelp)
+	if len(sigHelp.Signatures) == 0 || !strings.Contains(sigHelp.Signatures[0].Documentation, "Withdraw funds from wallet.") {
+		t.Fatalf("expected doc comment in signatureHelp, got: %+v", sigHelp)
+	}
+}

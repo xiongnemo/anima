@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/vm"
@@ -531,6 +532,105 @@ func cmdLint(args []string) int {
 	}
 	if *denyWarnings && len(all) > 0 {
 		return 1
+	}
+	return 0
+}
+
+func cmdDoc(args []string) int {
+	fs := flag.NewFlagSet("doc", flag.ExitOnError)
+	formatFlag := fs.String("format", "md", "output format: md or json")
+	outPath := fs.String("o", "", "output file (single input) or directory (multiple inputs); default stdout")
+	_ = fs.Parse(args)
+
+	if *formatFlag != "md" && *formatFlag != "json" {
+		fmt.Fprintf(os.Stderr, "doc: unsupported format %q (expected md or json)\n", *formatFlag)
+		return 1
+	}
+
+	files, err := collectAnmFiles(fs.Args(), false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "doc: %v\n", err)
+		return 1
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "doc: no .anm files found")
+		return 1
+	}
+
+	mods := make([]*docgen.ModuleDoc, 0, len(files))
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "doc: read %s: %v\n", f, err)
+			return 1
+		}
+		mod, err := docgen.BuildModuleDoc(f, string(raw))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "doc: parse %s: %v\n", f, err)
+			return 1
+		}
+		mods = append(mods, mod)
+	}
+
+	if *formatFlag == "json" {
+		var payload any = mods
+		if len(mods) == 1 {
+			payload = mods[0]
+		}
+		enc, err := json.MarshalIndent(payload, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "doc: encode json: %v\n", err)
+			return 1
+		}
+		enc = append(enc, '\n')
+		if *outPath == "" {
+			_, _ = os.Stdout.Write(enc)
+			return 0
+		}
+		if err := os.WriteFile(*outPath, enc, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "doc: write %s: %v\n", *outPath, err)
+			return 1
+		}
+		return 0
+	}
+
+	// Markdown output.
+	if *outPath == "" {
+		for i, mod := range mods {
+			if i > 0 {
+				fmt.Println("---")
+				fmt.Println()
+			}
+			fmt.Print(docgen.RenderMarkdown(mod))
+		}
+		return 0
+	}
+
+	if len(mods) == 1 && strings.HasSuffix(strings.ToLower(*outPath), ".md") {
+		if err := os.WriteFile(*outPath, []byte(docgen.RenderMarkdown(mods[0])), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "doc: write %s: %v\n", *outPath, err)
+			return 1
+		}
+		return 0
+	}
+
+	if err := os.MkdirAll(*outPath, 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "doc: mkdir %s: %v\n", *outPath, err)
+		return 1
+	}
+	usedNames := make(map[string]int)
+	for _, mod := range mods {
+		base := mod.Name
+		usedNames[base]++
+		outName := base + ".md"
+		if usedNames[base] > 1 {
+			outName = fmt.Sprintf("%s_%d.md", base, usedNames[base])
+		}
+		dst := filepath.Join(*outPath, outName)
+		if err := os.WriteFile(dst, []byte(docgen.RenderMarkdown(mod)), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "doc: write %s: %v\n", dst, err)
+			return 1
+		}
 	}
 	return 0
 }

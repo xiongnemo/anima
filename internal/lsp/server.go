@@ -519,9 +519,15 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 				}}
 			}
 		}
+		val := fmt.Sprintf("**local module `%s`** (alias `%s`)", imp.RawPath, imp.Alias)
+		if imp.TargetFS != "" {
+			if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil && modSnap.ModuleDoc != "" {
+				val += "\n\n" + modSnap.ModuleDoc
+			}
+		}
 		return &Hover{Contents: MarkupContent{
 			Kind:  "markdown",
-			Value: fmt.Sprintf("**local module `%s`** (alias `%s`)", imp.RawPath, imp.Alias),
+			Value: val,
 		}}
 	}
 

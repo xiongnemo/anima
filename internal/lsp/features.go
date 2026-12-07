@@ -782,9 +782,14 @@ func funcSignatureFromSnapshot(snap *docSnapshot, name string) *SignatureInforma
 				pi = append(pi, ParameterInformation{Label: lbl})
 			}
 			ret := formatTypeExpr(decl.ReturnType)
+			doc := ""
+			if sym, ok := snap.Symbols[decl.Name]; ok {
+				doc = sym.RawDoc
+			}
 			return &SignatureInformation{
-				Label:      fmt.Sprintf("def %s(%s) -> %s", decl.Name, strings.Join(params, ", "), ret),
-				Parameters: pi,
+				Label:         fmt.Sprintf("def %s(%s) -> %s", decl.Name, strings.Join(params, ", "), ret),
+				Documentation: doc,
+				Parameters:    pi,
 			}
 		case *ast.WorkflowDecl:
 			if decl.Name != name {
@@ -798,9 +803,14 @@ func funcSignatureFromSnapshot(snap *docSnapshot, name string) *SignatureInforma
 				pi = append(pi, ParameterInformation{Label: lbl})
 			}
 			ret := formatTypeExpr(decl.ReturnType)
+			doc := ""
+			if sym, ok := snap.Symbols[decl.Name]; ok {
+				doc = sym.RawDoc
+			}
 			return &SignatureInformation{
-				Label:      fmt.Sprintf("workflow %s(%s) -> %s", decl.Name, strings.Join(params, ", "), ret),
-				Parameters: pi,
+				Label:         fmt.Sprintf("workflow %s(%s) -> %s", decl.Name, strings.Join(params, ", "), ret),
+				Documentation: doc,
+				Parameters:    pi,
 			}
 		case *ast.EntityDecl:
 			if decl.Name != name {
@@ -813,9 +823,14 @@ func funcSignatureFromSnapshot(snap *docSnapshot, name string) *SignatureInforma
 				params = append(params, lbl)
 				pi = append(pi, ParameterInformation{Label: lbl})
 			}
+			doc := ""
+			if sym, ok := snap.Symbols[decl.Name]; ok {
+				doc = sym.RawDoc
+			}
 			return &SignatureInformation{
-				Label:      fmt.Sprintf("entity %s(%s)", decl.Name, strings.Join(params, ", ")),
-				Parameters: pi,
+				Label:         fmt.Sprintf("entity %s(%s)", decl.Name, strings.Join(params, ", ")),
+				Documentation: doc,
+				Parameters:    pi,
 			}
 		}
 	}

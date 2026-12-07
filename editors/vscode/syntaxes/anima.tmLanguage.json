@@ -135,6 +135,46 @@
     "comments": {
       "patterns": [
         {
+          "name": "comment.line.documentation.module.anima",
+          "begin": "##!",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.documentation.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "markup.inline.raw.string.markdown.anima",
+              "match": "`[^`]+`"
+            },
+            {
+              "name": "keyword.other.todo.anima",
+              "match": "\\b(TODO|FIXME|XXX|NOTE|HACK)\\b"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.documentation.anima",
+          "begin": "##(?!#)",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.documentation.anima"
+            }
+          },
+          "patterns": [
+            {
+              "name": "markup.inline.raw.string.markdown.anima",
+              "match": "`[^`]+`"
+            },
+            {
+              "name": "keyword.other.todo.anima",
+              "match": "\\b(TODO|FIXME|XXX|NOTE|HACK)\\b"
+            }
+          ]
+        },
+        {
           "name": "comment.line.number-sign.anima",
           "begin": "#",
           "end": "$",

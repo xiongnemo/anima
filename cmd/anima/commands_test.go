@@ -354,3 +354,59 @@ func TestCmdLint(t *testing.T) {
 		t.Fatalf("expected JSON output with W001 & W002, got code=%d out=%s", code, out)
 	}
 }
+
+func TestCmdDoc(t *testing.T) {
+	dir := t.TempDir()
+	src := `##! Ledger module docs.
+
+## Account balance entity.
+entity Account:
+    ## Current balance in cents.
+    balance: int[0..10000]
+
+# Plain comment, not a doc comment.
+def helper() -> int:
+    return 1
+
+## Deposit funds.
+def deposit(acc: Account, amt: int) -> int:
+    requires: amt > 0
+    return acc.balance + amt
+`
+	f1 := filepath.Join(dir, "ledger.anm")
+	if err := os.WriteFile(f1, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var code int
+	mdOut := captureStdout(t, func() {
+		code = cmdDoc([]string{f1})
+	})
+	if code != 0 {
+		t.Fatalf("cmdDoc markdown failed: code=%d out=%s", code, mdOut)
+	}
+	for _, want := range []string{"Ledger module docs.", "Account balance entity.", "Current balance in cents.", "Deposit funds."} {
+		if !strings.Contains(mdOut, want) {
+			t.Fatalf("expected %q in markdown doc output:\n%s", want, mdOut)
+		}
+	}
+	if strings.Contains(mdOut, "Plain comment, not a doc comment.") {
+		t.Fatalf("plain comment must not appear in doc output:\n%s", mdOut)
+	}
+
+	jsonOut := captureStdout(t, func() {
+		code = cmdDoc([]string{"--format", "json", f1})
+	})
+	if code != 0 || !strings.Contains(jsonOut, `"module_doc": "Ledger module docs."`) || !strings.Contains(jsonOut, `"Deposit funds."`) {
+		t.Fatalf("cmdDoc json failed: code=%d out=%s", code, jsonOut)
+	}
+
+	outFile := filepath.Join(dir, "out.md")
+	if code := cmdDoc([]string{"-o", outFile, f1}); code != 0 {
+		t.Fatalf("cmdDoc -o file failed: code=%d", code)
+	}
+	written, err := os.ReadFile(outFile)
+	if err != nil || !strings.Contains(string(written), "Deposit funds.") {
+		t.Fatalf("expected doc written to %s, err=%v content=%q", outFile, err, string(written))
+	}
+}

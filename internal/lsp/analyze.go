@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/parser"
@@ -27,6 +28,7 @@ type symbolEntry struct {
 	Kind       int
 	Detail     string
 	Doc        string
+	RawDoc     string
 	URI        string
 	Span       ast.Span
 	Children   []symbolEntry
@@ -63,6 +65,7 @@ type docSnapshot struct {
 	Path         string
 	Text         string
 	Lines        []string
+	ModuleDoc    string
 	Program      *ast.Program
 	Info         *sema.ProgramInfo
 	LintFindings []lint.Finding
@@ -448,7 +451,22 @@ func collectDistDiagnostics(snap *docSnapshot, rep *dist.Report) {
 
 func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath string) {
 	baseDir := filepath.Dir(filePath)
+	docIdx := docgen.Extract(snap.Text)
+	snap.ModuleDoc = docIdx.ModuleDoc
+	attachDoc := func(e *symbolEntry) {
+		if e.RawDoc == "" && e.Span.Line > 0 {
+			e.RawDoc = docIdx.DocForLine(e.Span.Line)
+		}
+		if e.RawDoc != "" {
+			if e.Doc != "" {
+				e.Doc += "\n\n" + e.RawDoc
+			} else {
+				e.Doc = e.RawDoc
+			}
+		}
+	}
 	addSym := func(e symbolEntry) {
+		attachDoc(&e)
 		snap.Outline = append(snap.Outline, e)
 		if _, exists := snap.Symbols[e.Name]; !exists {
 			snap.SymbolOrder = append(snap.SymbolOrder, e.Name)
@@ -530,6 +548,7 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 					URI:      uri,
 					Span:     f.Span,
 				}
+				attachDoc(&me)
 				members[f.Name] = me
 				children = append(children, me)
 			}
@@ -544,6 +563,7 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 					URI:      uri,
 					Span:     r.Span,
 				}
+				attachDoc(&me)
 				members[r.Name] = me
 				children = append(children, me)
 			}

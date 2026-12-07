@@ -47,6 +47,8 @@ func main() {
 		code = cmdFmt(args)
 	case "lint":
 		code = cmdLint(args)
+	case "doc":
+		code = cmdDoc(args)
 	case "test":
 		code = cmdTest(args)
 	case "disasm":
@@ -85,6 +87,7 @@ Usage:
   anima init    [--force] [dir]
   anima fmt     [--check] [--stdout] [path...]
   anima lint    [--json] [--deny-warnings] [path...]
+  anima doc     [--format md|json] [-o out_path] [path...]
   anima test    [-v] [--filter substr] [--seed N] [path...]
   anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
   anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
