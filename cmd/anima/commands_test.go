@@ -409,4 +409,32 @@ def deposit(acc: Account, amt: int) -> int:
 	if err != nil || !strings.Contains(string(written), "Deposit funds.") {
 		t.Fatalf("expected doc written to %s, err=%v content=%q", outFile, err, string(written))
 	}
+
+	// Directory output with colliding basenames (`a/api.anm`, `b/api.anm`, `c/api_2.anm`)
+	// must produce 3 distinct .md files without silently overwriting any module.
+	multiDir := filepath.Join(dir, "multi")
+	for _, sub := range []struct{ rel, doc string }{
+		{"a/api.anm", "##! Module A\ndef f() -> int:\n    return 1\n"},
+		{"b/api.anm", "##! Module B\ndef g() -> int:\n    return 2\n"},
+		{"c/api_2.anm", "##! Module C\ndef h() -> int:\n    return 3\n"},
+	} {
+		p := filepath.Join(multiDir, sub.rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(sub.doc), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outDir := filepath.Join(dir, "docs_out")
+	if code := cmdDoc([]string{"-o", outDir, multiDir}); code != 0 {
+		t.Fatalf("cmdDoc -o dir failed: code=%d", code)
+	}
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 distinct doc files without overwrite, got %d: %+v", len(entries), entries)
+	}
 }

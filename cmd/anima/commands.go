@@ -618,14 +618,14 @@ func cmdDoc(args []string) int {
 		fmt.Fprintf(os.Stderr, "doc: mkdir %s: %v\n", *outPath, err)
 		return 1
 	}
-	usedNames := make(map[string]int)
+	usedOutNames := make(map[string]bool)
 	for _, mod := range mods {
 		base := mod.Name
-		usedNames[base]++
 		outName := base + ".md"
-		if usedNames[base] > 1 {
-			outName = fmt.Sprintf("%s_%d.md", base, usedNames[base])
+		for n := 2; usedOutNames[outName]; n++ {
+			outName = fmt.Sprintf("%s_%d.md", base, n)
 		}
+		usedOutNames[outName] = true
 		dst := filepath.Join(*outPath, outName)
 		if err := os.WriteFile(dst, []byte(docgen.RenderMarkdown(mod)), 0o644); err != nil {
 			fmt.Fprintf(os.Stderr, "doc: write %s: %v\n", dst, err)
