@@ -2,6 +2,8 @@ package sema
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
 )
@@ -362,5 +364,109 @@ func (s stdSig) takes() string {
 	if s.timeout {
 		out += " and timeout_ms"
 	}
+	return out
+}
+
+// StdMemberSig describes an exported standard-library function or handle method
+// for tooling such as LSP completion, hover, and signature help.
+type StdMemberSig struct {
+	Name   string
+	Params []string
+	Label  string // e.g. "listen_tcp(host: str, port: int[0..65535])"
+}
+
+func formatStdParam(p stdParam) string {
+	var ty string
+	switch p.kind {
+	case argInt:
+		if p.ranged {
+			ty = fmt.Sprintf("int[%d..%d]", p.lo, p.hi)
+		} else {
+			ty = "int"
+		}
+	case argStr:
+		ty = "str"
+	case argList:
+		ty = "list"
+	case argFn0:
+		ty = "fn()"
+	case argFn1:
+		ty = "fn(x)"
+	case argElem:
+		ty = "T"
+	case argView:
+		ty = "ByteView"
+	default:
+		ty = "any"
+	}
+	name := p.name
+	if p.opt {
+		name += "?"
+	}
+	return fmt.Sprintf("%s: %s", name, ty)
+}
+
+// StdlibMemberSigs returns sorted member signatures for a standard module path
+// (e.g. "std.io", "std.socket", "std.fp") or handle type name (e.g. "sock.TcpStream",
+// "bytes.ByteView").
+func StdlibMemberSigs(prefix string) []StdMemberSig {
+	if prefix == "std.fp" {
+		names := make([]string, 0, len(stageShapes))
+		for k := range stageShapes {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		out := make([]StdMemberSig, 0, len(names))
+		for _, name := range names {
+			var params []string
+			switch name {
+			case "map", "filter", "flat_map", "find", "any", "all":
+				params = []string{"f: fn(x)", "xs?: list"}
+			case "fold":
+				params = []string{"init: any", "f: fn(acc, x)", "xs?: list"}
+			case "take", "drop":
+				params = []string{"n: int", "xs?: list"}
+			case "zip":
+				params = []string{"other: list", "xs?: list"}
+			case "unwrap_or":
+				params = []string{"default: any", "opt?: Option|Result"}
+			case "and_then":
+				params = []string{"f: fn(x)", "opt?: Option|Result"}
+			default:
+				params = []string{"xs?: list"}
+			}
+			out = append(out, StdMemberSig{
+				Name:   name,
+				Params: params,
+				Label:  fmt.Sprintf("%s(%s)", name, strings.Join(params, ", ")),
+			})
+		}
+		return out
+	}
+
+	want := prefix + "."
+	var out []StdMemberSig
+	for key, s := range stdSigs {
+		if !strings.HasPrefix(key, want) {
+			continue
+		}
+		name := strings.TrimPrefix(key, want)
+		if strings.Contains(name, ".") {
+			continue
+		}
+		params := make([]string, 0, len(s.params)+1)
+		for _, p := range s.params {
+			params = append(params, formatStdParam(p))
+		}
+		if s.timeout {
+			params = append(params, "timeout_ms: int[1..300000]")
+		}
+		out = append(out, StdMemberSig{
+			Name:   name,
+			Params: params,
+			Label:  fmt.Sprintf("%s(%s)", name, strings.Join(params, ", ")),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }

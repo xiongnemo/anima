@@ -138,6 +138,7 @@ class AnimaLSPClient {
             : vscode.DiagnosticSeverity.Error;
         const vd = new vscode.Diagnostic(range, d.message, sev);
         vd.source = d.source || 'anima';
+        if (d.code) vd.code = d.code;
         return vd;
       });
       diagCollection.set(uri, diags);
@@ -203,6 +204,7 @@ function toVSCodeCompletionKind(k) {
     7: vscode.CompletionItemKind.Class,
     9: vscode.CompletionItemKind.Module,
     14: vscode.CompletionItemKind.Keyword,
+    15: vscode.CompletionItemKind.Snippet,
     22: vscode.CompletionItemKind.Struct,
   };
   return map[k] || vscode.CompletionItemKind.Text;
@@ -351,12 +353,22 @@ function activate(context) {
       if (doc.languageId === 'anima' && client && client.ready) client.didOpen(doc);
     }),
     vscode.workspace.onDidChangeTextDocument((ev) => {
-      if (ev.document.languageId === 'anima' && client && client.ready) client.didChange(ev.document);
+      if (ev.document.languageId !== 'anima' || !client || !client.ready) return;
+      const key = ev.document.uri.toString();
+      if (changeTimers.has(key)) clearTimeout(changeTimers.get(key).timer);
+      const docRef = ev.document;
+      const timer = setTimeout(() => {
+        changeTimers.delete(key);
+        if (client && client.ready) client.didChange(docRef);
+      }, 180);
+      changeTimers.set(key, { timer, doc: docRef });
     }),
     vscode.workspace.onDidSaveTextDocument((doc) => {
+      clearPendingChange(doc.uri.toString());
       if (doc.languageId === 'anima' && client && client.ready) client.didSave(doc);
     }),
     vscode.workspace.onDidCloseTextDocument((doc) => {
+      clearPendingChange(doc.uri.toString());
       if (doc.languageId === 'anima' && client && client.ready) client.didClose(doc);
     })
   );
@@ -365,6 +377,7 @@ function activate(context) {
     vscode.languages.registerHoverProvider('anima', {
       async provideHover(doc, pos) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/hover', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -377,6 +390,7 @@ function activate(context) {
     vscode.languages.registerDefinitionProvider('anima', {
       async provideDefinition(doc, pos) {
         if (!client || !client.ready) return null;
+        flushPendingChange(doc);
         const res = await client.request('textDocument/definition', {
           textDocument: { uri: doc.uri.toString() },
           position: { line: pos.line, character: pos.character },
@@ -394,6 +408,7 @@ function activate(context) {
     vscode.languages.registerDocumentSymbolProvider('anima', {
       async provideDocumentSymbols(doc) {
         if (!client || !client.ready) return [];
+        flushPendingChange(doc);
         const res = await client.request('textDocument/documentSymbol', {
           textDocument: { uri: doc.uri.toString() },
         });
@@ -405,6 +420,7 @@ function activate(context) {
       {
         async provideCompletionItems(doc, pos) {
           if (!client || !client.ready) return [];
+          flushPendingChange(doc);
           const res = await client.request('textDocument/completion', {
             textDocument: { uri: doc.uri.toString() },
             position: { line: pos.line, character: pos.character },
@@ -414,16 +430,242 @@ function activate(context) {
             const ci = new vscode.CompletionItem(it.label, toVSCodeCompletionKind(it.kind));
             if (it.detail) ci.detail = it.detail;
             if (it.documentation) ci.documentation = new vscode.MarkdownString(it.documentation);
+            if (it.sortText) ci.sortText = it.sortText;
+            if (it.insertText) {
+              ci.insertText =
+                it.insertTextFormat === 2
+                  ? new vscode.SnippetString(it.insertText)
+                  : it.insertText;
+            }
             return ci;
           });
         },
       },
       '.'
-    )
+    ),
+    vscode.languages.registerSignatureHelpProvider(
+      'anima',
+      {
+        async provideSignatureHelp(doc, pos) {
+          if (!client || !client.ready) return null;
+          flushPendingChange(doc);
+          const res = await client.request('textDocument/signatureHelp', {
+            textDocument: { uri: doc.uri.toString() },
+            position: { line: pos.line, character: pos.character },
+          });
+          if (!res || !Array.isArray(res.signatures) || res.signatures.length === 0) return null;
+          const help = new vscode.SignatureHelp();
+          help.activeSignature = res.activeSignature || 0;
+          help.activeParameter = res.activeParameter || 0;
+          help.signatures = res.signatures.map((s) => {
+            const si = new vscode.SignatureInformation(
+              s.label,
+              s.documentation ? new vscode.MarkdownString(s.documentation) : undefined
+            );
+            si.parameters = (s.parameters || []).map((p) => new vscode.ParameterInformation(p.label));
+            return si;
+          });
+          return help;
+        },
+      },
+      '(',
+      ','
+    ),
+    vscode.languages.registerDocumentFormattingEditProvider('anima', {
+      async provideDocumentFormattingEdits(doc, options) {
+        if (!client || !client.ready) return [];
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/formatting', {
+          textDocument: { uri: doc.uri.toString() },
+          options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((ed) => new vscode.TextEdit(toVSCodeRange(ed.range), ed.newText));
+      },
+    }),
+    vscode.languages.registerCodeActionsProvider(
+      'anima',
+      {
+        async provideCodeActions(doc, range, ctx) {
+          if (!client || !client.ready) return [];
+          flushPendingChange(doc);
+          const res = await client.request('textDocument/codeAction', {
+            textDocument: { uri: doc.uri.toString() },
+            range: fromVSCodeRange(range),
+            context: {
+              diagnostics: (ctx.diagnostics || []).map((d) => ({
+                range: fromVSCodeRange(d.range),
+                severity: d.severity + 1,
+                code: typeof d.code === 'string' ? d.code : '',
+                source: d.source || '',
+                message: d.message,
+              })),
+            },
+          });
+          if (!Array.isArray(res)) return [];
+          return res.map((a) => {
+            const ca = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
+            ca.isPreferred = Boolean(a.isPreferred);
+            if (a.edit && a.edit.changes) {
+              ca.edit = toVSCodeWorkspaceEdit(a.edit);
+            }
+            return ca;
+          });
+        },
+      },
+      { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+    ),
+    vscode.languages.registerReferenceProvider('anima', {
+      async provideReferences(doc, pos, ctx) {
+        if (!client || !client.ready) return [];
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/references', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          context: { includeDeclaration: Boolean(ctx.includeDeclaration) },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((loc) => new vscode.Location(vscode.Uri.parse(loc.uri), toVSCodeRange(loc.range)));
+      },
+    }),
+    vscode.languages.registerRenameProvider('anima', {
+      async prepareRename(doc, pos) {
+        if (!client || !client.ready) return null;
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/prepareRename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!res || !res.range) return null;
+        return { range: toVSCodeRange(res.range), placeholder: res.placeholder || '' };
+      },
+      async provideRenameEdits(doc, pos, newName) {
+        if (!client || !client.ready) return null;
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/rename', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+          newName,
+        });
+        if (!res || !res.changes) return null;
+        return toVSCodeWorkspaceEdit(res);
+      },
+    }),
+    vscode.languages.registerDocumentHighlightProvider('anima', {
+      async provideDocumentHighlights(doc, pos) {
+        if (!client || !client.ready) return [];
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/documentHighlight', {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: pos.line, character: pos.character },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((h) => new vscode.DocumentHighlight(toVSCodeRange(h.range)));
+      },
+    }),
+    vscode.languages.registerInlayHintsProvider('anima', {
+      async provideInlayHints(doc, range) {
+        if (!client || !client.ready) return [];
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/inlayHint', {
+          textDocument: { uri: doc.uri.toString() },
+          range: fromVSCodeRange(range),
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((h) => {
+          const ih = new vscode.InlayHint(
+            new vscode.Position(h.position.line, h.position.character),
+            h.label,
+            h.kind === 2 ? vscode.InlayHintKind.Parameter : vscode.InlayHintKind.Type
+          );
+          ih.paddingLeft = Boolean(h.paddingLeft);
+          return ih;
+        });
+      },
+    }),
+    vscode.languages.registerFoldingRangeProvider('anima', {
+      async provideFoldingRanges(doc) {
+        if (!client || !client.ready) return [];
+        flushPendingChange(doc);
+        const res = await client.request('textDocument/foldingRange', {
+          textDocument: { uri: doc.uri.toString() },
+        });
+        if (!Array.isArray(res)) return [];
+        return res.map((r) => {
+          const kind =
+            r.kind === 'comment'
+              ? vscode.FoldingRangeKind.Comment
+              : vscode.FoldingRangeKind.Region;
+          return new vscode.FoldingRange(r.startLine, r.endLine, kind);
+        });
+      },
+    }),
+    vscode.languages.registerWorkspaceSymbolProvider({
+      async provideWorkspaceSymbols(query) {
+        if (!client || !client.ready) return [];
+        const res = await client.request('workspace/symbol', { query: query || '' });
+        if (!Array.isArray(res)) return [];
+        return res.map(
+          (s) =>
+            new vscode.SymbolInformation(
+              s.name,
+              toVSCodeSymbolKind(s.kind),
+              '',
+              new vscode.Location(vscode.Uri.parse(s.location.uri), toVSCodeRange(s.location.range))
+            )
+        );
+      },
+    })
   );
 }
 
+const changeTimers = new Map();
+
+function clearPendingChange(key) {
+  if (changeTimers.has(key)) {
+    clearTimeout(changeTimers.get(key).timer);
+    changeTimers.delete(key);
+  }
+}
+
+function flushPendingChange(doc) {
+  if (!doc || !client || !client.ready) return;
+  const key = doc.uri.toString();
+  if (changeTimers.has(key)) {
+    clearTimeout(changeTimers.get(key).timer);
+    changeTimers.delete(key);
+    client.didChange(doc);
+  }
+}
+
+function toVSCodeRange(r) {
+  return new vscode.Range(
+    new vscode.Position(r.start.line, r.start.character),
+    new vscode.Position(r.end.line, r.end.character)
+  );
+}
+
+function fromVSCodeRange(r) {
+  return {
+    start: { line: r.start.line, character: r.start.character },
+    end: { line: r.end.line, character: r.end.character },
+  };
+}
+
+function toVSCodeWorkspaceEdit(edit) {
+  const we = new vscode.WorkspaceEdit();
+  for (const [uriStr, edits] of Object.entries(edit.changes || {})) {
+    const uri = vscode.Uri.parse(uriStr);
+    for (const ed of edits) {
+      we.replace(uri, toVSCodeRange(ed.range), ed.newText);
+    }
+  }
+  return we;
+}
+
 function deactivate() {
+  for (const entry of changeTimers.values()) clearTimeout(entry.timer);
+  changeTimers.clear();
   if (client) {
     client.stop();
     client = null;
