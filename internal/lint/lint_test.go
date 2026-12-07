@@ -219,6 +219,37 @@ def main() -> int:
 `,
 			wantCode: "W004",
 		},
+		{
+			name: "W002 local read only by ensures postcondition is not unused",
+			src: `def f(x: int) -> int:
+    ensures: y == x + 1
+    y = x + 1
+    return x + 1
+`,
+			absent: "W002",
+		},
+		{
+			name: "W001 import alias colliding with enclosing function name is still credited",
+			src: `import std.io as io
+
+def io() -> int:
+    io.write("hi")
+    return 0
+
+def main() -> int:
+    return io()
+`,
+			absent: "W001",
+		},
+		{
+			name: "W003 qualified workflow/variant import alias does not hide unused parameter",
+			src: `import "./flows.anm" as fl
+
+def f(fl: int) -> int:
+    return run_workflow fl.Job(1)
+`,
+			wantCode: "W003",
+		},
 	}
 
 	for _, tc := range tests {
