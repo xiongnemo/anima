@@ -647,4 +647,30 @@ def keep(tl: tl.Item) -> tl.Item:
 	if len(typeEdit.Changes[typeUseURI]) != 3 {
 		t.Fatalf("expected 3 type-annotation edits in typeuse.anm (param type + return type + local type), got %+v", typeEdit.Changes[typeUseURI])
 	}
+
+	// 9. Inline match arm binding a top-level function name must NOT hide calls in sibling match arms.
+	matchPath := filepath.Join(tmp, "match_inline.anm")
+	matchURI := PathToURI(matchPath)
+	matchSrc := `def item(x: int) -> int:
+    return x + 1
+
+def dispatch(opt: Option[int]) -> int:
+    match opt:
+        Some(item) -> return item + 1
+        None -> return item(0)
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: matchURI, LanguageID: "anima", Version: 1, Text: matchSrc},
+	})
+	_ = tc.readDiagnostics()
+	matchRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: matchURI},
+		Position:     Position{Line: 0, Character: 5},
+		NewName:      "inc",
+	})
+	var matchEdit WorkspaceEdit
+	decodeResult(t, matchRen.Result, &matchEdit)
+	if len(matchEdit.Changes[matchURI]) != 2 {
+		t.Fatalf("expected 2 edits for item (decl + None arm's item(0)), got %+v", matchEdit.Changes[matchURI])
+	}
 }

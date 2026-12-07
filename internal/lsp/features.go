@@ -1608,8 +1608,20 @@ func collectShadowSpansInStmts(stmts []ast.Stmt, lines []string, ident string, b
 				collectShadowSpansInStmts(s.Body, lines, ident, wEnd, out)
 			}
 		case *ast.MatchStmt:
-			for _, arm := range s.Arms {
-				armEnd := bodyBlockEndLine1(lines, arm.Body, blockEnd)
+			for j, arm := range s.Arms {
+				armLimit := blockEnd
+				if j+1 < len(s.Arms) && s.Arms[j+1].Span.Line > 0 && s.Arms[j+1].Span.Line-1 < armLimit {
+					armLimit = s.Arms[j+1].Span.Line - 1
+				}
+				armEnd := 0
+				if len(arm.Body) > 0 && arm.Body[0].GetSpan().Line == arm.Span.Line {
+					armEnd = stmtsMaxLine(arm.Body)
+					if armEnd < arm.Span.Line {
+						armEnd = arm.Span.Line
+					}
+				} else {
+					armEnd = bodyBlockEndLine1(lines, arm.Body, armLimit)
+				}
 				if patternBindsIdent(arm.Pattern, ident) && arm.Span.Line > 0 {
 					endL := armEnd
 					if endL < arm.Span.Line {
