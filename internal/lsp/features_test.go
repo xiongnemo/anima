@@ -552,6 +552,12 @@ def use_param(lib: Box) -> int:
 	})
 	var shRefs []Location
 	decodeResult(t, shRefsMsg.Result, &shRefs)
+	for _, loc := range shRefs {
+		if loc.URI == libURI {
+			t.Fatalf("expected shadowed parameter `lib.helper` not to resolve to imported lib.anm, got %+v", shRefs)
+		}
+	}
+
 	// 7. Multiline `for` header, branch-scoped shadowing, and RHS/iterable references before rebinding.
 	scopePath := filepath.Join(tmp, "scope_edges.anm")
 	scopeURI := PathToURI(scopePath)
@@ -603,5 +609,42 @@ def test_edges(xs: list[int], flag: bool) -> int:
 	}
 	if scopeCount != 2 {
 		t.Fatalf("expected 2 references to lib.helper in scope_edges.anm (RHS of rebind + post-if), got %d: %+v", scopeCount, edgeRefs)
+	}
+
+	// 8. Parameter sharing an import alias must NOT hide qualified type annotations (`lib.Item`) inside the function.
+	typeLibPath := filepath.Join(tmp, "typelib.anm")
+	typeLibURI := PathToURI(typeLibPath)
+	typeLibSrc := `entity Item:
+    v: int
+`
+	if err := os.WriteFile(typeLibPath, []byte(typeLibSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: typeLibURI, LanguageID: "anima", Version: 1, Text: typeLibSrc},
+	})
+	_ = tc.readDiagnostics()
+
+	typeUsePath := filepath.Join(tmp, "typeuse.anm")
+	typeUseURI := PathToURI(typeUsePath)
+	typeUseSrc := `import "./typelib.anm" as tl
+
+def keep(tl: tl.Item) -> tl.Item:
+    copy: tl.Item = tl
+    return copy
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
+		TextDocument: TextDocumentItem{URI: typeUseURI, LanguageID: "anima", Version: 1, Text: typeUseSrc},
+	})
+	_ = tc.readDiagnostics()
+	typeRen := tc.call("textDocument/rename", RenameParams{
+		TextDocument: TextDocumentIdentifier{URI: typeLibURI},
+		Position:     Position{Line: 0, Character: 8},
+		NewName:      "Entry",
+	})
+	var typeEdit WorkspaceEdit
+	decodeResult(t, typeRen.Result, &typeEdit)
+	if len(typeEdit.Changes[typeUseURI]) != 3 {
+		t.Fatalf("expected 3 type-annotation edits in typeuse.anm (param type + return type + local type), got %+v", typeEdit.Changes[typeUseURI])
 	}
 }

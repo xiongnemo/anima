@@ -1119,6 +1119,7 @@ type identSearchOpts struct {
 	skipMemberAccess bool      // skip `.ident`
 	skipNamedArg     bool      // skip `ident = ...` inside `(...)`
 	requireAlias     string    // only match `<alias>.ident`
+	declIsType       bool      // target declaration is a type (type annotations are never shadowed by value locals)
 	shadowedRanges   []posSpan // skip occurrences inside these 1-based posSpans
 }
 
@@ -1335,6 +1336,36 @@ func findIdentRangesInFStr(filePath, rawLine string, line0, fstrByteStart int, i
 	return out
 }
 
+// isTypeAnnotationPos reports whether the identifier token at aliasIdx sits in a
+// type-annotation position (after `->` or `<ident>:` or inside generic `[...]`),
+// where local value bindings never shadow import aliases.
+func isTypeAnnotationPos(toks []lexer.Token, aliasIdx int) bool {
+	if aliasIdx <= 0 || aliasIdx >= len(toks) {
+		return false
+	}
+	bracketDepth := 0
+	for k := aliasIdx - 1; k >= 0; k-- {
+		tk := toks[k]
+		switch tk.Kind {
+		case lexer.TokArrow:
+			return true
+		case lexer.TokColon:
+			return k > 0 && toks[k-1].Kind == lexer.TokIdent
+		case lexer.TokRBracket:
+			bracketDepth++
+		case lexer.TokLBracket:
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case lexer.TokComma, lexer.TokIdent, lexer.TokDot:
+			// Part of enclosing generic type args like `map[str, lib.Box]`.
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) []Range {
 	toks, err := lexer.Lex(filePath, src)
 	if err != nil {
@@ -1358,20 +1389,25 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		if opts.maxLine1 > 0 && tok.Span.Line > opts.maxLine1 {
 			continue
 		}
-		if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
-			continue
-		}
 		line0 := tok.Span.Line - 1
 		if line0 < 0 || line0 >= len(lines) {
 			continue
 		}
 		rawLine := lines[line0]
 		if tok.Kind == lexer.TokFStr {
+			if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
+				continue
+			}
 			out = append(out, findIdentRangesInFStr(filePath, rawLine, line0, tok.Span.Col-1, ident, opts)...)
 			continue
 		}
 		if !tokenMatchesIdentFilter(toks, i, ident, parenDepth, opts) {
 			continue
+		}
+		if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
+			if !(opts.requireAlias != "" && opts.declIsType && i >= 2 && isTypeAnnotationPos(toks, i-2)) {
+				continue
+			}
 		}
 		byteStart := tok.Span.Col - 1
 		byteEnd := byteStart + len(ident)
@@ -1754,6 +1790,11 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 	rootURI := s.rootURI
 	s.mu.Unlock()
 
+	declIsType := false
+	if sym, ok := declSnap.Symbols[word]; ok && sym.Kind != SymbolKindFunction {
+		declIsType = true
+	}
+
 	for _, doc := range openDocs {
 		if sameFile(doc.Path, declSnap.Path) {
 			continue
@@ -1764,6 +1805,7 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 		if alias := importAliasForTarget(doc.Imports, declSnap.Path); alias != "" {
 			for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{
 				requireAlias:   alias,
+				declIsType:     declIsType,
 				shadowedRanges: shadowedLineSpansForTopLevel(doc, alias),
 			}) {
 				locs = append(locs, Location{URI: doc.URI, Range: r})
