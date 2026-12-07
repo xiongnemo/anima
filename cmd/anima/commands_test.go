@@ -321,3 +321,36 @@ model FS:
 		}
 	}
 }
+
+func TestCmdLint(t *testing.T) {
+	dir := t.TempDir()
+	cleanPath := filepath.Join(dir, "clean.anm")
+	if err := os.WriteFile(cleanPath, []byte("def main() -> int:\n    return 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	out := captureStdout(t, func() {
+		code = cmdLint([]string{"--deny-warnings", cleanPath})
+	})
+	if code != 0 || !strings.Contains(out, "clean") {
+		t.Fatalf("clean lint failed: code=%d out=%s", code, out)
+	}
+
+	dirtyPath := filepath.Join(dir, "dirty.anm")
+	if err := os.WriteFile(dirtyPath, []byte("import std.io as io\n\ndef main() -> int:\n    x = 1\n    return 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out = captureStdout(t, func() {
+		code = cmdLint([]string{"--deny-warnings", dirtyPath})
+	})
+	if code == 0 || !strings.Contains(out, "W001") || !strings.Contains(out, "W002") {
+		t.Fatalf("expected non-zero exit with W001 & W002, got code=%d out=%s", code, out)
+	}
+
+	out = captureStdout(t, func() {
+		code = cmdLint([]string{"--json", dirtyPath})
+	})
+	if code != 0 || !strings.Contains(out, `"code": "W001"`) || !strings.Contains(out, `"code": "W002"`) {
+		t.Fatalf("expected JSON output with W001 & W002, got code=%d out=%s", code, out)
+	}
+}
