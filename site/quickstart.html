@@ -122,7 +122,10 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
         <p>Create a file named <code>hello.anm</code>. Every executable Anima program starts at <code>def main() -&gt; int:</code> and uses 4-space indentation.</p>
-<pre><code class="language-anima">def main() -&gt; int:  # program entry point; returns the exit status
+<pre><code class="language-anima">##! Minimal Hello World program.
+
+## Program entry point; returns exit status `0`.
+def main() -&gt; int:  # program entry point; returns the exit status
     print("Hello, Anima!")  # print a line to stdout
     return 0  # exit status 0 means success</code></pre>
 
@@ -145,8 +148,10 @@ anima build -o hello hello.anm
 ./hello</code></pre>
 
         <p>Passing CLI arguments and formatting strings with <code>f"..."</code> (save as <code>greet.anm</code>):</p>
-<pre><code class="language-anima">import std.cli as cli  # import the command-line module as `cli`
+<pre><code class="language-anima">##! CLI greeter demonstrating `std.cli` and f-strings.
+import std.cli as cli  # import the command-line module as `cli`
 
+## Build a formatted greeting for `name`.
 def greet(name: str) -&gt; str:  # a pure function that builds a greeting
     return f"Hello, {name}!"  # f-string: {name} is replaced by the argument
 
@@ -168,13 +173,17 @@ def main() -&gt; int:  # program entry point
       <section id="contracts" class="section-block">
         <h2>3. Contracts &amp; Refinement Types (SPARK Kernel)</h2>
         <p>In Anima, numeric ranges (<code>int[lo..hi]</code>), entity invariants, preconditions (<code>requires</code>), and postconditions (<code>ensures</code> with <code>old(...)</code>) are proved statically by the built-in SMT solver—not deferred to runtime panics.</p>
-<pre><code class="language-anima">type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
+<pre><code class="language-anima">##! Bank account escrow proved by SPARK + AnimaSMT.
 
+type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
+
+## Account holding spendable balance and reserved escrow.
 entity Account:  # UML entity (class) holding an account's money
     balance: Money  # spendable balance
     escrow:  Money  # money reserved in escrow
     invariant: balance + escrow &lt;= 1_000_000  # class invariant: the total never exceeds the cap
 
+## Move `amt` into escrow while conserving `balance + escrow`.
 def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt from balance to escrow; mut = may modify acc
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: total money is conserved
     if acc.balance &gt;= amt:  # only lock if there is enough balance
@@ -200,11 +209,15 @@ anima run account.anm
       <section id="pipelines" class="section-block">
         <h2>4. Error Handling, Pattern Matching &amp; Pipelines</h2>
         <p>Anima combines a procedural core with algebraic types (<code>Result[T, E]</code>, <code>Option[T]</code>), exhaustive <code>match</code>, and total-terminating <code>|&gt;</code> pipelines whose element and length bounds propagate through SPARK.</p>
-<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # division that cannot crash: returns Ok or Err
+<pre><code class="language-anima">##! Safe division and functional pipeline example.
+
+## Divide `a` by `b`, returning `Err` instead of panicking on zero.
+def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # division that cannot crash: returns Ok or Err
     if b == 0:  # guard against dividing by zero
         return Err("division by zero")  # return the error case
     return Ok(a / b)  # return the quotient wrapped in Ok
 
+## Sum doubled positive values in `xs`.
 def total_positive(xs: list[int[0..100]]) -&gt; int:  # sum of doubled positive values
     requires: len(xs) &lt;= 100  # precondition: at most 100 elements (keeps the sum bounded)
     return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()  # pipeline: keep x &gt; 0, double each, add them up
@@ -223,7 +236,10 @@ def main() -&gt; int:  # program entry point
       <section id="concurrency" class="section-block">
         <h2>5. Concurrency &amp; State Machines (FSP / LTS Kernel)</h2>
         <p>Model concurrent components as <code>machine</code> processes, state safety rules with <code>property</code>, and compose them in a <code>system</code> block to prove deadlock freedom, safety, fair progress, and temporal properties (<code>ltl: always</code>).</p>
-<pre><code class="language-anima">machine Worker:  # FSP/LTS process: a worker
+<pre><code class="language-anima">##! Mutual exclusion model checked by FSP/LTS.
+
+## Worker process that acquires and releases the shared lock.
+machine Worker:  # FSP/LTS process: a worker
     state Idle:  # initial state: not holding the lock
         on acquire -&gt; Busy  # event acquire moves it to Busy
     state Busy:  # holding the lock
@@ -261,13 +277,17 @@ def main() -&gt; int:  # program entry point
       <section id="workflows" class="section-block">
         <h2>6. Sound Workflows (Petri / WF-Net Kernel)</h2>
         <p>Multi-step business or orchestration logic can be declared as a <code>workflow</code>. The Petri/WF-Net kernel proves boundedness, 1-safety, proper completion, and zero dead transitions before you execute it with <code>run_workflow</code>.</p>
-<pre><code class="language-anima">type Money = int[0..100_000]  # refinement type for amounts
+<pre><code class="language-anima">##! Order fulfillment workflow verified by Petri / WF-Net.
 
+type Money = int[0..100_000]  # refinement type for amounts
+
+## Customer order tracking payment and shipment state.
 entity Order:  # UML entity for an order
     amount: Money  # order total
     paid: bool  # has it been charged?
     shipped: bool  # has it been shipped?
 
+## Charge and ship an order; proved sound and 1-safe.
 workflow ProcessOrder(mut ord: Order) -&gt; bool:  # Petri/WF-Net workflow that processes one order
     verify: sound, 1_safe  # prove: always completes, at most one token per place
 
@@ -301,7 +321,7 @@ def main() -&gt; int:  # program entry point
       <section id="alloy" class="section-block">
         <h2>7. Bounded Relational Models (Alloy / Kodkod Kernel)</h2>
         <p>The fourth kernel verifies structural and relational invariants (trees, RBAC policies, ownership graphs) declared in a <code>model</code> block. Anima compiles relational formulas into CNF and checks every bounded instance with its built-in CDCL SAT solver.</p>
-<pre><code class="language-anima"># filesystem.anm: Alloy-style bounded relational model
+<pre><code class="language-anima">##! filesystem.anm: Alloy-style bounded relational model
 entity Dir:  # UML entity used by the Alloy model
     name: str  # directory name
     rel subdirs -&gt; 0..* Dir  # association: a Dir has zero or more child Dirs
@@ -327,7 +347,7 @@ def main() -&gt; int:  # program entry point
       <section id="protocols" class="section-block">
         <h2>8. Distributed Protocols (Protocol BMC Kernel)</h2>
         <p>The fifth kernel is a bounded model checker for distributed <code>protocol</code> blocks. It explores asynchronous message delivery, drops, reordering, duplication, and crashes up to a depth bound and proves safety invariants across all reachable states.</p>
-<pre><code class="language-anima"># pingpong.anm: distributed protocol checked under asynchronous packet drops
+<pre><code class="language-anima">##! pingpong.anm: distributed protocol checked under asynchronous packet drops
 protocol PingPong:  # distributed protocol for the bounded model checker
     role Client(1):  # exactly one Client node
         state phase: int[0..2] = 0  # client progress: 0 idle, 1 waiting, 2 done
@@ -374,7 +394,7 @@ def main() -&gt; int:  # program entry point
       <section id="all-three" class="section-block">
         <h2>9. Combining Kernels: A Verified TCP Connection</h2>
         <p>Real systems need several proofs at once. This small TCP-style sender (save as <code>tcp.anm</code>) is checked by <strong>SPARK</strong> (bytes in flight never exceed the peer window), <strong>FSP/LTS</strong> (no data before the SYN / SYN-ACK handshake, no deadlock, and every opened connection is closed), and <strong>Petri / WF-Net</strong> (the concurrent send/ACK pipeline always completes and never leaks the socket) in a single <code>anima check</code>.</p>
-<pre><code class="language-anima"># tcp.anm: one TCP-style connection checked by SPARK + FSP/LTS + Petri at once
+<pre><code class="language-anima">##! tcp.anm: one TCP-style connection checked by SPARK + FSP/LTS + Petri at once
 type Bytes = int[0..65_535]  # refinement type: a byte count that fits in 16 bits
 type Chunk = int[1..1_460]  # one segment payload (1..MSS bytes, never empty)
 
@@ -490,7 +510,7 @@ anima run tcp.anm
           <li><strong>FSP/LTS:</strong> the controller can never be <code>Moving</code> with <code>door == 1</code>, every trace follows <code>close &rarr; depart &rarr; arrive &rarr; open</code>, there is no deadlock, and every departure ends with the doors opening.</li>
           <li><strong>Petri / WF-Net:</strong> each request always completes and hands the single drive motor back.</li>
         </ul>
-<pre><code class="language-anima"># elevator.anm: an interactive elevator checked by SPARK + FSP/LTS + Petri at once
+<pre><code class="language-anima">##! elevator.anm: an interactive elevator checked by SPARK + FSP/LTS + Petri at once
 import std.io as io  # interactive stdin/stdout: end of input is an Err, not a crash
 
 type Floor = int[0..9]  # refinement type: the building has floors 0..9
@@ -693,7 +713,7 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
       <section id="modules-tools" class="section-block">
         <h2>11. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
-<pre><code class="language-anima"># math_utils.anm
+<pre><code class="language-anima">##! math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # clamp x into [lo, hi]; parameters are refined integers
     requires: lo &lt;= hi  # precondition: the range is non-empty
     ensures: result &gt;= lo and result &lt;= hi  # postcondition: the result lies in the range
@@ -702,7 +722,7 @@ def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt;
     if x &gt; hi:  # above the range?
         return hi  # return the upper bound
     return x  # already inside the range</code></pre>
-<pre><code class="language-anima"># main.anm
+<pre><code class="language-anima">##! main.anm
 import "./math_utils.anm" as math  # import a local file; its definitions are reached via `math.`
 
 def main() -&gt; int:  # program entry point

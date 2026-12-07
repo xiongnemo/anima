@@ -1,34 +1,34 @@
-# Concurrent HTTP server: the accept loop moves each connection into a worker.
-#
-# Ownership rules the typestate checker enforces here:
-#   - a connection has exactly one owner, who must close it on every path;
-#   - `own` moves it (into `handle`, and with it into the worker thread);
-#   - a borrowed connection (`respond`, `exchange`) cannot be closed or moved,
-#     so those functions may fail early with `?` without leaking it.
-#
-# The program is self-contained: four clients on a second pool hit the server
-# at the same time, so `anima run` and the native binary terminate on their own.
+##! Concurrent HTTP server: the accept loop moves each connection into a worker.
+##!
+##! Ownership rules the typestate checker enforces here:
+##!   - a connection has exactly one owner, who must close it on every path;
+##!   - `own` moves it (into `handle`, and with it into the worker thread);
+##!   - a borrowed connection (`respond`, `exchange`) cannot be closed or moved,
+##!     so those functions may fail early with `?` without leaking it.
+##!
+##! The program is self-contained: four clients on a second pool hit the server
+##! at the same time, so `anima run` and the native binary terminate on their own.
 
 import std.socket as sock
 import std.concurrent as conc
 
-# Refined counters: at most 4 connections per run, and a TCP port number.
+## Refined counters: at most 4 connections per run, and a TCP port number.
 type Count = int[0..4]
 type PortNum = int[0..65535]
 
-# The fixed HTTP response body every worker sends.
+## The fixed HTTP response body every worker sends.
 def response() -> str:
     return "HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\nhello from anima\n"
 
-# Serve one request on a borrowed connection. `?` returns early on Err; the
-# caller still owns the connection, so the early exit cannot leak it.
+## Serve one request on a borrowed connection. `?` returns early on Err; the
+## caller still owns the connection, so the early exit cannot leak it.
 def respond(conn: sock.TcpStream) -> Result[int, str]:
     req = conn.recv_text(4096)?  # `?` propagates Err to the caller
     _ = conn.send_text(response())?
     return Ok(len(req))
 
-# Worker body. `own` takes ownership: this function must close the connection
-# on every path, and the caller can no longer use it after the move.
+## Worker body. `own` takes ownership: this function must close the connection
+## on every path, and the caller can no longer use it after the move.
 def handle(own conn: sock.TcpStream) -> bool:
     served = respond(conn)
     conn.close()  # the typestate checker rejects any path that skips this
@@ -37,12 +37,12 @@ def handle(own conn: sock.TcpStream) -> bool:
         Err(e) -> return False
     return False
 
-# Client side of one request, again on a borrowed connection.
+## Client side of one request, again on a borrowed connection.
 def exchange(conn: sock.TcpStream) -> Result[str, str]:
     _ = conn.send_text("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")?
     return conn.recv_text(4096)
 
-# One client: connect, exchange, close, and compare the reply.
+## One client: connect, exchange, close, and compare the reply.
 def fetch(port: PortNum) -> bool:
     match sock.connect_tcp("127.0.0.1", port):
         Ok(conn) ->
@@ -54,15 +54,15 @@ def fetch(port: PortNum) -> bool:
         Err(e) -> return False
     return False
 
-# Convert a client result into 0/1; the postcondition keeps the sum within Count.
+## Convert a client result into 0/1; the postcondition keeps the sum within Count.
 def tally(ok: bool) -> Count:
     ensures: result <= 1
     if ok:
         return 1
     return 0
 
-# Accept exactly 4 connections, handing each one to the worker pool, while 4
-# client tasks on a second pool hit the server concurrently.
+## Accept exactly 4 connections, handing each one to the worker pool, while 4
+## client tasks on a second pool hit the server concurrently.
 def serve(ln: sock.TcpListener, port: PortNum) -> str:
     workers = conc.ThreadPool(4, 8)
     clients = conc.ThreadPool(4, 8)
@@ -92,7 +92,7 @@ def serve(ln: sock.TcpListener, port: PortNum) -> str:
     workers.shutdown()
     return f"accepted={accepted} ok={ok}"
 
-# Listen on an ephemeral port, serve the 4 requests, and close the listener.
+## Listen on an ephemeral port, serve the 4 requests, and close the listener.
 def main() -> int:
     match sock.listen_tcp("127.0.0.1", 0):
         Ok(ln) ->

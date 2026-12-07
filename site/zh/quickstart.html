@@ -122,7 +122,10 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
         <p>新建文件 <code>hello.anm</code>。Anima 程序采用 4 空格缩进，可执行入口为 <code>def main() -&gt; int:</code>。</p>
-<pre><code class="language-anima">def main() -&gt; int:  # 程序入口，返回进程退出码
+<pre><code class="language-anima">##! 最简 Hello World 程序。
+
+## 程序入口，返回进程退出码 `0`。
+def main() -&gt; int:  # 程序入口，返回进程退出码
     print("Hello, Anima!")  # 向标准输出打印一行
     return 0  # 退出码 0 表示成功</code></pre>
 
@@ -145,8 +148,10 @@ anima build -o hello hello.anm
 ./hello</code></pre>
 
         <p>读取命令行参数与 <code>f"..."</code> 字符串插值（保存为 <code>greet.anm</code>）：</p>
-<pre><code class="language-anima">import std.cli as cli  # 导入命令行模块并命名为 cli
+<pre><code class="language-anima">##! 使用 `std.cli` 与 f-string 的命令行问候程序。
+import std.cli as cli  # 导入命令行模块并命名为 cli
 
+## 构造针对 `name` 的问候字符串。
 def greet(name: str) -&gt; str:  # 纯函数：拼出问候语
     return f"Hello, {name}!"  # f-string：{name} 会被替换成参数值
 
@@ -168,13 +173,17 @@ def main() -&gt; int:  # 程序入口
       <section id="contracts" class="section-block">
         <h2>3. 契约与精化类型（SPARK 验证核）</h2>
         <p>整数区间类型（<code>int[lo..hi]</code>）、实体不变量（<code>invariant</code>）、前置条件（<code>requires</code>）与后置条件（<code>ensures</code> 配合 <code>old(...)</code>）都会在运行前由内置 SMT 求解器静态证明，而不是留到运行时崩溃。</p>
-<pre><code class="language-anima">type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
+<pre><code class="language-anima">##! 由 SPARK + AnimaSMT 证明资金守恒的银行托管账户。
 
+type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
+
+## 保存可用余额与托管资金的账户实体。
 entity Account:  # UML 实体（类）：保存账户资金
     balance: Money  # 可用余额
     escrow:  Money  # 托管中冻结的资金
     invariant: balance + escrow &lt;= 1_000_000  # 类不变式：总额永远不超过上限
 
+## 将 `amt` 转入托管，并证明 `balance + escrow` 守恒。
 def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从余额转入托管；mut 表示可以修改 acc
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：资金总额守恒
     if acc.balance &gt;= amt:  # 余额足够时才冻结
@@ -200,11 +209,15 @@ anima run account.anm
       <section id="pipelines" class="section-block">
         <h2>4. Result、模式匹配与数据管道</h2>
         <p>Anima 在过程式内核上提供代数数据类型（<code>Result[T, E]</code>、<code>Option[T]</code>）、穷尽 <code>match</code> 与必然终止的 <code>|&gt;</code> 管道，列表长度和元素区间界会沿管道自动传播给 SPARK 证明。</p>
-<pre><code class="language-anima">def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # 不会崩溃的除法：返回 Ok 或 Err
+<pre><code class="language-anima">##! 安全除法与函数式管道示例。
+
+## 安全整数除法：除数为 0 时返回 `Err` 而不会崩溃。
+def safe_div(a: int[0..10_000], b: int[0..10_000]) -&gt; Result[int, str]:  # 不会崩溃的除法：返回 Ok 或 Err
     if b == 0:  # 防止除以零
         return Err("division by zero")  # 返回错误分支
     return Ok(a / b)  # 用 Ok 包装商并返回
 
+## 过滤 `xs` 中的正数、翻倍并求和。
 def total_positive(xs: list[int[0..100]]) -&gt; int:  # 计算正数翻倍后的总和
     requires: len(xs) &lt;= 100  # 前置条件：最多 100 个元素（保证总和有界）
     return xs |&gt; filter((x) =&gt; x &gt; 0) |&gt; map((x) =&gt; x * 2) |&gt; sum()  # 管道：保留 x &gt; 0，逐个乘 2，再求和
@@ -223,7 +236,10 @@ def main() -&gt; int:  # 程序入口
       <section id="concurrency" class="section-block">
         <h2>5. 并发与状态机（FSP / LTS 验证核）</h2>
         <p>用 <code>machine</code> 描述并发参与者、用 <code>property</code> 声明安全规约，并在 <code>system</code> 中并行组合，静态验证无死锁、安全性、公平活性（Tarjan SCC）与时序性质（<code>ltl: always</code>）。</p>
-<pre><code class="language-anima">machine Worker:  # FSP/LTS 进程：工作者
+<pre><code class="language-anima">##! 由 FSP/LTS 验证的互斥锁并发模型。
+
+## 申请并释放共享锁的工作者进程。
+machine Worker:  # FSP/LTS 进程：工作者
     state Idle:  # 初始状态：未持有锁
         on acquire -&gt; Busy  # 事件 acquire 进入 Busy
     state Busy:  # 正在持有锁
@@ -261,13 +277,17 @@ def main() -&gt; int:  # 程序入口
       <section id="workflows" class="section-block">
         <h2>6. 完备工作流（Petri / WF-Net 验证核）</h2>
         <p>多步骤业务编排可以直接声明为 <code>workflow</code>。Petri / WF-Net 核会在运行前证明有界性、1-安全性、必然完结与无死变迁，然后用 <code>run_workflow</code> 直接执行。</p>
-<pre><code class="language-anima">type Money = int[0..100_000]  # 金额的细化类型
+<pre><code class="language-anima">##! 由 Petri / WF-Net 验证的订单履约工作流。
 
+type Money = int[0..100_000]  # 金额的细化类型
+
+## 记录支付与发货状态的客户订单实体。
 entity Order:  # 订单的 UML 实体
     amount: Money  # 订单金额
     paid: bool  # 是否已扣款？
     shipped: bool  # 是否已发货？
 
+## 扣款并发货的工作流；经证明满足 sound 与 1-safe。
 workflow ProcessOrder(mut ord: Order) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
     verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
 
@@ -301,7 +321,7 @@ def main() -&gt; int:  # 程序入口
       <section id="alloy" class="section-block">
         <h2>7. 有界关系模型（Alloy / Kodkod 验证核）</h2>
         <p>第四个验证核负责检查 <code>model</code> 块中的结构化关系不变量（树形目录、RBAC 权限、所有权图等）。Anima 会把关系公式编译为 CNF，并由内置 CDCL SAT 求解器穷举检验作用域内的所有实例。</p>
-<pre><code class="language-anima"># filesystem.anm：Alloy 风格的有界关系模型
+<pre><code class="language-anima">##! filesystem.anm：Alloy 风格的有界关系模型
 entity Dir:  # Alloy 模型使用的 UML 实体
     name: str  # 目录名
     rel subdirs -&gt; 0..* Dir  # 关联：一个 Dir 有零个或多个子 Dir
@@ -327,7 +347,7 @@ def main() -&gt; int:  # 程序入口
       <section id="protocols" class="section-block">
         <h2>8. 分布式协议（Protocol BMC 验证核）</h2>
         <p>第五个验证核面向 <code>protocol</code> 块，用于在异步网络丢包、重排、重复或节点崩溃等故障模型下进行有界模型检查，证明协议安全不变式在所有可达状态下均成立。</p>
-<pre><code class="language-anima"># pingpong.anm：在异步丢包网络下验证的分布式协议
+<pre><code class="language-anima">##! pingpong.anm：在异步丢包网络下验证的分布式协议
 protocol PingPong:  # 交给有界模型检查器的分布式协议
     role Client(1):  # 恰好一个 Client 节点
         state phase: int[0..2] = 0  # 客户端进度：0 空闲、1 等待、2 完成
@@ -374,7 +394,7 @@ def main() -&gt; int:  # 程序入口
       <section id="all-three" class="section-block">
         <h2>9. 多核联合实战：经过验证的 TCP 连接</h2>
         <p>真实系统往往需要同时满足多种证明。这个精简的 TCP 风格发送端（保存为 <code>tcp.anm</code>）只需一次 <code>anima check</code> 就会同时经过 <strong>SPARK</strong>（在途字节永不超过对端窗口）、<strong>FSP/LTS</strong>（SYN / SYN-ACK 握手完成前绝不发数据、无死锁、每个打开的连接最终都会关闭）和 <strong>Petri / WF-Net</strong>（并发的发送 / ACK 流程必定完结、socket 资源绝不泄漏）三个验证核。</p>
-<pre><code class="language-anima"># tcp.anm：一个 TCP 风格的连接，同时由 SPARK + FSP/LTS + Petri 三个验证核检查
+<pre><code class="language-anima">##! tcp.anm：一个 TCP 风格的连接，同时由 SPARK + FSP/LTS + Petri 三个验证核检查
 type Bytes = int[0..65_535]  # 精化类型：能放进 16 位的字节数
 type Chunk = int[1..1_460]  # 单个报文段的载荷（1..MSS 字节，不能为空）
 
@@ -490,7 +510,7 @@ anima run tcp.anm
           <li><strong>FSP/LTS：</strong>控制器不可能在 <code>door == 1</code> 时处于 <code>Moving</code>，每条轨迹都遵循 <code>close &rarr; depart &rarr; arrive &rarr; open</code>，无死锁，且每次出发最终都会开门。</li>
           <li><strong>Petri / WF-Net：</strong>每次呼叫的流程总能完成，并归还唯一的驱动电机。</li>
         </ul>
-<pre><code class="language-anima"># elevator.anm：一个同时由 SPARK + FSP/LTS + Petri 三核验证的交互式电梯
+<pre><code class="language-anima">##! elevator.anm：一个同时由 SPARK + FSP/LTS + Petri 三核验证的交互式电梯
 import std.io as io  # 交互式标准输入输出：输入结束是 Err，不会崩溃
 
 type Floor = int[0..9]  # 精化类型：楼层只有 0..9
@@ -693,7 +713,7 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
       <section id="modules-tools" class="section-block">
         <h2>11. 多文件模块、UML 视图与 Web Studio</h2>
         <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
-<pre><code class="language-anima"># math_utils.anm
+<pre><code class="language-anima">##! math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # 把 x 限制在 [lo, hi] 内；参数都是细化整数
     requires: lo &lt;= hi  # 前置条件：区间非空
     ensures: result &gt;= lo and result &lt;= hi  # 后置条件：结果落在区间内
@@ -702,7 +722,7 @@ def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt;
     if x &gt; hi:  # 高于上限？
         return hi  # 返回上限
     return x  # 已在区间内</code></pre>
-<pre><code class="language-anima"># main.anm
+<pre><code class="language-anima">##! main.anm
 import "./math_utils.anm" as math  # 导入本地文件，通过 math. 访问其中定义
 
 def main() -&gt; int:  # 程序入口

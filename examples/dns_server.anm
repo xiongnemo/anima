@@ -1,28 +1,28 @@
-# Verified Authoritative DNS Server (RFC 1035 over UDP).
-#
-# What Anima proves statically (all three kernels):
-#   - Contract kernel (SPARK): every ByteView read and slice in the RFC 1035
-#     header, question, and name-compression parser is statically proved inside
-#     the received datagram; `parse_dns_name` has a proved `decreases` bound so
-#     malicious compression pointer cycles (self-loops, 2-cycles, forward chains)
-#     cannot hang the server; every port, u8/u16/u32 wire write, and receive
-#     size is proved in range.
-#   - Ownership & typestate kernel (FSP/LTS): every UdpSocket and ThreadPool is
-#     closed / shut down on every path and never used after close or with `?`.
-#   - Concurrency & workflow kernels (LTS + Petri): ZoneGate serialises zone
-#     access (MutualExclusion + MustReleaseZone), and DnsQueryFlow is sound,
-#     1-safe, and deadlock-free.
-#
-# Usage:
-#   anima run examples/dns_server.anm                     # self-test (all record types + compression attacks)
-#   anima run examples/dns_server.anm -- server HOST PORT # run standalone UDP DNS server
+##! Verified Authoritative DNS Server (RFC 1035 over UDP).
+##!
+##! What Anima proves statically (all three kernels):
+##!   - Contract kernel (SPARK): every ByteView read and slice in the RFC 1035
+##!     header, question, and name-compression parser is statically proved inside
+##!     the received datagram; `parse_dns_name` has a proved `decreases` bound so
+##!     malicious compression pointer cycles (self-loops, 2-cycles, forward chains)
+##!     cannot hang the server; every port, u8/u16/u32 wire write, and receive
+##!     size is proved in range.
+##!   - Ownership & typestate kernel (FSP/LTS): every UdpSocket and ThreadPool is
+##!     closed / shut down on every path and never used after close or with `?`.
+##!   - Concurrency & workflow kernels (LTS + Petri): ZoneGate serialises zone
+##!     access (MutualExclusion + MustReleaseZone), and DnsQueryFlow is sound,
+##!     1-safe, and deadlock-free.
+##!
+##! Usage:
+##!   anima run examples/dns_server.anm                     # self-test (all record types + compression attacks)
+##!   anima run examples/dns_server.anm -- server HOST PORT # run standalone UDP DNS server
 
 import std.bytes as bytes
 import std.cli as cli
 import std.concurrent as conc
 import std.socket as sock
 
-# Refined integer types for ports and the fixed-width wire fields.
+## Refined integer types for ports and the fixed-width wire fields.
 type ValidPort = int[1..65535]
 type PortNum = int[0..65535]
 type U8 = int[0..255]
@@ -31,7 +31,7 @@ type U32 = int[0..4294967295]
 
 # --- Formal concurrency model: ZoneGate + DnsQueryFlow ---
 
-# FSP/LTS lock that serialises access to the zone data.
+## FSP/LTS lock that serialises access to the zone data.
 monitor ZoneGate:
     locked: control int[0..1] = 0
 
@@ -45,7 +45,7 @@ monitor ZoneGate:
         on release -> Unlocked:
             locked = 0
 
-# Safety: acquire and release of the zone lock strictly alternate.
+## Safety: acquire and release of the zone lock strictly alternate.
 property ZoneExclusion:
     state Safe:
         on acquire -> InCritical
@@ -55,8 +55,8 @@ property ZoneExclusion:
 # Progress: the zone lock is released infinitely often.
 progress MustReleaseZone = {release}
 
-# Petri/WF-Net for one query: parse, then (in parallel) read the zone under the
-# lock and consume a query-budget slot, or reply FORMERR. Proved sound and 1-safe.
+## Petri/WF-Net for one query: parse, then (in parallel) read the zone under the
+## lock and consume a query-budget slot, or reply FORMERR. Proved sound and 1-safe.
 workflow DnsQueryFlow(valid: bool) -> bool:
     verify: sound, 1_safe
     pool slot: int[0..2] = 2
@@ -82,7 +82,7 @@ workflow DnsQueryFlow(valid: bool) -> bool:
     step formerr_reply -> done:
         return False
 
-# Two concurrent query workflows sharing one ZoneGate, model-checked together.
+## Two concurrent query workflows sharing one ZoneGate, model-checked together.
 system DnsServerModel:
     compose:
         worker1: DnsQueryFlow
@@ -99,7 +99,7 @@ system DnsServerModel:
 # A=1, NS=2, CNAME=5, TXT=16, AAAA=28, ANY=255
 # RCODE values: NOERROR=0, FORMERR=1, NXDOMAIN=3, NOTIMP=4
 
-# Parsed 12-byte DNS header; `ok` is False when the datagram is too short.
+## Parsed 12-byte DNS header; `ok` is False when the datagram is too short.
 entity DnsHeader:
     ok: bool
     id: U16
@@ -109,7 +109,7 @@ entity DnsHeader:
     nscount: U16
     arcount: U16
 
-# Result of decoding one (possibly compressed) domain name.
+## Result of decoding one (possibly compressed) domain name.
 entity NameResult:
     ok: bool
     name: str
@@ -117,7 +117,7 @@ entity NameResult:
     next: int[0..65535]
     err: str
 
-# Result of decoding the question section.
+## Result of decoding the question section.
 entity QuestionResult:
     ok: bool
     qname: str
@@ -127,7 +127,7 @@ entity QuestionResult:
     next: int[0..65535]
     err: str
 
-# One resource record ready to be encoded.
+## One resource record ready to be encoded.
 entity RR:
     name: str
     rtype: U16
@@ -135,7 +135,7 @@ entity RR:
     ttl: U32
     rdata: bytes.ByteView
 
-# The authoritative zone: per-type record maps plus the set of existing names.
+## The authoritative zone: per-type record maps plus the set of existing names.
 entity Zone:
     apex: str
     soa_rdata: bytes.ByteView
@@ -148,7 +148,7 @@ entity Zone:
 
 # --- Verified DNS wire parsing ---
 
-# Decode one label to lowercase text, escaping '.' and '\' so names stay unambiguous.
+## Decode one label to lowercase text, escaping '.' and '\' so names stay unambiguous.
 def decode_lower_label(bv: bytes.ByteView) -> Result[str, str]:
     n = bv.len()
     if n < 1 or n > 63:
@@ -170,7 +170,7 @@ def decode_lower_label(bv: bytes.ByteView) -> Result[str, str]:
         i += 1
     return out.to_str()
 
-# Read the six big-endian u16 header fields; the length check proves every read is in bounds.
+## Read the six big-endian u16 header fields; the length check proves every read is in bounds.
 def parse_header(pkt: bytes.ByteView) -> DnsHeader:
     if pkt.len() < 12:
         return DnsHeader(ok=False, id=0, flags=0, qdcount=0, ancount=0, nscount=0, arcount=0)
@@ -184,10 +184,10 @@ def parse_header(pkt: bytes.ByteView) -> DnsHeader:
         arcount=pkt.read_u16_be(10)
     )
 
-# RFC 1035 §4.1.4 name parser with statically proved termination and bounds:
-# - Every byte read / slice is proved within [0, pkt.len()).
-# - Compression pointers must point strictly backward (ptr < pos), making cycles
-#   structurally impossible; `steps_left` also decreases on every iteration.
+## RFC 1035 §4.1.4 name parser with statically proved termination and bounds:
+## - Every byte read / slice is proved within [0, pkt.len()).
+## - Compression pointers must point strictly backward (ptr < pos), making cycles
+##   structurally impossible; `steps_left` also decreases on every iteration.
 def parse_dns_name(pkt: bytes.ByteView, start: int) -> NameResult:
     requires: start >= 0 and start <= pkt.len() and pkt.len() <= 65535
     n = pkt.len()
@@ -251,7 +251,7 @@ def parse_dns_name(pkt: bytes.ByteView, start: int) -> NameResult:
             pos = pos + 1 + b
     return NameResult(ok=False, name="", wire=empty_bv, next=0, err="name exceeded maximum parse steps")
 
-# Parse QNAME, QTYPE and QCLASS starting at `offset`.
+## Parse QNAME, QTYPE and QCLASS starting at `offset`.
 def parse_question(pkt: bytes.ByteView, offset: int) -> QuestionResult:
     requires: offset >= 0 and offset <= pkt.len() and pkt.len() <= 65535  # precondition every caller must prove
     empty_bv = bytes.from_str("")
@@ -267,7 +267,7 @@ def parse_question(pkt: bytes.ByteView, offset: int) -> QuestionResult:
 
 # --- DNS wire encoding ---
 
-# Encode a dotted name as length-prefixed labels terminated by a zero byte.
+## Encode a dotted name as length-prefixed labels terminated by a zero byte.
 def encode_dns_name(name: str) -> bytes.ByteView:
     bv = bytes.from_str(name)
     n = bv.len()
@@ -294,11 +294,11 @@ def encode_dns_name(name: str) -> bytes.ByteView:
         i += 1
     return out.concat(bytes.u8(0))
 
-# Encode the 12-byte header from its six fields.
+## Encode the 12-byte header from its six fields.
 def encode_header(id: U16, flags: U16, qd: U16, an: U16, ns: U16, ar: U16) -> bytes.ByteView:
     return bytes.u16_be(id).concat(bytes.u16_be(flags)).concat(bytes.u16_be(qd)).concat(bytes.u16_be(an)).concat(bytes.u16_be(ns)).concat(bytes.u16_be(ar))
 
-# Encode one resource record; RDLENGTH is proved to fit in a u16.
+## Encode one resource record; RDLENGTH is proved to fit in a u16.
 def encode_rr(rr: RR) -> bytes.ByteView:
     rdlen = rr.rdata.len()
     if rdlen > 65535:
@@ -306,7 +306,7 @@ def encode_rr(rr: RR) -> bytes.ByteView:
     rdlen16: U16 = rdlen  # narrowing assignment; SPARK proves rdlen <= 65535 here
     return encode_dns_name(rr.name).concat(bytes.u16_be(rr.rtype)).concat(bytes.u16_be(rr.rclass)).concat(bytes.u32_be(rr.ttl)).concat(bytes.u16_be(rdlen16)).concat(rr.rdata)
 
-# TXT RDATA: one length-prefixed character string (max 255 bytes).
+## TXT RDATA: one length-prefixed character string (max 255 bytes).
 def encode_txt_rdata(text: str) -> bytes.ByteView:
     bv = bytes.from_str(text)
     n = bv.len()
@@ -314,19 +314,19 @@ def encode_txt_rdata(text: str) -> bytes.ByteView:
         return bytes.u8(0)
     return bytes.u8(n).concat(bv)
 
-# Build a 4-byte IPv4 address.
+## Build a 4-byte IPv4 address.
 def ipv4_bytes(a: U8, b: U8, c: U8, d: U8) -> bytes.ByteView:
     return bytes.u8(a).concat(bytes.u8(b)).concat(bytes.u8(c)).concat(bytes.u8(d))
 
-# Build a 16-byte IPv6 address from eight u16 words.
+## Build a 16-byte IPv6 address from eight u16 words.
 def ipv6_bytes(w0: U16, w1: U16, w2: U16, w3: U16, w4: U16, w5: U16, w6: U16, w7: U16) -> bytes.ByteView:
     return bytes.u16_be(w0).concat(bytes.u16_be(w1)).concat(bytes.u16_be(w2)).concat(bytes.u16_be(w3)).concat(bytes.u16_be(w4)).concat(bytes.u16_be(w5)).concat(bytes.u16_be(w6)).concat(bytes.u16_be(w7))
 
-# Encode SOA RDATA: two names followed by five u32 timers.
+## Encode SOA RDATA: two names followed by five u32 timers.
 def encode_soa_rdata(mname: str, rname: str, serial: U32, refresh: U32, retry: U32, expire: U32, minimum: U32) -> bytes.ByteView:
     return encode_dns_name(mname).concat(encode_dns_name(rname)).concat(bytes.u32_be(serial)).concat(bytes.u32_be(refresh)).concat(bytes.u32_be(retry)).concat(bytes.u32_be(expire)).concat(bytes.u32_be(minimum))
 
-# The built-in example zone served by the self-test and the standalone server.
+## The built-in example zone served by the self-test and the standalone server.
 def build_default_zone() -> Zone:
     a_map: map[str, bytes.ByteView] = {}  # typed empty map literal
     a_map["example.anima"] = ipv4_bytes(93, 184, 216, 34)
@@ -364,7 +364,7 @@ def build_default_zone() -> Zone:
         known_names=known
     )
 
-# True if qname is the apex or a subdomain of it.
+## True if qname is the apex or a subdomain of it.
 def is_in_zone(qname: str, apex: str) -> bool:
     if qname == apex:
         return True
@@ -377,7 +377,7 @@ def is_in_zone(qname: str, apex: str) -> bool:
         return False
     return qbv.slice(qn - sn, qn) == sbv
 
-# Build the response flags word from the request flags.
+## Build the response flags word from the request flags.
 def make_response_flags(req_flags: U16, aa: bool, rcode: int[0..15]) -> U16:
     # QR=1 (0x8000), optional AA=1 (0x0400), preserve OPCODE (0x7800) and RD (0x0100), set RCODE (0..15)
     opcode_bits = req_flags & 30720
@@ -387,7 +387,7 @@ def make_response_flags(req_flags: U16, aa: bool, rcode: int[0..15]) -> U16:
         base = 33792
     return base | opcode_bits | rd | rcode
 
-# Collect the answer RRs for (qname, qtype) from the zone.
+## Collect the answer RRs for (qname, qtype) from the zone.
 def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
     ans: list[RR] = []
     # CNAME handling: if the queried name is a CNAME, return the CNAME RR and
@@ -419,7 +419,7 @@ def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
         ans = ans.append(RR(name=qname, rtype=2, rclass=1, ttl=300, rdata=encode_dns_name(z.ns_records[qname])))
     return ans
 
-# Handle one datagram: returns Some(response) or None to stay silent.
+## Handle one datagram: returns Some(response) or None to stay silent.
 def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:  # Option = Some(value) or None
     if pkt.len() < 12 or pkt.len() > 65535:
         return None
@@ -469,8 +469,8 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:  
 
 # --- UDP server loop ---
 
-# Background server loop used by the self-test; it owns the socket and closes it
-# when the stop flag is set.
+## Background server loop used by the self-test; it owns the socket and closes it
+## when the stop flag is set.
 def serve_dns_loop(own udp: sock.UdpSocket, z: Zone, stop_flag: conc.Mutex[bool]) -> int:  # `own`: this function must close udp on every path
     handled = 0
     while not stop_flag.get():  # stop_flag is a verified Mutex shared with the test thread
@@ -489,7 +489,7 @@ def serve_dns_loop(own udp: sock.UdpSocket, z: Zone, stop_flag: conc.Mutex[bool]
     udp.close()
     return handled
 
-# Serve DNS forever on host:port (the `server` CLI mode).
+## Serve DNS forever on host:port (the `server` CLI mode).
 def run_standalone_server(host: str, port: PortNum) -> int:
     z = build_default_zone()
     match sock.bind_udp(host, port):
@@ -513,13 +513,13 @@ def run_standalone_server(host: str, port: PortNum) -> int:
 
 # --- Built-in self-test (records + compression attacks) ---
 
-# Build a standard recursive query for (qname, qtype).
+## Build a standard recursive query for (qname, qtype).
 def make_query(id: U16, qname: str, qtype: U16) -> bytes.ByteView:
     hdr = encode_header(id, 256, 1, 0, 0, 0)
     q = encode_dns_name(qname).concat(bytes.u16_be(qtype)).concat(bytes.u16_be(1))
     return hdr.concat(q)
 
-# Send one query from a fresh client socket and wait up to 2 s for the reply.
+## Send one query from a fresh client socket and wait up to 2 s for the reply.
 def udp_query(port: ValidPort, pkt: bytes.ByteView) -> Result[bytes.ByteView, str]:
     match sock.bind_udp("127.0.0.1", 0):
         Ok(u) ->
@@ -536,7 +536,7 @@ def udp_query(port: ValidPort, pkt: bytes.ByteView) -> Result[bytes.ByteView, st
         Err(e) ->
             return Err(e)
 
-# Check a response's id, QR bit, RCODE and answer count.
+## Check a response's id, QR bit, RCODE and answer count.
 def check_rcode_and_ancount(resp: bytes.ByteView, want_id: U16, want_rcode: int, want_an: int) -> bool:
     if resp.len() < 12 or resp.len() > 65535:
         return False
@@ -547,7 +547,7 @@ def check_rcode_and_ancount(resp: bytes.ByteView, want_id: U16, want_rcode: int,
     qr = (h.flags >> 15) & 1
     return h.id == want_id and qr == 1 and rcode == want_rcode and h.ancount == want_an
 
-# Start the server on a thread and run every record type plus compression attacks against it.
+## Start the server on a thread and run every record type plus compression attacks against it.
 def run_self_test() -> int:
     # Exercise both workflow paths
     wf_ok = run_workflow DnsQueryFlow(True)
@@ -686,7 +686,7 @@ def run_self_test() -> int:
             print(f"bind error: {e}")
             return 1
 
-# Parse a decimal port number without overflow (acc is bounded by the invariant).
+## Parse a decimal port number without overflow (acc is bounded by the invariant).
 def parse_port_str(s: str) -> Result[PortNum, str]:
     bv = bytes.from_str(s)
     n = bv.len()
@@ -708,7 +708,7 @@ def parse_port_str(s: str) -> Result[PortNum, str]:
         return Err(f"port out of range: {s}")
     return Ok(acc)
 
-# `anima run dns_server.anm` runs the self-test; `-- server HOST PORT` runs a real server.
+## `anima run dns_server.anm` runs the self-test; `-- server HOST PORT` runs a real server.
 def main() -> int:
     args = cli.args()
     if len(args) >= 4 and args[1] == "server":

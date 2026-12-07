@@ -1,6 +1,6 @@
-# single_lane_bridge.anm — Classic Concurrency Model
+##! single_lane_bridge.anm — Classic Concurrency Model
 
-# FSP/LTS processes for a red car and a blue car crossing a one-lane bridge.
+## FSP/LTS processes for a red car and a blue car crossing a one-lane bridge.
 machine RedCar:
     state OffBridge:
         on red_enter -> OnBridge
@@ -13,8 +13,8 @@ machine BlueCar:
     state OnBridge:
         on blue_exit -> OffBridge
 
-# Bridge controller: a car may enter only if no car of the other colour is on
-# the bridge. Per-state invariants tie the counters to the control state.
+## Bridge controller: a car may enter only if no car of the other colour is on
+## the bridge. Per-state invariants tie the counters to the control state.
 monitor BridgeController:
     n_red: control int[0..1] = 0
     n_blue: control int[0..1] = 0
@@ -36,7 +36,7 @@ monitor BridgeController:
         on blue_exit -> Empty:
             n_blue = 0
 
-# Safety property: the bridge is used in one direction at a time.
+## Safety property: the bridge is used in one direction at a time.
 property OneWaySafety:
     state Empty:
         on red_enter -> RedBusy
@@ -50,7 +50,7 @@ property OneWaySafety:
 progress RedProgress = {red_enter}
 progress BlueProgress = {blue_enter}
 
-# Compose both cars with the controller and model-check the product.
+## Compose both cars with the controller and model-check the product.
 system SingleLaneBridge:
     compose:
         red: RedCar
@@ -64,7 +64,7 @@ system SingleLaneBridge:
         ltl: always (red_enter -> eventually red_exit)
         ltl: always (blue_enter -> eventually blue_exit)
 
-# Reached only after the LTS kernel proves every check above.
+## Reached only after the LTS kernel proves every check above.
 def main() -> int:
     print("SingleLaneBridge verified: OneWaySafety + DeadlockFree + Red/Blue Fair Progress + LTL")
     return 0
