@@ -350,12 +350,15 @@
 
     const codeEl = pre.querySelector('code');
     if (codeEl && codeEl.classList.contains('language-anima') && !document.getElementById('pg-editor')) {
+      const preset = codeEl.dataset && codeEl.dataset.pgPreset;
       const raw = ((codeEl.dataset && codeEl.dataset.rawCode) || pre.textContent || '').trim();
-      if (raw.length > 0) {
+      if (preset || raw.length > 0) {
         const tryLink = document.createElement('a');
         tryLink.className = 'try-btn';
         tryLink.textContent = copyLabels.tryPg;
-        tryLink.href = `./playground.html#code=${window.AnimaEncodeCode(raw + '\n')}`;
+        tryLink.href = preset
+          ? `./playground.html#preset=${encodeURIComponent(preset)}`
+          : `./playground.html#code=${window.AnimaEncodeCode(raw + '\n')}`;
         actions.appendChild(tryLink);
       }
     }

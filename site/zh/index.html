@@ -63,7 +63,7 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">##! 托管账户示例：由 SPARK + AnimaSMT 验证资金守恒。
+<pre><code class="language-anima" data-pg-preset="escrow">##! 托管账户示例：由 SPARK + AnimaSMT 验证资金守恒。
 
 ## 精化金额类型（0 到 1,000,000）。
 type Money = int[0..1_000_000]  # 细化类型：金额只能在 0 到 1,000,000 之间
@@ -88,7 +88,7 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 从
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">##! 单车道桥并发模型：由 FSP/LTS 验证核检查。
+<pre><code class="language-anima" data-pg-preset="bridge">##! 单车道桥并发模型：由 FSP/LTS 验证核检查。
 
 ## 安全属性：红车与蓝车绝不同时上桥。
 property OneWaySafety:  # 安全属性：允许的过桥事件顺序
@@ -119,7 +119,7 @@ system SingleLaneBridge:  # 组合进程并进行模型检查
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">##! 订单结算工作流：由 Petri / WF-Net 验证核检查。
+<pre><code class="language-anima" data-pg-preset="workflow">##! 订单结算工作流：由 Petri / WF-Net 验证核检查。
 
 ## 冻结资金后并行执行金库记账与审计日志，证明完备且无资源泄漏。
 workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # 处理一个订单的 Petri/WF-Net 工作流
@@ -150,7 +150,7 @@ workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # 处理一�
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">##! 有界关系文件系统模型：由 Alloy 验证核检查。
+<pre><code class="language-anima" data-pg-preset="alloy">##! 有界关系文件系统模型：由 Alloy 验证核检查。
 
 ## 文件签名。
 entity File:  # UML 实体：文件
@@ -178,7 +178,7 @@ model FileSystem:  # Alloy 风格的有界关系模型
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">##! 两阶段提交协议：在异步故障网络下由分布式 BMC 验证。
+<pre><code class="language-anima" data-pg-preset="protocol">##! 两阶段提交协议：在异步故障网络下由分布式 BMC 验证。
 
 ## 证明所有 `Participant` 在任意可达状态下均满足原子性一致。
 protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
