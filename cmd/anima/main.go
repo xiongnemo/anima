@@ -341,9 +341,11 @@ func cmdCheck(args []string) int {
 }
 
 func cmdRun(args []string) int {
-	// Split on the first standalone "--" before flag.FlagSet.Parse, because the
-	// flag package consumes a leading "--" and would otherwise hide whether the
-	// following tokens are program arguments for the default project entry.
+	// Split on a standalone "--" only when it appears before the first positional
+	// argument (i.e. `anima run [flags] -- args...`), because flag.FlagSet.Parse
+	// consumes that leading "--". Once a source file positional arg is seen, stop
+	// scanning so any "--" following program args (e.g. `anima run app.anm foo -- bar`)
+	// is preserved verbatim.
 	beforeDash := args
 	var afterDash []string
 	for i := 0; i < len(args); i++ {
@@ -354,7 +356,12 @@ func cmdRun(args []string) int {
 		}
 		if args[i] == "--seed" || args[i] == "-seed" || args[i] == "--replay" || args[i] == "-replay" {
 			i++
+			continue
 		}
+		if strings.HasPrefix(args[i], "-") {
+			continue
+		}
+		break
 	}
 
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -366,7 +373,11 @@ func cmdRun(args []string) int {
 	var progArgs []string
 	if fs.NArg() >= 1 {
 		file = fs.Arg(0)
-		progArgs = append(append([]string{}, fs.Args()[1:]...), afterDash...)
+		// What follows the file is the program's; a `--` that sets it apart is not.
+		progArgs = fs.Args()[1:]
+		if len(progArgs) > 0 && progArgs[0] == "--" {
+			progArgs = progArgs[1:]
+		}
 	} else if entry, _, ok := resolveDefaultProjectEntry(); ok {
 		file = entry
 		progArgs = afterDash

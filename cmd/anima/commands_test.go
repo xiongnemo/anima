@@ -509,8 +509,12 @@ func TestCmdRunProjectEntryWithDashDashArgs(t *testing.T) {
 
 def main() -> int:
     xs = cli.args()
-    if len(xs) >= 2:
-        print(xs[1])
+    i = 1
+    while i < len(xs):
+        invariant: i >= 1
+        decreases: len(xs) - i
+        print(xs[i])
+        i = i + 1
     return 0
 `
 	if err := os.WriteFile(filepath.Join(dir, "src", "main.anm"), []byte(mainSrc), 0644); err != nil {
@@ -534,5 +538,16 @@ def main() -> int:
 	}
 	if !strings.Contains(out, "hello-arg") {
 		t.Fatalf("expected program to receive 'hello-arg', got: %s", out)
+	}
+
+	// Literal "--" after a program argument must be preserved verbatim.
+	out = captureStdout(t, func() {
+		code = cmdRun([]string{filepath.Join("src", "main.anm"), "foo", "--", "bar"})
+	})
+	if code != 0 {
+		t.Fatalf("cmdRun file foo -- bar failed with code=%d out=%s", code, out)
+	}
+	if !strings.Contains(out, "foo\n--\nbar") {
+		t.Fatalf("expected literal '--' to be preserved in program args, got: %q", out)
 	}
 }
