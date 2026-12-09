@@ -157,16 +157,17 @@ import std.time as time  # clocks and sleeping</code></pre>
 <pre><code data-lang="anima">import std.socket as sock  # socket module
 import std.bytes as bytes  # byte helpers
 
-match sock.bind_udp("127.0.0.1", 0):  # bind a UDP socket on any free port; returns Result
-    Ok(s) -&gt;  # bound successfully: s is the socket
-        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # send 4 bytes (two big-endian u16) to port 3478
-            Ok(sent) -&gt;  # the datagram was sent
-                match s.recv_from(1500, timeout_ms=500):  # wait up to 500 ms for a reply of at most 1500 bytes
-                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # got a reply: print sender and payload as hex
-                    Err(e) -&gt; print(e)  # timeout or receive error
-            Err(e) -&gt; print(e)  # send failed
-        s.close()  # always close the socket (ownership requires it)
-    Err(e) -&gt; print(e)  # bind failed</code></pre>
+def main():
+    match sock.bind_udp("127.0.0.1", 0):  # bind a UDP socket on any free port; returns Result
+        Ok(s) -&gt;  # bound successfully: s is the socket
+            match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # send 4 bytes (two big-endian u16) to port 3478
+                Ok(sent) -&gt;  # the datagram was sent
+                    match s.recv_from(1500, timeout_ms=500):  # wait up to 500 ms for a reply of at most 1500 bytes
+                        Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # got a reply: print sender and payload as hex
+                        Err(e) -&gt; print(e)  # timeout or receive error
+                Err(e) -&gt; print(e)  # send failed
+            s.close()  # always close the socket (ownership requires it)
+        Err(e) -&gt; print(e)  # bind failed</code></pre>
       </section>
 
       <section id="requests" class="section-block">
@@ -209,9 +210,10 @@ entity Order:  # target entity for decoding
     qty: int[1..1000]  # refined integer field
     invariant: qty &gt;= 1  # invariant enforced on decode
 
-match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # decode JSON straight into a verified Order
-    Ok(o) -&gt; print(json.encode(o))  # success: re-encode it
-    Err(e) -&gt; print(e)  # invalid JSON or invariant violated</code></pre>
+def main():
+    match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # decode JSON straight into a verified Order
+        Ok(o) -&gt; print(json.encode(o))  # success: re-encode it
+        Err(e) -&gt; print(e)  # invalid JSON or invariant violated</code></pre>
       </section>
 
       <section id="bytes" class="section-block">

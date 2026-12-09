@@ -157,16 +157,17 @@ import std.time as time  # 时钟与休眠</code></pre>
 <pre><code class="language-anima">import std.socket as sock  # 套接字模块
 import std.bytes as bytes  # 字节工具
 
-match sock.bind_udp("127.0.0.1", 0):  # 在任意空闲端口绑定 UDP 套接字，返回 Result
-    Ok(s) -&gt;  # 绑定成功：s 是套接字
-        match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # 向 3478 端口发送 4 字节（两个大端 u16）
-            Ok(sent) -&gt;  # 数据报已发送
-                match s.recv_from(1500, timeout_ms=500):  # 最多等待 500 毫秒，接收不超过 1500 字节的回复
-                    Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # 收到回复：打印发送方与十六进制载荷
-                    Err(e) -&gt; print(e)  # 超时或接收错误
-            Err(e) -&gt; print(e)  # 发送失败
-        s.close()  # 始终关闭套接字（所有权规则要求）
-    Err(e) -&gt; print(e)  # 绑定失败</code></pre>
+def main():
+    match sock.bind_udp("127.0.0.1", 0):  # 在任意空闲端口绑定 UDP 套接字，返回 Result
+        Ok(s) -&gt;  # 绑定成功：s 是套接字
+            match s.send_to(bytes.u16_be(1).concat(bytes.u16_be(0)), "127.0.0.1", 3478):  # 向 3478 端口发送 4 字节（两个大端 u16）
+                Ok(sent) -&gt;  # 数据报已发送
+                    match s.recv_from(1500, timeout_ms=500):  # 最多等待 500 毫秒，接收不超过 1500 字节的回复
+                        Ok(d) -&gt; print(d.host, d.port, d.data.to_hex())  # 收到回复：打印发送方与十六进制载荷
+                        Err(e) -&gt; print(e)  # 超时或接收错误
+                Err(e) -&gt; print(e)  # 发送失败
+            s.close()  # 始终关闭套接字（所有权规则要求）
+        Err(e) -&gt; print(e)  # 绑定失败</code></pre>
       </section>
 
       <section id="requests" class="section-block">
@@ -209,9 +210,10 @@ entity Order:  # 解码目标实体
     qty: int[1..1000]  # 细化整数字段
     invariant: qty &gt;= 1  # 解码时会强制检查的不变式
 
-match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # 把 JSON 直接解码为经过验证的 Order
-    Ok(o) -&gt; print(json.encode(o))  # 成功：重新编码输出
-    Err(e) -&gt; print(e)  # JSON 无效或违反不变式</code></pre>
+def main():
+    match json.decode[Order]("{\"id\":\"A1\",\"qty\":5}"):  # 把 JSON 直接解码为经过验证的 Order
+        Ok(o) -&gt; print(json.encode(o))  # 成功：重新编码输出
+        Err(e) -&gt; print(e)  # JSON 无效或违反不变式</code></pre>
       </section>
 
       <section id="bytes" class="section-block">
