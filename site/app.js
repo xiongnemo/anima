@@ -349,7 +349,8 @@
     actions.className = 'code-actions';
 
     const codeEl = pre.querySelector('code');
-    if (codeEl && codeEl.classList.contains('language-anima') && !document.getElementById('pg-editor')) {
+    const isAnimaCode = codeEl && (codeEl.classList.contains('language-anima') || codeEl.getAttribute('data-lang') === 'anima');
+    if (isAnimaCode && !document.getElementById('pg-editor')) {
       const preset = codeEl.dataset && codeEl.dataset.pgPreset;
       const raw = ((codeEl.dataset && codeEl.dataset.rawCode) || pre.textContent || '').trim();
       if (preset || raw.length > 0) {
