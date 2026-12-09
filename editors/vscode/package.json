@@ -1,8 +1,8 @@
 {
   "name": "anima-lang",
   "displayName": "Anima Language Support",
-  "description": "Syntax highlighting and real-time formal verification (SPARK, FSP/LTS, Petri/WF-Net, Alloy/Rel, Distributed Protocol) for Anima (.anm) via anima lsp.",
-  "version": "0.1.0",
+  "description": "Syntax highlighting (f-strings, multiline strings, ## / ##! doc comments) and full LSP + 5-kernel formal verification (SPARK, FSP/LTS, Petri/WF-Net, Alloy/Rel, Distributed Protocol) for Anima (.anm) via anima lsp.",
+  "version": "0.2.0",
   "publisher": "xiongnemo",
   "repository": {
     "type": "git",
