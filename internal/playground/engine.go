@@ -477,6 +477,18 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 			Diagnostics: rep.Diagnostics,
 		}
 	}
+	if val.Kind == vm.ValInt && val.Int != 0 {
+		return Response{
+			OK:          false,
+			Action:      "run",
+			Stage:       "run",
+			VerifyText:  vbuf.String(),
+			Stdout:      outBuf.String(),
+			Stderr:      fmt.Sprintf("main exited with status %d", val.Int),
+			Kernels:     kernels,
+			Diagnostics: rep.Diagnostics,
+		}
+	}
 
 	return Response{
 		OK:          true,

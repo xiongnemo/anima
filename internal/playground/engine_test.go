@@ -137,3 +137,23 @@ protocol Ping:
 		t.Fatalf("expected 5 kernels, got %d", len(resp.Kernels))
 	}
 }
+
+func TestExecuteNonzeroExitCode(t *testing.T) {
+	src := `def main() -> int:
+    print("before exit")
+    return 2
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if resp.OK {
+		t.Fatalf("expected OK=false for nonzero exit code, got OK=true")
+	}
+	if resp.Stage != "run" {
+		t.Fatalf("expected stage=run, got %q", resp.Stage)
+	}
+	if !strings.Contains(resp.Stdout, "before exit") {
+		t.Fatalf("expected stdout to be preserved, got %q", resp.Stdout)
+	}
+	if !strings.Contains(resp.Stderr, "status 2") {
+		t.Fatalf("expected exit status in stderr, got %q", resp.Stderr)
+	}
+}
