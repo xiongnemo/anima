@@ -33,7 +33,7 @@
       { id: 'bridge', label: '3. FSP / LTS：单行道桥并发安全' },
       { id: 'workflow', label: '4. Petri / WF-Net：并发结算工作流' },
       { id: 'alloy', label: '5. Alloy 关系模型：无环文件系统' },
-      { id: 'protocol', label: '6. 分布式 BMC：异步丢包 Ping-Pong' },
+      { id: 'protocol', label: '6. 分布式 BMC：两阶段提交（2PC）' },
       { id: 'stdin_cli', label: '7. 交互式 Stdin + 多行 f-string' }
     ]
   } : {
@@ -66,7 +66,7 @@
       { id: 'bridge', label: '3. FSP / LTS: Single-Lane Bridge' },
       { id: 'workflow', label: '4. Petri / WF-Net: Settlement Workflow' },
       { id: 'alloy', label: '5. Alloy Model: Acyclic Filesystem' },
-      { id: 'protocol', label: '6. Distributed BMC: Async Ping-Pong' },
+      { id: 'protocol', label: '6. Distributed BMC: Two-Phase Commit (2PC)' },
       { id: 'stdin_cli', label: '7. Interactive Stdin + Multiline f-string' }
     ]
   };
@@ -179,32 +179,84 @@ def main() -> int:
       stdin: ''
     },
     workflow: {
-      code: `##! Concurrent settlement workflow verified as a 1-safe, sound Petri / WF-Net.
-##! Try deleting \`release worker_slot\` to watch the Petri kernel catch the resource leak!
+      code: `##! Order settlement workflow verified by SPARK + FSP/LTS + Petri / WF-Net.
+##! Try deleting \`release verifier_slot\` to watch the Petri kernel catch the resource leak!
 
-## Settlement workflow with a bounded worker pool.
-workflow SettleOrder(amount: int[1..10_000]) -> bool:
+type Money = int[0..1_000_000]
+type TxAmount = int[1..10_000]
+
+entity Account:
+    balance: Money
+    escrow: Money
+    invariant: balance + escrow <= 1_000_000
+
+port AuditLog:
+    protocol:
+        state Closed:
+            on open_log -> Open
+        state Open:
+            on write_entry -> Open
+            on close_log -> Closed
+    extern def open_log()
+    extern def write_entry(amt: TxAmount, ok: bool)
+    extern def close_log()
+
+def lock_funds(mut acc: Account, amt: TxAmount) -> bool:
+    requires: acc.balance + acc.escrow <= 990_000
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance >= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+
+monitor VaultMutex:
+    writers: control int[0..1] = 0
+    state Unlocked:
+        invariant: writers == 0
+        on acquire -> Locked:
+            writers = 1
+    state Locked:
+        invariant: writers == 1
+        on release -> Unlocked:
+            writers = 0
+
+## Lock funds, then settle vault and audit log in parallel without leaks.
+workflow HandleOrder(mut acc: Account, amt: TxAmount) -> bool:
     verify: sound, 1_safe
-    pool worker_slot: int[0..2] = 2
+    pool verifier_slot: int[0..2] = 2
 
-    start -> parallel_settle:
-        ok = amount > 0
+    start -> check_and_lock:
+        ok = False
+        if acc.balance + acc.escrow <= 990_000:
+            ok = lock_funds(mut acc, amt)
+
+    choice after check_and_lock:
+        when ok -> parallel_settle
+        when not ok -> reject_tx
 
     fork parallel_settle:
-        branch charge_card:
-            acquire worker_slot
-            release worker_slot
-        branch record_ledger:
-            acquire worker_slot
-            release worker_slot
+        branch commit_vault:
+            sync VaultMutex.acquire
+            sync VaultMutex.release
+        branch risk_audit:
+            acquire verifier_slot
+            call AuditLog.open_log()
+            call AuditLog.write_entry(amt, True)
+            call AuditLog.close_log()
+            release verifier_slot
     join settle_done
 
     step finalize_ok after settle_done -> done:
-        return ok
+        return True
+    step reject_tx -> done:
+        return False
 
 def main() -> int:
-    ok = run_workflow SettleOrder(500)
-    print(f"SettleOrder result={ok} (proved bounded, 1-safe, and sound!)")
+    acc = Account(balance=1000, escrow=0)
+    ok1 = run_workflow HandleOrder(mut acc, 250)
+    ok2 = run_workflow HandleOrder(mut acc, 5000)
+    print(f"HandleOrder ok1={ok1} ok2={ok2} balance={acc.balance} escrow={acc.escrow}")
     return 0
 `,
       stdin: ''
@@ -241,41 +293,73 @@ def main() -> int:
       stdin: ''
     },
     protocol: {
-      code: `##! Asynchronous Ping-Pong protocol verified by Distributed Protocol BMC.
-##! Explores message drops and interleavings up to bound 6.
+      code: `##! Two-phase commit protocol verified by Distributed Protocol BMC.
+##! Explores async, drop, duplicate, reorder, and crash faults up to bound 8.
 
-protocol PingPong:
-    role Client(1):
+## Verify atomic commit/abort agreement across \`Coordinator\` and \`Participant\`.
+protocol TwoPhaseCommit:
+    role Coordinator(1):
         state phase: int[0..2] = 0
-    role Server(1):
-        state seen: int[0..1] = 0
+        state yes_mask: int[0..3] = 0
+        state prepared_sent: bool = False
+    role Participant(2):
+        state phase: int[0..3] = 0
 
-    message Ping(v: int[0..0])
-    message Pong(v: int[0..0])
+    message Prepare(r: int[0..0])
+    message VoteYes(from_id: int[0..1])
+    message VoteNo(from_id: int[0..1])
+    message Commit(r: int[0..0])
+    message Abort(r: int[0..0])
 
-    network: async, drop
-    max_inflight: 2
-    bound: 6
+    network: async, drop, duplicate, reorder, crash
+    max_inflight: 4
+    bound: 8
 
-    action Client.send_ping(self):
+    action Coordinator.send_prepare(self):
+        when not self.prepared_sent and self.phase == 0
+        self.prepared_sent = True
+        broadcast Participant: Prepare(r=0)
+
+    action Participant.vote_yes(self) on recv Prepare(r):
         when self.phase == 0
         self.phase = 1
-        send Server[0]: Ping(v=0)
+        send Coordinator[0]: VoteYes(from_id=self.id)
 
-    action Server.handle_ping(self) on recv Ping(v):
-        self.seen = 1
-        send Client[0]: Pong(v=0)
+    action Participant.vote_no(self) on recv Prepare(r):
+        when self.phase == 0
+        self.phase = 3
+        send Coordinator[0]: VoteNo(from_id=self.id)
 
-    action Client.handle_pong(self) on recv Pong(v):
-        when self.phase == 1
+    action Coordinator.on_yes(self) on recv VoteYes(from_id):
+        when self.phase == 0
+        self.yes_mask = self.yes_mask | (1 << from_id)
+        if self.yes_mask == 3:
+            self.phase = 1
+            broadcast Participant: Commit(r=0)
+
+    action Coordinator.on_no(self) on recv VoteNo(from_id):
+        when self.phase == 0
+        self.phase = 2
+        broadcast Participant: Abort(r=0)
+
+    action Participant.on_commit(self) on recv Commit(r):
         self.phase = 2
 
-    invariant PongRequiresServerSeen:
-        forall c in Client, s in Server:
-            not (c.phase == 2 and s.seen == 0)
+    action Participant.on_abort(self) on recv Abort(r):
+        self.phase = 3
+
+    invariant Atomicity:
+        forall p1 in Participant, p2 in Participant:
+            not (p1.phase == 2 and p2.phase == 3)
+
+    reachable CanCommit:
+        exists p in Participant: p.phase == 2
+
+    reachable CanAbort:
+        exists p in Participant: p.phase == 3
 
 def main() -> int:
-    print("PingPong protocol invariant proved under async + drop faults!")
+    print("TwoPhaseCommit atomicity proved under async/drop/duplicate/reorder/crash faults!")
     return 0
 `,
       stdin: ''
