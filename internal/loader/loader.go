@@ -8,6 +8,7 @@ import (
 
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/pkg"
 )
 
 type loadedModule struct {
@@ -205,7 +206,13 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		if _, dup := localAliases[imp.Alias]; dup {
 			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
 		}
-		target := resolveLocalImportPath(absPath, imp.Path)
+		target, handled, err := pkg.ResolveImport(absPath, imp.Path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
+		}
+		if !handled {
+			target = resolveLocalImportPath(absPath, imp.Path)
+		}
 		absTarget, err := filepath.Abs(target)
 		if err != nil {
 			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)

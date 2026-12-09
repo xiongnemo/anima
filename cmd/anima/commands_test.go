@@ -11,17 +11,17 @@ import (
 func TestInitFmtCheckRunTestWorkflow(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. anima init creates starter project.
-	if code := cmdInit([]string{dir}); code != 0 {
+	// 1. anima init creates starter project with anima.toml, src/main.anm, tests/main_test.anm.
+	if code := cmdInit([]string{"--name", "starter_app", dir}); code != 0 {
 		t.Fatalf("cmdInit failed with exit code %d", code)
 	}
-	mainPath := filepath.Join(dir, "main.anm")
-	testPath := filepath.Join(dir, "main_test.anm")
-	if _, err := os.Stat(mainPath); err != nil {
-		t.Fatalf("expected main.anm: %v", err)
-	}
-	if _, err := os.Stat(testPath); err != nil {
-		t.Fatalf("expected main_test.anm: %v", err)
+	manifestPath := filepath.Join(dir, "anima.toml")
+	mainPath := filepath.Join(dir, "src", "main.anm")
+	testPath := filepath.Join(dir, "tests", "main_test.anm")
+	for _, p := range []string{manifestPath, mainPath, testPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s: %v", p, err)
+		}
 	}
 
 	// 2. Starter files must already be canonically formatted.
@@ -29,7 +29,7 @@ func TestInitFmtCheckRunTestWorkflow(t *testing.T) {
 		t.Fatalf("starter files failed `anima fmt --check` with code %d", code)
 	}
 
-	// 3. Starter main.anm must verify and run cleanly.
+	// 3. Starter src/main.anm must verify and run cleanly (both explicit and zero-arg inside project).
 	if code := cmdCheck([]string{mainPath}); code != 0 {
 		t.Fatalf("starter main.anm failed `anima check` with code %d", code)
 	}
@@ -37,7 +37,20 @@ func TestInitFmtCheckRunTestWorkflow(t *testing.T) {
 		t.Fatalf("starter main.anm failed `anima run` with code %d", code)
 	}
 
-	// 4. Starter project must pass `anima test`.
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	if code := cmdCheck(nil); code != 0 {
+		t.Fatalf("zero-arg `anima check` inside project failed with code %d", code)
+	}
+	if code := cmdRun(nil); code != 0 {
+		t.Fatalf("zero-arg `anima run` inside project failed with code %d", code)
+	}
+
+	// 4. Starter project must pass `anima test` (resolving `import starter_app.main as app`).
 	if code := cmdTest([]string{"-v", dir}); code != 0 {
 		t.Fatalf("starter project failed `anima test` with code %d", code)
 	}
@@ -52,16 +65,64 @@ func TestInitFmtCheckRunTestWorkflow(t *testing.T) {
 	}
 	got, _ := os.ReadFile(mainPath)
 	if string(got) != custom {
-		t.Fatalf("cmdInit overwrote existing main.anm without --force")
+		t.Fatalf("cmdInit overwrote existing src/main.anm without --force")
 	}
 
 	// 6. Re-running init with --force restores starter template.
-	if code := cmdInit([]string{"--force", dir}); code != 0 {
+	if code := cmdInit([]string{"--force", "--name", "starter_app", dir}); code != 0 {
 		t.Fatalf("cmdInit --force failed: %d", code)
 	}
 	got, _ = os.ReadFile(mainPath)
 	if string(got) != starterMainAnm {
-		t.Fatalf("cmdInit --force did not restore starter main.anm")
+		t.Fatalf("cmdInit --force did not restore starter src/main.anm")
+	}
+}
+
+func TestPkgAddSyncListWorkflow(t *testing.T) {
+	ws := t.TempDir()
+	libDir := filepath.Join(ws, "calc")
+	appDir := filepath.Join(ws, "app")
+	if err := os.MkdirAll(filepath.Join(libDir, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "anima.toml"), []byte("[package]\nname = \"calc\"\nversion = \"0.2.0\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "src", "lib.anm"), []byte("def triple(x: int[0..100]) -> int[0..300]:\n    return x * 3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdInit([]string{"--name", "app", appDir}); code != 0 {
+		t.Fatalf("cmdInit app failed: %d", code)
+	}
+
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(appDir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	if code := cmdPkg([]string{"add", "--path", "../calc", "calc"}); code != 0 {
+		t.Fatalf("cmdPkg add failed: %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(appDir, "anima.lock")); err != nil {
+		t.Fatalf("expected anima.lock after pkg add: %v", err)
+	}
+	if code := cmdPkg([]string{"list"}); code != 0 {
+		t.Fatalf("cmdPkg list failed: %d", code)
+	}
+	if code := cmdPkg([]string{"sync"}); code != 0 {
+		t.Fatalf("cmdPkg sync failed: %d", code)
+	}
+
+	appMain := filepath.Join(appDir, "src", "main.anm")
+	if err := os.WriteFile(appMain, []byte("import calc as c\n\ndef main() -> int:\n    print(f\"v={c.triple(7)}\")\n    return 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdCheck(nil); code != 0 {
+		t.Fatalf("zero-arg cmdCheck with path dep failed: %d", code)
+	}
+	if code := cmdRun(nil); code != 0 {
+		t.Fatalf("zero-arg cmdRun with path dep failed: %d", code)
 	}
 }
 
@@ -436,5 +497,57 @@ def deposit(acc: Account, amt: int) -> int:
 	}
 	if len(entries) != 3 {
 		t.Fatalf("expected 3 distinct doc files without overwrite, got %d: %+v", len(entries), entries)
+	}
+}
+
+func TestCmdRunProjectEntryWithDashDashArgs(t *testing.T) {
+	dir := t.TempDir()
+	if code := cmdInit([]string{dir}); code != 0 {
+		t.Fatalf("cmdInit failed: %d", code)
+	}
+	mainSrc := `import std.cli as cli
+
+def main() -> int:
+    xs = cli.args()
+    i = 1
+    while i < len(xs):
+        invariant: i >= 1
+        decreases: len(xs) - i
+        print(xs[i])
+        i = i + 1
+    return 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "src", "main.anm"), []byte(mainSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	var code int
+	out := captureStdout(t, func() {
+		code = cmdRun([]string{"--", "hello-arg"})
+	})
+	if code != 0 {
+		t.Fatalf("cmdRun -- hello-arg failed with code=%d out=%s", code, out)
+	}
+	if !strings.Contains(out, "hello-arg") {
+		t.Fatalf("expected program to receive 'hello-arg', got: %s", out)
+	}
+
+	// Literal "--" after a program argument must be preserved verbatim.
+	out = captureStdout(t, func() {
+		code = cmdRun([]string{filepath.Join("src", "main.anm"), "foo", "--", "bar"})
+	})
+	if code != 0 {
+		t.Fatalf("cmdRun file foo -- bar failed with code=%d out=%s", code, out)
+	}
+	if !strings.Contains(out, "foo\n--\nbar") {
+		t.Fatalf("expected literal '--' to be preserved in program args, got: %q", out)
 	}
 }
