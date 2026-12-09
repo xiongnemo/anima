@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima Playground — Verify &amp; Run Anima in Your Browser</title>
+  <meta name="description" content="Run Anima's 5 formal verification kernels (SPARK + AnimaSMT, FSP/LTS, Petri/WF-Net, Alloy/Kodkod, Distributed BMC) and bytecode VM directly in your browser via WebAssembly." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./quickstart.html">Quick Start</a>
+        <a class="active" href="./playground.html">Playground</a>
+        <a href="./examples.html">Examples</a>
+        <a href="./reference.html">Language Reference</a>
+        <a href="./stdlib.html">Standard Library</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="./zh/playground.html" data-lang-switch="zh" lang="zh-CN">中文</a>
+        <button class="theme-btn" type="button" data-theme-toggle>Light</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-page">
+    <div class="container">
+      <div class="pg-head">
+        <div>
+          <h1>Anima Playground</h1>
+          <p>All 5 formal verification kernels + bytecode VM running locally in your browser via WebAssembly — zero server round-trips, fail-closed before execution.</p>
+        </div>
+      </div>
+
+      <div class="pg-toolbar">
+        <select id="pg-preset" class="pg-select" aria-label="Example preset"></select>
+        <div class="pg-toolbar-group">
+          <button id="pg-btn-run" class="pg-btn pg-btn-primary" type="button" disabled title="Ctrl+Enter / Cmd+Enter">▶ Run</button>
+          <button id="pg-btn-check" class="pg-btn" type="button" disabled>✓ Check</button>
+          <button id="pg-btn-format" class="pg-btn" type="button" disabled>Format</button>
+          <button id="pg-btn-lint" class="pg-btn" type="button" disabled>Lint</button>
+          <button id="pg-btn-doc" class="pg-btn" type="button" disabled>Doc</button>
+        </div>
+        <label class="pg-check-label">
+          <input id="pg-explain" type="checkbox" />
+          <span>Explain VCs</span>
+        </label>
+        <span class="pg-toolbar-spacer"></span>
+        <div class="pg-toolbar-group">
+          <button id="pg-btn-stop" class="pg-btn pg-btn-danger" type="button" disabled>Stop</button>
+          <button id="pg-btn-share" class="pg-btn" type="button">Share</button>
+        </div>
+      </div>
+
+      <div class="pg-workspace">
+        <section class="pg-pane" aria-label="Editor">
+          <div class="pg-pane-header">
+            <span>playground.anm</span>
+            <span>Ctrl+Enter to verify &amp; run</span>
+          </div>
+          <div class="pg-editor-wrap">
+            <pre id="pg-gutter" class="pg-gutter" data-no-code-actions aria-hidden="true">1</pre>
+            <div class="pg-editor-layer">
+              <pre id="pg-highlight" class="pg-highlight" data-no-code-actions aria-hidden="true"><code id="pg-highlight-code"></code></pre>
+              <textarea id="pg-editor" class="pg-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Anima source code"></textarea>
+            </div>
+          </div>
+          <details class="pg-stdin-box">
+            <summary>Stdin (for <code>std.io.read_line</code> / <code>prompt</code>)</summary>
+            <textarea id="pg-stdin" class="pg-stdin-input" spellcheck="false" placeholder="Optional lines passed to stdin..."></textarea>
+          </details>
+        </section>
+
+        <section class="pg-pane" aria-label="Output">
+          <div id="pg-status" class="pg-status" data-state="loading">
+            <span id="pg-status-dot" class="pg-dot pg-dot-loading"></span>
+            <span id="pg-status-text">Loading Anima WASM…</span>
+            <span id="pg-status-time" class="pg-status-time"></span>
+          </div>
+          <div id="pg-kernels" class="pg-kernels"></div>
+          <div class="pg-out-tabs">
+            <button class="pg-out-tab active" type="button" data-pg-tab="output">Output</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="verify">Verification</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="diags">Diagnostics</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="doc">Doc</button>
+          </div>
+          <div class="pg-out-body">
+            <div class="pg-out-panel active" data-pg-panel="output">
+              <pre id="pg-out-stdout" class="pg-pre" data-no-code-actions></pre>
+              <pre id="pg-out-stderr" class="pg-pre pg-pre-err" data-no-code-actions hidden></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="verify">
+              <pre id="pg-out-verify" class="pg-pre" data-no-code-actions></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="diags">
+              <pre id="pg-out-diags" class="pg-pre" data-no-code-actions></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="doc">
+              <pre id="pg-out-doc" class="pg-pre" data-no-code-actions></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Anima — Formally verified systems &amp; modeling language.</span>
+      <span>Runs 100% client-side in WebAssembly · <a href="./quickstart.html">Quick Start</a> · <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a></span>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+  <script src="./playground.js"></script>
+</body>
+</html>

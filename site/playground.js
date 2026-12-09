@@ -1,0 +1,724 @@
+/* Anima Browser WASM Playground Controller */
+(() => {
+  const root = document.documentElement;
+  const isZh = (root.getAttribute('lang') || '').toLowerCase().startsWith('zh');
+
+  const T = isZh ? {
+    loading: '正在加载 Anima WASM（五核验证器 + VM）…',
+    ready: '就绪 · 五核验证器 + VM 已在浏览器中加载',
+    running: '正在验证与运行…',
+    checking: '正在执行五核形式化验证…',
+    formatting: '正在格式化…',
+    linting: '正在静态检查…',
+    docgen: '正在生成文档…',
+    stopped: '已中止执行并重启 WASM 工作线程。',
+    initErr: 'WASM 加载失败',
+    passed: '通过',
+    failed: '失败',
+    verifiedAndRan: '全部验证核通过 · 运行成功',
+    verifiedOnly: '全部验证核通过',
+    verifyRejected: '形式化验证失败 · 已拒绝运行',
+    errStage: '错误',
+    formattedOk: '已按规范格式化代码',
+    lintOk: 'Lint 检查完成',
+    docOk: '文档生成完成',
+    copiedLink: '已复制分享链接',
+    shareLink: '分享链接',
+    noOutput: '（无标准输出）',
+    noDiags: '0 条诊断信息',
+    noDoc: '点击「生成文档」以提取 ##! / ## 文档注释。',
+    presets: [
+      { id: 'escrow', label: '1. SPARK 契约：托管账户守恒' },
+      { id: 'fail_closed', label: '2. 失败即拒绝：除零反例演示' },
+      { id: 'bridge', label: '3. FSP / LTS：单行道桥并发安全' },
+      { id: 'workflow', label: '4. Petri / WF-Net：并发结算工作流' },
+      { id: 'alloy', label: '5. Alloy 关系模型：无环文件系统' },
+      { id: 'protocol', label: '6. 分布式 BMC：异步丢包 Ping-Pong' },
+      { id: 'stdin_cli', label: '7. 交互式 Stdin + 多行 f-string' }
+    ]
+  } : {
+    loading: 'Loading Anima WASM (5 verification kernels + VM)…',
+    ready: 'Ready · 5 verification kernels + VM loaded in browser',
+    running: 'Verifying and running…',
+    checking: 'Running 5-kernel formal verification…',
+    formatting: 'Formatting…',
+    linting: 'Running linter…',
+    docgen: 'Generating docs…',
+    stopped: 'Execution cancelled and WASM worker restarted.',
+    initErr: 'Failed to load WASM',
+    passed: 'PASS',
+    failed: 'FAIL',
+    verifiedAndRan: 'All kernels passed · Executed cleanly',
+    verifiedOnly: 'All verification kernels passed',
+    verifyRejected: 'Verification failed · Execution refused',
+    errStage: 'Error',
+    formattedOk: 'Formatted source canonically',
+    lintOk: 'Lint completed',
+    docOk: 'Documentation generated',
+    copiedLink: 'Share link copied',
+    shareLink: 'Share',
+    noOutput: '(no stdout)',
+    noDiags: '0 diagnostics',
+    noDoc: 'Click "Doc" to extract ##! / ## documentation comments.',
+    presets: [
+      { id: 'escrow', label: '1. SPARK Contracts: Escrow Conservation' },
+      { id: 'fail_closed', label: '2. Fail-Closed Demo: Division by Zero' },
+      { id: 'bridge', label: '3. FSP / LTS: Single-Lane Bridge' },
+      { id: 'workflow', label: '4. Petri / WF-Net: Settlement Workflow' },
+      { id: 'alloy', label: '5. Alloy Model: Acyclic Filesystem' },
+      { id: 'protocol', label: '6. Distributed BMC: Async Ping-Pong' },
+      { id: 'stdin_cli', label: '7. Interactive Stdin + Multiline f-string' }
+    ]
+  };
+
+  const PRESET_SOURCES = {
+    escrow: {
+      code: `##! Escrow account verified by SPARK + AnimaSMT.
+##! Try breaking the postcondition (e.g. change \`+ amt\` to \`+ 1\`)
+##! and watch Anima refuse to run before executing a single line.
+
+## Refined monetary amount in cents (0..1,000,000).
+type Money = int[0..1_000_000]
+
+## Account entity with spendable balance and escrowed funds.
+entity Account:
+    balance: Money
+    escrow: Money
+    invariant: balance + escrow <= 1_000_000
+
+## Lock \`amt\` from \`balance\` into \`escrow\`, proving total funds are conserved.
+def lock_funds(mut acc: Account, amt: int[1..10_000]) -> bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance >= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+
+## Entrypoint demonstrating verified state transitions.
+def main() -> int:
+    acc = Account(balance=5000, escrow=0)
+    ok = lock_funds(mut acc, 1200)
+    print(f"locked={ok} balance={acc.balance} escrow={acc.escrow} total={acc.balance + acc.escrow}")
+    return 0
+`,
+      stdin: ''
+    },
+    fail_closed: {
+      code: `##! Fail-closed verification demo:
+##! \`unsafe_div\` does NOT prove \`b != 0\`, so Anima refuses to run it.
+##! Fix it by adding \`requires: b != 0\` (or changing \`b: int\` to \`b: int[1..1000]\`),
+##! then click Run again!
+
+## Intentionally missing precondition on divisor \`b\`.
+def unsafe_div(a: int[0..1000], b: int) -> int:
+    return a / b
+
+def main() -> int:
+    print(f"result = {unsafe_div(100, 5)}")
+    return 0
+`,
+      stdin: ''
+    },
+    bridge: {
+      code: `##! Single-lane bridge concurrency model verified by FSP / LTSA.
+##! Proves mutual exclusion (red and blue cars never share the bridge),
+##! deadlock freedom, progress, and LTL response across all interleavings.
+
+## Red car crossing left-to-right.
+machine RedCar:
+    state Idle:
+        on red_enter -> OnBridge
+    state OnBridge:
+        on red_exit -> Idle
+
+## Blue car crossing right-to-left.
+machine BlueCar:
+    state Idle:
+        on blue_enter -> OnBridge
+    state OnBridge:
+        on blue_exit -> Idle
+
+## Safety property forbidding opposing cars on the bridge simultaneously.
+property OneWaySafety:
+    state Empty:
+        on red_enter -> RedBusy
+        on blue_enter -> BlueBusy
+    state RedBusy:
+        on red_exit -> Empty
+    state BlueBusy:
+        on blue_exit -> Empty
+
+## Guarded bridge controller coordinating access.
+monitor BridgeController:
+    state Free:
+        on red_enter -> RedCrossing
+        on blue_enter -> BlueCrossing
+    state RedCrossing:
+        on red_exit -> Free
+    state BlueCrossing:
+        on blue_exit -> Free
+
+progress RedProgress = {red_enter}
+
+system SingleLaneBridge:
+    compose:
+        red: RedCar
+        blue: BlueCar
+        ctrl: BridgeController
+    check:
+        deadlock_free
+        satisfies OneWaySafety
+        satisfies RedProgress
+        ltl: always (red_enter -> eventually red_exit)
+
+def main() -> int:
+    print("SingleLaneBridge passed deadlock_free, OneWaySafety, RedProgress, and LTL!")
+    return 0
+`,
+      stdin: ''
+    },
+    workflow: {
+      code: `##! Concurrent settlement workflow verified as a 1-safe, sound Petri / WF-Net.
+##! Try deleting \`release worker_slot\` to watch the Petri kernel catch the resource leak!
+
+## Settlement workflow with a bounded worker pool.
+workflow SettleOrder(amount: int[1..10_000]) -> bool:
+    verify: sound, 1_safe
+    pool worker_slot: int[0..2] = 2
+
+    start -> parallel_settle:
+        ok = amount > 0
+
+    fork parallel_settle:
+        branch charge_card:
+            acquire worker_slot
+            release worker_slot
+        branch record_ledger:
+            acquire worker_slot
+            release worker_slot
+    join settle_done
+
+    step finalize_ok after settle_done -> done:
+        return ok
+
+def main() -> int:
+    ok = run_workflow SettleOrder(500)
+    print(f"SettleOrder result={ok} (proved bounded, 1-safe, and sound!)")
+    return 0
+`,
+      stdin: ''
+    },
+    alloy: {
+      code: `##! Bounded relational filesystem model verified by the Alloy / Kodkod kernel.
+##! Compiled to CNF and solved by Anima's built-in CDCL SAT solver.
+
+## File node.
+entity File:
+    name: str
+
+## Directory node with child \`subdirs\` and \`files\` relations.
+entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+    rel files -> 0..* File
+
+## Prove acyclicity, unique root, and disjoint subdirectories up to scope 4.
+model FileSystem:
+    scope Dir = 4
+    scope File = 4
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    fact SingleParent: forall d: Dir => lone(d.~subdirs)
+    fact UniqueRoot: one r: Dir => forall d: Dir => d in r.*subdirs
+
+    assert NoSelfDir: forall d: Dir => d not in d.^subdirs
+    assert Disjoint: forall a, b: Dir => (a != b => no(a.subdirs & b.subdirs))
+
+def main() -> int:
+    print("FileSystem relational assertions proved by CDCL SAT!")
+    return 0
+`,
+      stdin: ''
+    },
+    protocol: {
+      code: `##! Asynchronous Ping-Pong protocol verified by Distributed Protocol BMC.
+##! Explores message drops and interleavings up to bound 6.
+
+protocol PingPong:
+    role Client(1):
+        state phase: int[0..2] = 0
+    role Server(1):
+        state seen: int[0..1] = 0
+
+    message Ping(v: int[0..0])
+    message Pong(v: int[0..0])
+
+    network: async, drop
+    max_inflight: 2
+    bound: 6
+
+    action Client.send_ping(self):
+        when self.phase == 0
+        self.phase = 1
+        send Server[0]: Ping(v=0)
+
+    action Server.handle_ping(self) on recv Ping(v):
+        self.seen = 1
+        send Client[0]: Pong(v=0)
+
+    action Client.handle_pong(self) on recv Pong(v):
+        when self.phase == 1
+        self.phase = 2
+
+    invariant PongRequiresServerSeen:
+        forall c in Client, s in Server:
+            not (c.phase == 2 and s.seen == 0)
+
+def main() -> int:
+    print("PingPong protocol invariant proved under async + drop faults!")
+    return 0
+`,
+      stdin: ''
+    },
+    stdin_cli: {
+      code: `##! Interactive stdin + multiline f-string + \`##\` documentation showcase.
+##! Open the Stdin panel below to edit input lines, or click Doc / Format / Lint!
+
+import std.io as io
+
+## Format a greeting banner using a dedented multiline f-string.
+def make_banner(name: str, count: int[0..1000]) -> str:
+    return f"""
+    ================================
+    Hello, {name}!
+    Lines processed: {count}
+    ================================
+    """
+
+## Read lines from stdin and echo them with verified bounds.
+def main() -> int:
+    name = "Anima"
+    count: int[0..1000] = 0
+    match io.read_line():
+        Ok(line) ->
+            name = line
+            count = count + 1
+        Err(_) ->
+            print("(stdin was empty, using default name)")
+    print(make_banner(name, count))
+    return 0
+`,
+      stdin: 'Nemo\n'
+    }
+  };
+
+  // DOM elements
+  const editor = document.getElementById('pg-editor');
+  const highlightPre = document.getElementById('pg-highlight');
+  const highlightCode = document.getElementById('pg-highlight-code');
+  const gutter = document.getElementById('pg-gutter');
+  const presetSelect = document.getElementById('pg-preset');
+  const stdinInput = document.getElementById('pg-stdin');
+  const explainToggle = document.getElementById('pg-explain');
+
+  const btnRun = document.getElementById('pg-btn-run');
+  const btnCheck = document.getElementById('pg-btn-check');
+  const btnFormat = document.getElementById('pg-btn-format');
+  const btnLint = document.getElementById('pg-btn-lint');
+  const btnDoc = document.getElementById('pg-btn-doc');
+  const btnShare = document.getElementById('pg-btn-share');
+  const btnStop = document.getElementById('pg-btn-stop');
+
+  const statusBar = document.getElementById('pg-status');
+  const statusDot = document.getElementById('pg-status-dot');
+  const statusText = document.getElementById('pg-status-text');
+  const statusTime = document.getElementById('pg-status-time');
+  const kernelsRow = document.getElementById('pg-kernels');
+
+  const outStdout = document.getElementById('pg-out-stdout');
+  const outStderr = document.getElementById('pg-out-stderr');
+  const outVerify = document.getElementById('pg-out-verify');
+  const outDiags = document.getElementById('pg-out-diags');
+  const outDoc = document.getElementById('pg-out-doc');
+
+  const tabBtns = Array.from(document.querySelectorAll('[data-pg-tab]'));
+  const tabPanels = Array.from(document.querySelectorAll('[data-pg-panel]'));
+
+  if (!editor) return;
+
+  // Populate presets
+  T.presets.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label;
+    presetSelect.appendChild(opt);
+  });
+
+  function switchTab(name) {
+    tabBtns.forEach((b) => b.classList.toggle('active', b.getAttribute('data-pg-tab') === name));
+    tabPanels.forEach((p) => p.classList.toggle('active', p.getAttribute('data-pg-panel') === name));
+  }
+  tabBtns.forEach((b) => {
+    b.addEventListener('click', () => switchTab(b.getAttribute('data-pg-tab')));
+  });
+
+  // Syntax highlight + line numbers sync
+  function renderEditor() {
+    const src = editor.value;
+    const hl = typeof window.AnimaHighlight === 'function'
+      ? window.AnimaHighlight(src)
+      : src.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // Trailing newline keeps scroll height matched when source ends with \n
+    highlightCode.innerHTML = hl + (src.endsWith('\n') ? '\n' : '');
+    const lineCount = src.split('\n').length;
+    let nums = '';
+    for (let i = 1; i <= lineCount; i++) {
+      nums += i + '\n';
+    }
+    gutter.textContent = nums;
+    syncScroll();
+  }
+
+  function syncScroll() {
+    highlightPre.scrollTop = editor.scrollTop;
+    highlightPre.scrollLeft = editor.scrollLeft;
+    gutter.scrollTop = editor.scrollTop;
+  }
+
+  editor.addEventListener('input', renderEditor);
+  editor.addEventListener('scroll', syncScroll);
+
+  // Comfortable editing: Tab inserts 4 spaces, Enter preserves indent & continues ## / ##!, Ctrl+Enter runs
+  editor.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runAction('run');
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = editor.selectionStart;
+      const end = editor.selectionEnd;
+      const val = editor.value;
+      editor.value = val.slice(0, start) + '    ' + val.slice(end);
+      editor.selectionStart = editor.selectionEnd = start + 4;
+      renderEditor();
+      return;
+    }
+    if (e.key === 'Enter') {
+      const start = editor.selectionStart;
+      const val = editor.value;
+      const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+      const curLine = val.slice(lineStart, start);
+      const indentMatch = curLine.match(/^([ \t]*)/);
+      let indent = indentMatch ? indentMatch[1] : '';
+      const trimmed = curLine.trim();
+      let prefix = indent;
+      if (trimmed.startsWith('##! ')) {
+        prefix = indent + '##! ';
+      } else if (trimmed.startsWith('## ') && !trimmed.startsWith('###')) {
+        prefix = indent + '## ';
+      } else if (trimmed.endsWith(':')) {
+        prefix = indent + '    ';
+      }
+      if (prefix.length > 0) {
+        e.preventDefault();
+        const end = editor.selectionEnd;
+        editor.value = val.slice(0, start) + '\n' + prefix + val.slice(end);
+        editor.selectionStart = editor.selectionEnd = start + 1 + prefix.length;
+        renderEditor();
+      }
+    }
+  });
+
+  // Base64URL helpers for #code= sharing
+  function encodeCode(str) {
+    if (typeof window.AnimaEncodeCode === 'function') return window.AnimaEncodeCode(str);
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeCode(b64) {
+    if (typeof window.AnimaDecodeCode === 'function') return window.AnimaDecodeCode(b64);
+    const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function loadInitialCode() {
+    const hash = window.location.hash || '';
+    const match = hash.match(/(?:^#|&)code=([^&]+)/);
+    if (match) {
+      try {
+        editor.value = decodeCode(match[1]);
+        const stdinMatch = hash.match(/(?:^#|&)stdin=([^&]+)/);
+        if (stdinMatch && stdinInput) {
+          stdinInput.value = decodeCode(stdinMatch[1]);
+        }
+        renderEditor();
+        return;
+      } catch {
+        // Fall through to default preset
+      }
+    }
+    const presetMatch = hash.match(/(?:^#|&)preset=([a-z0-9_]+)/i);
+    const initialId = (presetMatch && PRESET_SOURCES[presetMatch[1]]) ? presetMatch[1] : 'escrow';
+    presetSelect.value = initialId;
+    editor.value = PRESET_SOURCES[initialId].code;
+    if (stdinInput) stdinInput.value = PRESET_SOURCES[initialId].stdin;
+    renderEditor();
+  }
+
+  presetSelect.addEventListener('change', () => {
+    const p = PRESET_SOURCES[presetSelect.value];
+    if (!p) return;
+    editor.value = p.code;
+    if (stdinInput) stdinInput.value = p.stdin;
+    renderEditor();
+    if (workerReady && !busy) {
+      runAction('run');
+    }
+  });
+
+  // Status UI helpers
+  function setStatus(kind, msg, durationMs) {
+    statusBar.dataset.state = kind; // loading | ready | running | pass | fail
+    statusDot.className = 'pg-dot pg-dot-' + kind;
+    statusText.textContent = msg;
+    statusTime.textContent = typeof durationMs === 'number' ? `${durationMs} ms` : '';
+  }
+
+  function setBusy(isBusy) {
+    busy = isBusy;
+    const disableActions = isBusy || !workerReady;
+    [btnRun, btnCheck, btnFormat, btnLint, btnDoc].forEach((b) => {
+      if (b) b.disabled = disableActions;
+    });
+    if (btnStop) btnStop.disabled = !isBusy;
+  }
+
+  function renderKernels(kernels) {
+    kernelsRow.innerHTML = '';
+    if (!kernels || kernels.length === 0) return;
+    kernels.forEach((k) => {
+      const pill = document.createElement('span');
+      pill.className = 'pg-kernel-pill ' + (k.status === 'pass' ? 'pass' : 'fail');
+      pill.title = k.summary;
+      pill.textContent = `${k.status === 'pass' ? '✓' : '✗'} ${k.name}`;
+      kernelsRow.appendChild(pill);
+    });
+  }
+
+  function renderDiagnostics(diags, stderr) {
+    if ((!diags || diags.length === 0) && !stderr) {
+      outDiags.textContent = T.noDiags;
+      return;
+    }
+    const lines = [];
+    if (diags && diags.length > 0) {
+      diags.forEach((d) => {
+        const loc = d.location ? `${d.location.file}:${d.location.line}:${d.location.col}` : 'playground.anm';
+        const tag = d.code ? `[${d.kernel}/${d.code}]` : `[${d.kernel}]`;
+        lines.push(`${loc} ${tag} ${d.message}`);
+        if (d.formula) lines.push(`  formula: ${d.formula}`);
+        if (d.counterexample && d.counterexample.assignment) {
+          const pairs = Object.entries(d.counterexample.assignment).map(([k, v]) => `${k}=${v}`).join(', ');
+          if (pairs) lines.push(`  counterexample: ${pairs}`);
+        }
+      });
+    } else if (stderr) {
+      lines.push(stderr);
+    }
+    outDiags.textContent = lines.join('\n');
+  }
+
+  // Worker management
+  const workerUrl = isZh ? '../playground-worker.js' : './playground-worker.js';
+  let worker = null;
+  let workerReady = false;
+  let busy = false;
+  let reqCounter = 0;
+  let pendingAction = null;
+
+  function spawnWorker(autoRunOnReady) {
+    if (worker) {
+      try { worker.terminate(); } catch { /* ignore */ }
+    }
+    workerReady = false;
+    setBusy(false);
+    setStatus('loading', T.loading);
+
+    worker = new Worker(workerUrl);
+    worker.onmessage = (event) => {
+      const msg = event.data;
+      if (!msg) return;
+      if (msg.type === 'ready') {
+        workerReady = true;
+        setBusy(false);
+        setStatus('ready', T.ready);
+        if (autoRunOnReady) {
+          runAction('run');
+        }
+        return;
+      }
+      if (msg.type === 'init-error') {
+        workerReady = false;
+        setBusy(false);
+        setStatus('fail', `${T.initErr}: ${msg.error}`);
+        outStderr.textContent = msg.error;
+        outStderr.hidden = false;
+        return;
+      }
+      if (msg.type === 'result' && msg.id === reqCounter) {
+        handleResult(msg.resp);
+      }
+    };
+    worker.onerror = (err) => {
+      workerReady = false;
+      setBusy(false);
+      setStatus('fail', `${T.initErr}: ${err.message || 'Worker error'}`);
+    };
+  }
+
+  function runAction(action) {
+    if (!workerReady || busy) return;
+    reqCounter++;
+    pendingAction = action;
+    setBusy(true);
+    const labelMap = {
+      run: T.running,
+      check: T.checking,
+      format: T.formatting,
+      lint: T.linting,
+      doc: T.docgen
+    };
+    setStatus('running', labelMap[action] || T.running);
+    worker.postMessage({
+      type: 'exec',
+      id: reqCounter,
+      req: {
+        action,
+        source: editor.value,
+        stdin: stdinInput ? stdinInput.value : '',
+        explain: !!(explainToggle && explainToggle.checked)
+      }
+    });
+  }
+
+  function handleResult(resp) {
+    setBusy(false);
+    const action = resp.action || pendingAction || 'run';
+    renderKernels(resp.kernels);
+
+    if (action === 'format') {
+      if (resp.ok && typeof resp.formatted === 'string') {
+        editor.value = resp.formatted;
+        renderEditor();
+        setStatus('pass', T.formattedOk, resp.duration_ms);
+      } else {
+        setStatus('fail', `${T.errStage} (${resp.stage || 'format'})`, resp.duration_ms);
+        outStderr.textContent = resp.stderr || '';
+        outStderr.hidden = !resp.stderr;
+        switchTab('output');
+      }
+      return;
+    }
+
+    if (action === 'lint') {
+      outVerify.textContent = resp.verify_text || resp.stderr || '';
+      renderDiagnostics(resp.diagnostics, resp.stderr);
+      if (resp.ok) {
+        const count = (resp.diagnostics && resp.diagnostics.length) || 0;
+        setStatus(count === 0 ? 'pass' : 'fail', `${T.lintOk} (${count})`, resp.duration_ms);
+        switchTab('diags');
+      } else {
+        setStatus('fail', `${T.errStage} (${resp.stage || 'lint'})`, resp.duration_ms);
+        switchTab('diags');
+      }
+      return;
+    }
+
+    if (action === 'doc') {
+      if (resp.ok) {
+        outDoc.textContent = resp.doc_markdown || T.noDoc;
+        setStatus('pass', T.docOk, resp.duration_ms);
+        switchTab('doc');
+      } else {
+        setStatus('fail', `${T.errStage} (${resp.stage || 'doc'})`, resp.duration_ms);
+        outStderr.textContent = resp.stderr || '';
+        outStderr.hidden = !resp.stderr;
+        switchTab('output');
+      }
+      return;
+    }
+
+    // run or check
+    outVerify.textContent = resp.verify_text || '';
+    renderDiagnostics(resp.diagnostics, resp.stderr);
+
+    if (resp.stdout) {
+      outStdout.textContent = resp.stdout;
+      outStdout.classList.remove('pg-muted');
+    } else if (resp.ok && action === 'run') {
+      outStdout.textContent = T.noOutput;
+      outStdout.classList.add('pg-muted');
+    } else {
+      outStdout.textContent = '';
+    }
+
+    if (resp.stderr) {
+      outStderr.textContent = resp.stderr;
+      outStderr.hidden = false;
+    } else {
+      outStderr.textContent = '';
+      outStderr.hidden = true;
+    }
+
+    if (resp.ok) {
+      setStatus('pass', action === 'run' ? T.verifiedAndRan : T.verifiedOnly, resp.duration_ms);
+      switchTab(action === 'check' ? 'verify' : 'output');
+    } else {
+      const msg = resp.stage === 'verify' ? T.verifyRejected : `${T.errStage} (${resp.stage || 'error'})`;
+      setStatus('fail', msg, resp.duration_ms);
+      switchTab('output');
+    }
+  }
+
+  // Wire toolbar buttons
+  btnRun.addEventListener('click', () => runAction('run'));
+  btnCheck.addEventListener('click', () => runAction('check'));
+  btnFormat.addEventListener('click', () => runAction('format'));
+  btnLint.addEventListener('click', () => runAction('lint'));
+  btnDoc.addEventListener('click', () => runAction('doc'));
+  btnStop.addEventListener('click', () => {
+    reqCounter++;
+    spawnWorker(false);
+    setStatus('ready', T.stopped);
+  });
+  btnShare.addEventListener('click', async () => {
+    let hash = '#code=' + encodeCode(editor.value);
+    if (stdinInput && stdinInput.value) {
+      hash += '&stdin=' + encodeCode(stdinInput.value);
+    }
+    const url = window.location.origin + window.location.pathname + hash;
+    try {
+      window.history.replaceState(null, '', hash);
+      await navigator.clipboard.writeText(url);
+      const orig = btnShare.textContent;
+      btnShare.textContent = T.copiedLink;
+      setTimeout(() => { btnShare.textContent = orig; }, 1600);
+    } catch {
+      window.location.hash = hash;
+    }
+  });
+
+  // Boot!
+  loadInitialCode();
+  outDoc.textContent = T.noDoc;
+  outDiags.textContent = T.noDiags;
+  spawnWorker(true);
+})();
