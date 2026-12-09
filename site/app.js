@@ -112,9 +112,14 @@
     let out = '';
     let i = 0;
     while (i < body.length) {
-      if (body[i] === '\\' && i + 1 < body.length) {
-        out += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
-        i += 2;
+      if (body[i] === '\\') {
+        if (i + 1 < body.length) {
+          out += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
+          i += 2;
+        } else {
+          out += escapeHtml('\\');
+          i += 1;
+        }
         continue;
       }
       let next = body.indexOf('\\', i);
