@@ -341,25 +341,35 @@ func cmdCheck(args []string) int {
 }
 
 func cmdRun(args []string) int {
+	// Split on the first standalone "--" before flag.FlagSet.Parse, because the
+	// flag package consumes a leading "--" and would otherwise hide whether the
+	// following tokens are program arguments for the default project entry.
+	beforeDash := args
+	var afterDash []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			beforeDash = args[:i]
+			afterDash = args[i+1:]
+			break
+		}
+		if args[i] == "--seed" || args[i] == "-seed" || args[i] == "--replay" || args[i] == "-replay" {
+			i++
+		}
+	}
+
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	seed := fs.Int64("seed", 42, "deterministic scheduler PRNG seed")
 	animate := fs.Bool("animate", false, "interactive LTSA/Petri CLI animator mode")
 	replayPath := fs.String("replay", "", "counterexample SequenceTrace JSON file to replay deterministically")
-	_ = fs.Parse(args)
+	_ = fs.Parse(beforeDash)
 	var file string
 	var progArgs []string
-	if fs.NArg() >= 1 && fs.Arg(0) != "--" {
+	if fs.NArg() >= 1 {
 		file = fs.Arg(0)
-		// What follows the file is the program's; a `--` that sets it apart is not.
-		progArgs = fs.Args()[1:]
-		if len(progArgs) > 0 && progArgs[0] == "--" {
-			progArgs = progArgs[1:]
-		}
+		progArgs = append(append([]string{}, fs.Args()[1:]...), afterDash...)
 	} else if entry, _, ok := resolveDefaultProjectEntry(); ok {
 		file = entry
-		if fs.NArg() >= 1 && fs.Arg(0) == "--" {
-			progArgs = fs.Args()[1:]
-		}
+		progArgs = afterDash
 	} else {
 		fmt.Fprintln(os.Stderr, "usage: anima run [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]")
 		return 1

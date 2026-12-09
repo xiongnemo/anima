@@ -499,3 +499,40 @@ def deposit(acc: Account, amt: int) -> int:
 		t.Fatalf("expected 3 distinct doc files without overwrite, got %d: %+v", len(entries), entries)
 	}
 }
+
+func TestCmdRunProjectEntryWithDashDashArgs(t *testing.T) {
+	dir := t.TempDir()
+	if code := cmdInit([]string{dir}); code != 0 {
+		t.Fatalf("cmdInit failed: %d", code)
+	}
+	mainSrc := `import std.cli as cli
+
+def main() -> int:
+    xs = cli.args()
+    if len(xs) >= 2:
+        print(xs[1])
+    return 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "src", "main.anm"), []byte(mainSrc), 0644); err != nil {
+		t.Fatal(err)
+	}
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	var code int
+	out := captureStdout(t, func() {
+		code = cmdRun([]string{"--", "hello-arg"})
+	})
+	if code != 0 {
+		t.Fatalf("cmdRun -- hello-arg failed with code=%d out=%s", code, out)
+	}
+	if !strings.Contains(out, "hello-arg") {
+		t.Fatalf("expected program to receive 'hello-arg', got: %s", out)
+	}
+}
