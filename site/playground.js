@@ -388,14 +388,26 @@ def main() -> int:
   editor.addEventListener('input', renderEditor);
   editor.addEventListener('scroll', syncScroll);
 
-  // Comfortable editing: Tab inserts 4 spaces, Enter preserves indent & continues ## / ##!, Ctrl+Enter runs
+  // Comfortable editing: Tab inserts 4 spaces (Shift+Tab or Escape then Tab moves focus),
+  // Enter preserves indent & continues ## / ##!, Ctrl+Enter runs
+  let escapeNextTab = false;
+  editor.addEventListener('blur', () => { escapeNextTab = false; });
   editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      escapeNextTab = true;
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      escapeNextTab = false;
       e.preventDefault();
       runAction('run');
       return;
     }
     if (e.key === 'Tab') {
+      if (e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || escapeNextTab) {
+        escapeNextTab = false;
+        return;
+      }
       e.preventDefault();
       const start = editor.selectionStart;
       const end = editor.selectionEnd;
@@ -405,6 +417,7 @@ def main() -> int:
       renderEditor();
       return;
     }
+    escapeNextTab = false;
     if (e.key === 'Enter') {
       const start = editor.selectionStart;
       const val = editor.value;
