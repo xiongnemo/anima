@@ -449,7 +449,40 @@ def main() -> int:
     return new TextDecoder().decode(bytes);
   }
 
+  const DRAFT_KEY = 'anima-pg-lang-draft';
+
+  // Preserve unsaved editor & stdin edits when switching between EN and zh-CN
+  document.querySelectorAll('[data-lang-switch]').forEach((link) => {
+    link.addEventListener('click', () => {
+      try {
+        sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+          code: editor.value,
+          stdin: stdinInput ? stdinInput.value : ''
+        }));
+      } catch {
+        // Ignore storage errors when browser storage is blocked.
+      }
+    }, true);
+  });
+
   function loadInitialCode() {
+    try {
+      const savedDraft = sessionStorage.getItem(DRAFT_KEY);
+      if (savedDraft) {
+        sessionStorage.removeItem(DRAFT_KEY);
+        const parsed = JSON.parse(savedDraft);
+        if (parsed && typeof parsed.code === 'string') {
+          editor.value = parsed.code;
+          if (stdinInput && typeof parsed.stdin === 'string') {
+            stdinInput.value = parsed.stdin;
+          }
+          renderEditor();
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage/parse errors and fall through to URL hash / preset.
+    }
     const hash = window.location.hash || '';
     const match = hash.match(/(?:^#|&)code=([^&]+)/);
     if (match) {
