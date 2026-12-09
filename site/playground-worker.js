@@ -40,7 +40,7 @@ async function initWasm() {
   }
 }
 
-self.onmessage = (event) => {
+self.onmessage = async (event) => {
   const msg = event.data;
   if (!msg || msg.type !== 'exec') return;
   if (!ready) {
@@ -57,7 +57,7 @@ self.onmessage = (event) => {
     return;
   }
   try {
-    const raw = self.animaPlaygroundExec(JSON.stringify(msg.req));
+    const raw = await self.animaPlaygroundExec(JSON.stringify(msg.req));
     const parsed = JSON.parse(raw);
     self.postMessage({ type: 'result', id: msg.id, resp: parsed });
   } catch (err) {
