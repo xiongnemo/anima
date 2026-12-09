@@ -17,37 +17,66 @@ import (
 	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lint"
+	"github.com/xiongnemo/anima/internal/pkg"
 	"github.com/xiongnemo/anima/internal/vm"
 )
 
-const starterMainAnm = `type Score = int[0..1000]
+const starterMainAnm = `##! Entrypoint for this Anima project.
 
+## Bounded score type (0..1000).
+type Score = int[0..1000]
+
+## Add two bounded scores and prove the exact sum postcondition.
 def add_bounded(a: Score, b: Score) -> int[0..2000]:
     ensures: result == a + b
     return a + b
 
+## Program entrypoint.
 def main() -> int:
     total = add_bounded(40, 2)
     print(f"Hello, Anima! total={total}")
     return 0
 `
 
-const starterTestAnm = `import "./main.anm" as app
-
-def test_add_bounded():
-    assert(app.add_bounded(40, 2) == 42)
-    assert(app.add_bounded(0, 1000) == 1000)
-`
-
-const starterGitignore = `# Compiled Anima native binaries and scratch C output
+const starterGitignore = `# Compiled Anima native binaries, cached dependencies, and scratch output
 /build/
+/.anima/
 *.exe
 *.out
 `
 
+func starterTestAnm(pkgName string) string {
+	return fmt.Sprintf(`##! Unit tests for %s.
+
+import %s.main as app
+
+def test_add_bounded():
+    assert(app.add_bounded(40, 2) == 42)
+    assert(app.add_bounded(0, 1000) == 1000)
+`, pkgName, pkgName)
+}
+
+func resolveDefaultProjectEntry() (entry string, root string, ok bool) {
+	entry, root, _, ok = resolveDefaultProjectManifest()
+	return entry, root, ok
+}
+
+func resolveDefaultProjectManifest() (entry string, root string, m *pkg.Manifest, ok bool) {
+	manifestPath, rootDir, found := pkg.FindManifest(".")
+	if !found {
+		return "", "", nil, false
+	}
+	man, err := pkg.LoadManifest(manifestPath)
+	if err != nil {
+		return "", "", nil, false
+	}
+	return man.EntryPath(rootDir), rootDir, man, true
+}
+
 func cmdInit(args []string) int {
 	fsFlags := flag.NewFlagSet("init", flag.ContinueOnError)
 	force := fsFlags.Bool("force", false, "overwrite existing starter files")
+	nameFlag := fsFlags.String("name", "", "package name (defaults to directory name)")
 	if err := fsFlags.Parse(args); err != nil {
 		return 1
 	}
@@ -56,17 +85,41 @@ func cmdInit(args []string) int {
 	if fsFlags.NArg() > 0 {
 		dir = fsFlags.Arg(0)
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "init: failed to create directory %q: %v\n", dir, err)
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init: %v\n", err)
 		return 1
+	}
+	pkgName := *nameFlag
+	if pkgName == "" {
+		pkgName = pkg.SanitizePackageName(filepath.Base(absDir))
+	} else if err := pkg.ValidatePackageName(pkgName); err != nil {
+		fmt.Fprintf(os.Stderr, "init: %v\n", err)
+		return 1
+	}
+
+	for _, sub := range []string{dir, filepath.Join(dir, "src"), filepath.Join(dir, "tests")} {
+		if err := os.MkdirAll(sub, 0755); err != nil {
+			fmt.Fprintf(os.Stderr, "init: failed to create directory %q: %v\n", sub, err)
+			return 1
+		}
+	}
+
+	manifest := &pkg.Manifest{
+		Package: pkg.PackageMeta{
+			Name:    pkgName,
+			Version: "0.1.0",
+			Entry:   "src/main.anm",
+		},
 	}
 
 	files := []struct {
 		name    string
 		content string
 	}{
-		{"main.anm", starterMainAnm},
-		{"main_test.anm", starterTestAnm},
+		{pkg.ManifestFile, pkg.RenderManifest(manifest)},
+		{filepath.Join("src", "main.anm"), starterMainAnm},
+		{filepath.Join("tests", "main_test.anm"), starterTestAnm(pkgName)},
 		{".gitignore", starterGitignore},
 	}
 
@@ -87,15 +140,139 @@ func cmdInit(args []string) int {
 		created++
 	}
 
-	fmt.Printf("\nInitialized Anima project in %s (%d file(s) written).\n", dir, created)
+	fmt.Printf("\nInitialized Anima project %q in %s (%d file(s) written).\n", pkgName, dir, created)
 	fmt.Println("Next steps:")
 	if dir != "." {
 		fmt.Printf("  cd %s\n", dir)
 	}
-	fmt.Println("  anima check main.anm")
-	fmt.Println("  anima run main.anm")
+	fmt.Println("  anima check")
+	fmt.Println("  anima run")
 	fmt.Println("  anima test")
 	return 0
+}
+
+func cmdPkg(args []string) int {
+	if len(args) < 1 {
+		fmt.Fprintln(os.Stderr, "usage: anima pkg <sync|list|add> [options]")
+		return 1
+	}
+	sub := args[0]
+	subArgs := args[1:]
+
+	switch sub {
+	case "sync", "lock":
+		_, rootDir, found := pkg.FindManifest(".")
+		if !found {
+			fmt.Fprintln(os.Stderr, "pkg sync: no anima.toml found in current or parent directories")
+			return 1
+		}
+		deps, _, err := pkg.Sync(rootDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pkg sync: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Synced %d dependency(s) and wrote %s\n", len(deps), filepath.Join(rootDir, pkg.LockFile))
+		for _, d := range deps {
+			revInfo := ""
+			if d.Rev != "" && len(d.Rev) >= 12 {
+				revInfo = " @" + d.Rev[:12]
+			}
+			fmt.Printf("  - %-16s v%-8s (%s%s)\n", d.Name, d.Version, d.Source, revInfo)
+		}
+		return 0
+
+	case "list":
+		manifestPath, rootDir, found := pkg.FindManifest(".")
+		if !found {
+			fmt.Fprintln(os.Stderr, "pkg list: no anima.toml found in current or parent directories")
+			return 1
+		}
+		m, err := pkg.LoadManifest(manifestPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pkg list: %v\n", err)
+			return 1
+		}
+		deps, err := pkg.ResolveDeps(rootDir, false)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pkg list: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Package: %s v%s (%s)\n", m.Package.Name, m.Package.Version, rootDir)
+		if len(deps) == 0 {
+			fmt.Println("Dependencies: (none)")
+			return 0
+		}
+		names := make([]string, 0, len(deps))
+		for name := range deps {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		fmt.Println("Dependencies:")
+		for _, name := range names {
+			d := deps[name]
+			fmt.Printf("  - %-16s v%-8s %s  [%s]\n", d.Name, d.Version, d.Source, d.Checksum[:min(len(d.Checksum), 19)])
+		}
+		return 0
+
+	case "add":
+		fsFlags := flag.NewFlagSet("pkg add", flag.ContinueOnError)
+		pathFlag := fsFlags.String("path", "", "local filesystem path to dependency package")
+		gitFlag := fsFlags.String("git", "", "git repository URL")
+		tagFlag := fsFlags.String("tag", "", "git tag to check out")
+		branchFlag := fsFlags.String("branch", "", "git branch to check out")
+		revFlag := fsFlags.String("rev", "", "git commit revision to check out")
+		if err := fsFlags.Parse(subArgs); err != nil {
+			return 1
+		}
+		if fsFlags.NArg() < 1 {
+			fmt.Fprintln(os.Stderr, "usage: anima pkg add [--path DIR | --git URL [--tag T|--branch B|--rev R]] <name>")
+			return 1
+		}
+		depName := fsFlags.Arg(0)
+		if err := pkg.ValidatePackageName(depName); err != nil {
+			fmt.Fprintf(os.Stderr, "pkg add: %v\n", err)
+			return 1
+		}
+		if (*pathFlag == "" && *gitFlag == "") || (*pathFlag != "" && *gitFlag != "") {
+			fmt.Fprintln(os.Stderr, "pkg add: specify exactly one of --path or --git")
+			return 1
+		}
+		manifestPath, rootDir, found := pkg.FindManifest(".")
+		if !found {
+			fmt.Fprintln(os.Stderr, "pkg add: no anima.toml found in current or parent directories")
+			return 1
+		}
+		m, err := pkg.LoadManifest(manifestPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pkg add: %v\n", err)
+			return 1
+		}
+		if m.Dependencies == nil {
+			m.Dependencies = map[string]pkg.DepSpec{}
+		}
+		m.Dependencies[depName] = pkg.DepSpec{
+			Path:   *pathFlag,
+			Git:    *gitFlag,
+			Tag:    *tagFlag,
+			Branch: *branchFlag,
+			Rev:    *revFlag,
+		}
+		if err := pkg.WriteManifest(manifestPath, m); err != nil {
+			fmt.Fprintf(os.Stderr, "pkg add: failed to write %s: %v\n", manifestPath, err)
+			return 1
+		}
+		deps, _, err := pkg.Sync(rootDir)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "pkg add: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Added dependency %q and synced %d package(s).\n", depName, len(deps))
+		return 0
+
+	default:
+		fmt.Fprintf(os.Stderr, "pkg: unknown subcommand %q (expected sync, list, or add)\n", sub)
+		return 1
+	}
 }
 
 func cmdFmt(args []string) int {
@@ -443,7 +620,7 @@ func collectAnmFiles(targets []string, testsOnly bool) ([]string, error) {
 			}
 			if d.IsDir() {
 				base := d.Name()
-				if path != t && (base == ".git" || base == "node_modules" || base == "vendor" || base == "build" || base == "dist") {
+				if path != t && (base == ".git" || base == ".anima" || base == "node_modules" || base == "vendor" || base == "build" || base == "dist") {
 					return filepath.SkipDir
 				}
 				return nil

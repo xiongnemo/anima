@@ -13,6 +13,7 @@ import (
 	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/lsp"
 	"github.com/xiongnemo/anima/internal/native"
+	"github.com/xiongnemo/anima/internal/pkg"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 	"github.com/xiongnemo/anima/internal/studio"
@@ -43,6 +44,8 @@ func main() {
 		code = cmdBuild(args)
 	case "init":
 		code = cmdInit(args)
+	case "pkg":
+		code = cmdPkg(args)
 	case "fmt":
 		code = cmdFmt(args)
 	case "lint":
@@ -84,14 +87,15 @@ func printUsage() {
 	fmt.Print(`Anima — Executable Formally Verified Unified Modeling & Systems Language
 
 Usage:
-  anima init    [--force] [dir]
+  anima init    [--name pkg] [--force] [dir]
+  anima pkg     <sync|list|add> [options]
   anima fmt     [--check] [--stdout] [path...]
   anima lint    [--json] [--deny-warnings] [path...]
   anima doc     [--format md|json] [-o out_path] [path...]
   anima test    [-v] [--filter substr] [--seed N] [path...]
-  anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
-  anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
-  anima build   [-o out_bin] [--emit-c out.c] <file.anm>
+  anima check   [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
+  anima run     [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
+  anima build   [-o out_bin] [--emit-c out.c] [file.anm]
   anima disasm  <file.anm>
   anima uml     [--format mermaid|dot] <file.anm>
   anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
@@ -152,11 +156,15 @@ func cmdCheck(args []string) int {
 	jsonModel := fs.Bool("json-model", false, "output the full Studio model JSON (UML, LTS, Petri, reports)")
 	saveCex := fs.String("save-cex", "", "write first LTS counterexample SequenceTrace to JSON")
 	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: anima check [--explain] [--json] <file.anm>")
+	var file string
+	if fs.NArg() >= 1 {
+		file = fs.Arg(0)
+	} else if entry, _, ok := resolveDefaultProjectEntry(); ok {
+		file = entry
+	} else {
+		fmt.Fprintln(os.Stderr, "usage: anima check [--explain] [--json] [file.anm]")
 		return 1
 	}
-	file := fs.Arg(0)
 	res, err := runFrontendAndVerify(file)
 	if err != nil {
 		if *jsonOut {
@@ -338,15 +346,23 @@ func cmdRun(args []string) int {
 	animate := fs.Bool("animate", false, "interactive LTSA/Petri CLI animator mode")
 	replayPath := fs.String("replay", "", "counterexample SequenceTrace JSON file to replay deterministically")
 	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: anima run [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]")
+	var file string
+	var progArgs []string
+	if fs.NArg() >= 1 && fs.Arg(0) != "--" {
+		file = fs.Arg(0)
+		// What follows the file is the program's; a `--` that sets it apart is not.
+		progArgs = fs.Args()[1:]
+		if len(progArgs) > 0 && progArgs[0] == "--" {
+			progArgs = progArgs[1:]
+		}
+	} else if entry, _, ok := resolveDefaultProjectEntry(); ok {
+		file = entry
+		if fs.NArg() >= 1 && fs.Arg(0) == "--" {
+			progArgs = fs.Args()[1:]
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "usage: anima run [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]")
 		return 1
-	}
-	file := fs.Arg(0)
-	// What follows the file is the program's; a `--` that sets it apart is not.
-	progArgs := fs.Args()[1:]
-	if len(progArgs) > 0 && progArgs[0] == "--" {
-		progArgs = progArgs[1:]
 	}
 
 	var replayTrace *lts.SequenceTrace
@@ -444,11 +460,19 @@ func cmdBuild(args []string) int {
 	outBin := fs.String("o", "", "output native ELF binary path")
 	emitC := fs.String("emit-c", "", "save generated C11 source path")
 	_ = fs.Parse(args)
-	if fs.NArg() < 1 {
-		fmt.Fprintln(os.Stderr, "usage: anima build [-o out_bin] [--emit-c out.c] <file.anm>")
+	var file string
+	var projRoot string
+	var projManifest *pkg.Manifest
+	if fs.NArg() >= 1 {
+		file = fs.Arg(0)
+	} else if entry, root, m, ok := resolveDefaultProjectManifest(); ok {
+		file = entry
+		projRoot = root
+		projManifest = m
+	} else {
+		fmt.Fprintln(os.Stderr, "usage: anima build [-o out_bin] [--emit-c out.c] [file.anm]")
 		return 1
 	}
-	file := fs.Arg(0)
 	res, err := runFrontendAndVerify(file)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
@@ -476,8 +500,14 @@ func cmdBuild(args []string) int {
 
 	target := *outBin
 	if target == "" {
-		base := filepath.Base(file)
-		target = strings.TrimSuffix(base, filepath.Ext(base))
+		if projManifest != nil && projManifest.Package.Name != "" {
+			buildDir := filepath.Join(projRoot, "build")
+			_ = os.MkdirAll(buildDir, 0755)
+			target = filepath.Join(buildDir, projManifest.Package.Name)
+		} else {
+			base := filepath.Base(file)
+			target = strings.TrimSuffix(base, filepath.Ext(base))
+		}
 		if runtime.GOOS == "windows" {
 			target += ".exe"
 		}
