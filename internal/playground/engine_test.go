@@ -1,0 +1,159 @@
+package playground
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestExecuteRunVerifiedProgram(t *testing.T) {
+	src := `##! Verified arithmetic example.
+
+## Safe division: caller must prove divisor != 0.
+def safe_div(a: int[0..1000], b: int[1..100]) -> int:
+    ensures: result >= 0
+    return a / b
+
+def main() -> int:
+    print(f"42 / 6 = {safe_div(42, 6)}")
+    return 0
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if !resp.OK {
+		t.Fatalf("expected OK, got stage=%s stderr=%s", resp.Stage, resp.Stderr)
+	}
+	if !strings.Contains(resp.Stdout, "42 / 6 = 7") {
+		t.Fatalf("unexpected stdout: %q", resp.Stdout)
+	}
+	if len(resp.Kernels) != 3 {
+		t.Fatalf("expected 3 kernels, got %d", len(resp.Kernels))
+	}
+	for _, k := range resp.Kernels {
+		if k.Status != "pass" {
+			t.Fatalf("expected kernel %s pass, got %s", k.Name, k.Status)
+		}
+	}
+}
+
+func TestExecuteFailClosedRefusesUnverifiedRun(t *testing.T) {
+	src := `def bad_div(a: int, b: int) -> int:
+    return a / b
+
+def main() -> int:
+    print(bad_div(10, 0))
+    return 0
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if resp.OK {
+		t.Fatalf("expected verification failure, got OK with stdout=%q", resp.Stdout)
+	}
+	if resp.Stage != "verify" {
+		t.Fatalf("expected stage=verify, got %q", resp.Stage)
+	}
+	if resp.Stdout != "" {
+		t.Fatalf("unverified program must not execute; got stdout=%q", resp.Stdout)
+	}
+	if !strings.Contains(resp.Stderr, "refusing to run unverified program") {
+		t.Fatalf("expected fail-closed refusal in stderr, got %q", resp.Stderr)
+	}
+}
+
+func TestExecuteStdinInteractive(t *testing.T) {
+	src := `import std.io as io
+
+def main() -> int:
+    match io.read_line():
+        Ok(line) ->
+            print(f"echo: {line}")
+        Err(_) ->
+            print("eof")
+    return 0
+`
+	resp := Execute(Request{Action: "run", Source: src, Stdin: "hello playground\n"})
+	if !resp.OK {
+		t.Fatalf("expected OK, got stderr=%s", resp.Stderr)
+	}
+	if strings.TrimSpace(resp.Stdout) != "echo: hello playground" {
+		t.Fatalf("unexpected stdout: %q", resp.Stdout)
+	}
+}
+
+func TestExecuteFormatLintDoc(t *testing.T) {
+	src := `##! Demo module.
+
+## Greet a user.
+def greet(name: str) -> str:
+    return f"hi {name}"
+
+def main() -> int:
+    unused = 1
+    print(greet("anima"))
+    return 0
+`
+	fmtResp := Execute(Request{Action: "format", Source: src})
+	if !fmtResp.OK || fmtResp.Formatted == "" {
+		t.Fatalf("format failed: %+v", fmtResp)
+	}
+
+	lintResp := Execute(Request{Action: "lint", Source: src})
+	if !lintResp.OK || len(lintResp.Diagnostics) == 0 {
+		t.Fatalf("expected lint finding for unused variable, got %+v", lintResp)
+	}
+
+	docResp := Execute(Request{Action: "doc", Source: src})
+	if !docResp.OK || !strings.Contains(docResp.DocMarkdown, "Demo module.") || !strings.Contains(docResp.DocMarkdown, "Greet a user.") {
+		t.Fatalf("unexpected doc markdown: %q", docResp.DocMarkdown)
+	}
+}
+
+func TestExecuteFiveKernelsCheck(t *testing.T) {
+	src := `entity Dir:
+    name: str
+    rel subdirs -> 0..* Dir
+
+model FileSystem:
+    scope Dir = 3
+    fact AcyclicDirs: acyclic(Dir.subdirs)
+    assert NoSelfDir: forall d: Dir => d not in d.^subdirs
+
+protocol Ping:
+    role Client(1):
+        state phase: int[0..1] = 0
+    message Ack(r: int[0..0])
+    network: async, drop
+    max_inflight: 2
+    bound: 3
+    action Client.finish(self):
+        when self.phase == 0
+        self.phase = 1
+    invariant ValidPhase:
+        forall c in Client:
+            c.phase >= 0 and c.phase <= 1
+`
+	resp := Execute(Request{Action: "check", Source: src})
+	if !resp.OK {
+		t.Fatalf("expected 5-kernel check OK, got stderr=%s", resp.Stderr)
+	}
+	if len(resp.Kernels) != 5 {
+		t.Fatalf("expected 5 kernels, got %d", len(resp.Kernels))
+	}
+}
+
+func TestExecuteNonzeroExitCode(t *testing.T) {
+	src := `def main() -> int:
+    print("before exit")
+    return 2
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if resp.OK {
+		t.Fatalf("expected OK=false for nonzero exit code, got OK=true")
+	}
+	if resp.Stage != "run" {
+		t.Fatalf("expected stage=run, got %q", resp.Stage)
+	}
+	if !strings.Contains(resp.Stdout, "before exit") {
+		t.Fatalf("expected stdout to be preserved, got %q", resp.Stdout)
+	}
+	if !strings.Contains(resp.Stderr, "status 2") {
+		t.Fatalf("expected exit status in stderr, got %q", resp.Stderr)
+	}
+}

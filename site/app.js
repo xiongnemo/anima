@@ -112,9 +112,14 @@
     let out = '';
     let i = 0;
     while (i < body.length) {
-      if (body[i] === '\\' && i + 1 < body.length) {
-        out += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
-        i += 2;
+      if (body[i] === '\\') {
+        if (i + 1 < body.length) {
+          out += `<span class="tok-esc">${escapeHtml(body.slice(i, i + 2))}</span>`;
+          i += 2;
+        } else {
+          out += escapeHtml('\\');
+          i += 1;
+        }
         continue;
       }
       let next = body.indexOf('\\', i);
@@ -307,27 +312,63 @@
   });
 
   // Capture section text before injecting copy buttons so button labels do not pollute search.
+  // Expose highlighter and UTF-8 base64url helpers for the Playground
+  window.AnimaHighlight = highlightAnima;
+  window.AnimaEncodeCode = function encodeAnimaCode(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  window.AnimaDecodeCode = function decodeAnimaCode(b64) {
+    const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  };
+
   const sections = Array.from(document.querySelectorAll('.docs-content .section-block'));
   const sectionSearchText = new Map(
     sections.map((sec) => [sec, sec.textContent.toLowerCase()])
   );
 
-  // 4. Copy buttons on code blocks
+  // 4. Copy & Try-in-Playground buttons on code blocks
   const copyLabels = isZh
-    ? { copy: '复制', copied: '已复制', failed: '失败' }
-    : { copy: 'Copy', copied: 'Copied', failed: 'Failed' };
+    ? { copy: '复制', copied: '已复制', failed: '失败', tryPg: '在线运行 ↗' }
+    : { copy: 'Copy', copied: 'Copied', failed: 'Failed', tryPg: 'Try ↗' };
   document.querySelectorAll('pre').forEach((pre) => {
+    if (pre.hasAttribute('data-no-code-actions')) return;
     if (pre.parentElement && pre.parentElement.classList.contains('code-wrap')) return;
     const wrap = document.createElement('div');
     wrap.className = 'code-wrap';
     pre.parentNode.insertBefore(wrap, pre);
     wrap.appendChild(pre);
+
+    const actions = document.createElement('div');
+    actions.className = 'code-actions';
+
+    const codeEl = pre.querySelector('code');
+    const isAnimaCode = codeEl && (codeEl.classList.contains('language-anima') || codeEl.getAttribute('data-lang') === 'anima');
+    if (isAnimaCode && !document.getElementById('pg-editor')) {
+      const preset = codeEl.dataset && codeEl.dataset.pgPreset;
+      const raw = ((codeEl.dataset && codeEl.dataset.rawCode) || pre.textContent || '').trim();
+      if (preset || raw.length > 0) {
+        const tryLink = document.createElement('a');
+        tryLink.className = 'try-btn';
+        tryLink.textContent = copyLabels.tryPg;
+        tryLink.href = preset
+          ? `./playground.html#preset=${encodeURIComponent(preset)}`
+          : `./playground.html#code=${window.AnimaEncodeCode(raw + '\n')}`;
+        actions.appendChild(tryLink);
+      }
+    }
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'copy-btn';
     btn.textContent = copyLabels.copy;
     btn.addEventListener('click', async () => {
-      const codeEl = pre.querySelector('code');
       const text = (codeEl && codeEl.dataset.rawCode) || pre.textContent;
       try {
         await navigator.clipboard.writeText(text.trim());
@@ -338,7 +379,8 @@
         setTimeout(() => { btn.textContent = copyLabels.copy; }, 1400);
       }
     });
-    wrap.appendChild(btn);
+    actions.appendChild(btn);
+    wrap.appendChild(actions);
   });
 
   // 5. Reference search filter & TOC active highlight

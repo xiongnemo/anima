@@ -16,6 +16,7 @@
       </a>
       <nav class="nav-links">
         <a href="./quickstart.html">Quick Start</a>
+        <a href="./playground.html">Playground</a>
         <a href="#kernels">Kernels</a>
         <a href="#bootstrap">Bootstrap</a>
         <a href="./examples.html">Examples</a>
@@ -39,7 +40,8 @@
             Anima puts data contracts, state machines, Petri workflows, Alloy relational models, and distributed protocol checks in the same <code>.anm</code> file as your executable program. Nothing runs until all five built-in kernels pass.
           </p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="./quickstart.html">Quick Start Guide</a>
+            <a class="btn btn-primary" href="./playground.html">Try Online (Playground)</a>
+            <a class="btn btn-secondary" href="./quickstart.html">Quick Start Guide</a>
             <a class="btn btn-secondary" href="./reference.html">Language Reference</a>
             <a class="btn btn-secondary" href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">Download Binary &amp; VSIX</a>
           </div>
@@ -61,7 +63,7 @@
           </div>
 
           <div class="tab-panel active" data-tab-panel="contracts">
-<pre><code class="language-anima">##! Escrow account example verified by SPARK + AnimaSMT.
+<pre><code class="language-anima" data-pg-preset="escrow">##! Escrow account example verified by SPARK + AnimaSMT.
 
 ## Refined monetary amount in cents (0 to 1,000,000).
 type Money = int[0..1_000_000]  # refinement type: an amount from 0 to 1,000,000
@@ -86,7 +88,7 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt fr
           </div>
 
           <div class="tab-panel" data-tab-panel="lts">
-<pre><code class="language-anima">##! Single-lane bridge concurrency model checked by FSP/LTS.
+<pre><code class="language-anima" data-pg-preset="bridge">##! Single-lane bridge concurrency model checked by FSP/LTS.
 
 ## Safety property: red and blue cars never occupy the bridge together.
 property OneWaySafety:  # safety property: the allowed order of bridge events
@@ -117,7 +119,7 @@ system SingleLaneBridge:  # compose processes and model-check them
           </div>
 
           <div class="tab-panel" data-tab-panel="workflow">
-<pre><code class="language-anima">##! Order settlement workflow checked by the Petri / WF-Net kernel.
+<pre><code class="language-anima" data-pg-preset="workflow">##! Order settlement workflow checked by the Petri / WF-Net kernel.
 
 ## Lock funds, then settle vault and audit log in parallel without leaks.
 workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # Petri/WF-Net workflow for one order
@@ -148,7 +150,7 @@ workflow HandleOrder(mut acc: Account, amt: TxAmount) -&gt; bool:  # Petri/WF-Ne
           </div>
 
           <div class="tab-panel" data-tab-panel="alloy">
-<pre><code class="language-anima">##! Bounded relational filesystem model checked by the Alloy kernel.
+<pre><code class="language-anima" data-pg-preset="alloy">##! Bounded relational filesystem model checked by the Alloy kernel.
 
 ## File signature.
 entity File:  # UML entity: a file
@@ -176,7 +178,7 @@ model FileSystem:  # Alloy-style bounded relational model
           </div>
 
           <div class="tab-panel" data-tab-panel="protocol">
-<pre><code class="language-anima">##! Two-phase commit protocol checked under asynchronous faults.
+<pre><code class="language-anima" data-pg-preset="protocol">##! Two-phase commit protocol checked under asynchronous faults.
 
 ## Verify atomic commit/abort agreement across `Coordinator` and `Participant`.
 protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker

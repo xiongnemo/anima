@@ -29,6 +29,9 @@ jobs:
       - name: Build single static anima binary
         run: CGO_ENABLED=0 go build -o ./anima ./cmd/anima
 
+      - name: Build browser Playground WASM binary
+        run: GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o /tmp/anima.wasm ./cmd/anima-wasm
+
       # One test runs its programs in a network namespace of their own, to
       # give them a name server that does not answer.
       - name: Let a user make a network namespace

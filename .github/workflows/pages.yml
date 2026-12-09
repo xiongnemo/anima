@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "cmd/anima-wasm/**"
+      - "internal/**"
+      - "go.mod"
+      - "go.sum"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -26,6 +30,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build Anima Playground WebAssembly
+        run: |
+          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o site/anima.wasm ./cmd/anima-wasm
+          GOROOT=$(go env GOROOT)
+          if [ -f "$GOROOT/lib/wasm/wasm_exec.js" ]; then
+            cp "$GOROOT/lib/wasm/wasm_exec.js" site/wasm_exec.js
+          else
+            cp "$GOROOT/misc/wasm/wasm_exec.js" site/wasm_exec.js
+          fi
+          ls -lh site/anima.wasm site/wasm_exec.js
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

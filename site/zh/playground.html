@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Anima 在线试玩 — 浏览器内体验五核形式化验证与运行</title>
+  <meta name="description" content="通过 WebAssembly 直接在浏览器中运行 Anima 的五大形式化验证核（SPARK + AnimaSMT、FSP/LTS、Petri/WF-Net、Alloy/Kodkod、分布式协议 BMC）与字节码虚拟机。" />
+  <link rel="stylesheet" href="../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./index.html">
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./quickstart.html">快速开始</a>
+        <a class="active" href="./playground.html">在线试玩</a>
+        <a href="./examples.html">示例</a>
+        <a href="./reference.html">语言参考</a>
+        <a href="./stdlib.html">标准库</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">发行版</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+        <a class="lang-btn" href="../playground.html" data-lang-switch="en" lang="en">EN</a>
+        <button class="theme-btn" type="button" data-theme-toggle>浅色</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-page">
+    <div class="container">
+      <div class="pg-head">
+        <div>
+          <h1>Anima 在线试玩</h1>
+          <p>五大形式化验证核 + 字节码虚拟机通过 WebAssembly 直接在你的浏览器本地运行——零服务器开销，所有代码在执行前都必须通过形式化验证。</p>
+        </div>
+      </div>
+
+      <div class="pg-toolbar">
+        <select id="pg-preset" class="pg-select" aria-label="选择示例"></select>
+        <div class="pg-toolbar-group">
+          <button id="pg-btn-run" class="pg-btn pg-btn-primary" type="button" disabled title="Ctrl+Enter / Cmd+Enter">▶ 验证并运行</button>
+          <button id="pg-btn-check" class="pg-btn" type="button" disabled>✓ 仅验证</button>
+          <button id="pg-btn-format" class="pg-btn" type="button" disabled>格式化</button>
+          <button id="pg-btn-lint" class="pg-btn" type="button" disabled>Lint</button>
+          <button id="pg-btn-doc" class="pg-btn" type="button" disabled>生成文档</button>
+        </div>
+        <label class="pg-check-label">
+          <input id="pg-explain" type="checkbox" />
+          <span>展开 VC 明细</span>
+        </label>
+        <span class="pg-toolbar-spacer"></span>
+        <div class="pg-toolbar-group">
+          <button id="pg-btn-stop" class="pg-btn pg-btn-danger" type="button" disabled>停止</button>
+          <button id="pg-btn-share" class="pg-btn" type="button">分享链接</button>
+        </div>
+      </div>
+
+      <div class="pg-workspace">
+        <section class="pg-pane" aria-label="代码编辑器">
+          <div class="pg-pane-header">
+            <span>playground.anm</span>
+            <span>Ctrl+Enter 验证并运行</span>
+          </div>
+          <div class="pg-editor-wrap">
+            <pre id="pg-gutter" class="pg-gutter" data-no-code-actions aria-hidden="true">1</pre>
+            <div class="pg-editor-layer">
+              <pre id="pg-highlight" class="pg-highlight" data-no-code-actions aria-hidden="true"><code id="pg-highlight-code"></code></pre>
+              <textarea id="pg-editor" class="pg-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Anima 源代码"></textarea>
+            </div>
+          </div>
+          <details class="pg-stdin-box">
+            <summary>标准输入 Stdin（供 <code>std.io.read_line</code> / <code>prompt</code> 使用）</summary>
+            <textarea id="pg-stdin" class="pg-stdin-input" spellcheck="false" placeholder="可选：输入传给程序 stdin 的内容…"></textarea>
+          </details>
+        </section>
+
+        <section class="pg-pane" aria-label="运行与验证结果">
+          <div id="pg-status" class="pg-status" data-state="loading">
+            <span id="pg-status-dot" class="pg-dot pg-dot-loading"></span>
+            <span id="pg-status-text">正在加载 Anima WASM…</span>
+            <span id="pg-status-time" class="pg-status-time"></span>
+          </div>
+          <div id="pg-kernels" class="pg-kernels"></div>
+          <div class="pg-out-tabs">
+            <button class="pg-out-tab active" type="button" data-pg-tab="output">输出</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="verify">验证报告</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="diags">诊断 / Lint</button>
+            <button class="pg-out-tab" type="button" data-pg-tab="doc">文档</button>
+          </div>
+          <div class="pg-out-body">
+            <div class="pg-out-panel active" data-pg-panel="output">
+              <pre id="pg-out-stdout" class="pg-pre" data-no-code-actions></pre>
+              <pre id="pg-out-stderr" class="pg-pre pg-pre-err" data-no-code-actions hidden></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="verify">
+              <pre id="pg-out-verify" class="pg-pre" data-no-code-actions></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="diags">
+              <pre id="pg-out-diags" class="pg-pre" data-no-code-actions></pre>
+            </div>
+            <div class="pg-out-panel" data-pg-panel="doc">
+              <pre id="pg-out-doc" class="pg-pre" data-no-code-actions></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Anima — 形式化验证系统与建模语言。</span>
+      <span>100% 浏览器本地 WebAssembly 运行 · <a href="./quickstart.html">快速开始</a> · <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a></span>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+  <script src="../playground.js"></script>
+</body>
+</html>

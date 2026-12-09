@@ -7,3 +7,5 @@
 /dist/
 /out/
 cmd/anima/rsrc_windows_*.syso
+site/anima.wasm
+site/wasm_exec.js
