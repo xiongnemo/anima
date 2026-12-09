@@ -548,13 +548,14 @@ def main() -> int:
 
   const DRAFT_KEY = 'anima-pg-lang-draft';
 
-  // Preserve unsaved editor & stdin edits when switching between EN and zh-CN
+  // Preserve unsaved editor, stdin, and selected preset when switching between EN and zh-CN
   document.querySelectorAll('[data-lang-switch]').forEach((link) => {
     link.addEventListener('click', () => {
       try {
         sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
           code: editor.value,
-          stdin: stdinInput ? stdinInput.value : ''
+          stdin: stdinInput ? stdinInput.value : '',
+          preset: presetSelect ? presetSelect.value : ''
         }));
       } catch {
         // Ignore storage errors when browser storage is blocked.
@@ -569,6 +570,9 @@ def main() -> int:
         sessionStorage.removeItem(DRAFT_KEY);
         const parsed = JSON.parse(savedDraft);
         if (parsed && typeof parsed.code === 'string') {
+          if (presetSelect && typeof parsed.preset === 'string' && PRESET_SOURCES[parsed.preset]) {
+            presetSelect.value = parsed.preset;
+          }
           editor.value = parsed.code;
           if (stdinInput && typeof parsed.stdin === 'string') {
             stdinInput.value = parsed.stdin;
