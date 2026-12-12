@@ -263,6 +263,29 @@ def main() -> int:
 	if _, err := sema.Check(prog); err != nil {
 		t.Fatalf("sema.Check with git dep failed: %v", err)
 	}
+	// The same relative URL in a nested manifest must not select the root's repository.
+	nested := filepath.Join(appDir, "nested")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "anima.toml"), []byte("[package]\nname = \"nested\"\n[dependencies]\ngreeter = { git = \"../remote_repo\", tag = \"v1.0.0\" }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	appManifest := filepath.Join(appDir, "anima.toml")
+	original, err := os.ReadFile(appManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conflict := strings.Replace(string(original), filepath.ToSlash(remoteDir), "../remote_repo", 1) + "nested = { path = \"nested\" }\n"
+	if err := os.WriteFile(appManifest, []byte(conflict), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Update: true}); err == nil || !strings.Contains(err.Error(), "conflicting dependency") {
+		t.Fatalf("expected relative git conflict, got %v", err)
+	}
+	if err := os.WriteFile(appManifest, original, 0644); err != nil {
+		t.Fatal(err)
+	}
 	first := deps[0].Rev
 	if err := os.WriteFile(filepath.Join(remoteDir, "src", "lib.anm"), []byte("# v2\n"), 0644); err != nil {
 		t.Fatal(err)

@@ -108,6 +108,14 @@ func resolveDeps(projectRoot string, allowFetch bool, opts SyncOptions) (map[str
 
 		for _, name := range names {
 			spec := curManifest.Dependencies[name]
+			// Compare and lock local Git sources relative to a single workspace root.
+			if spec.Git != "" && !filepath.IsAbs(spec.Git) && !strings.Contains(spec.Git, ":") {
+				source, err := filepath.Rel(absRoot, filepath.Join(curRoot, filepath.FromSlash(spec.Git)))
+				if err != nil {
+					return err
+				}
+				spec.Git = filepath.ToSlash(source)
+			}
 			if inStack[name] {
 				return fmt.Errorf("circular package dependency involving %q", name)
 			}
@@ -285,7 +293,7 @@ func resolveOne(workspaceRoot, declaringRoot, name string, spec DepSpec, locked 
 		}
 		var err error
 		if !filepath.IsAbs(spec.Git) && !strings.Contains(spec.Git, ":") {
-			spec.Git = filepath.Join(declaringRoot, spec.Git)
+			spec.Git = filepath.Join(workspaceRoot, filepath.FromSlash(spec.Git))
 		}
 		rev, err = ensureGitDep(cacheDir, spec, locked.Rev, allowFetch)
 		if err != nil {
