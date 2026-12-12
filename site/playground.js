@@ -668,7 +668,10 @@ def main() -> int:
   function showWitness(parent, c) {
     if (!c) return;
     if (c.kind === 'trace') {
-      if (!c.trace?.length) append(parent, 'div', isZh ? '初始状态即违反性质' : 'Violation in the initial state');
+      if (!c.trace?.length) {
+        append(parent, 'div', isZh ? '失败前未记录状态迁移' : 'No transitions recorded before the failure');
+        return;
+      }
       const list = append(parent, 'ol');
       for (const step of c.trace || []) {
         const item = append(list, 'li');
