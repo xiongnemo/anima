@@ -1145,6 +1145,7 @@ type posSpan struct {
 }
 
 type identSearchOpts struct {
+	includeAliasDecl bool
 	minLine1         int
 	maxLine1         int
 	skipMemberAccess bool      // skip `.ident`
@@ -1577,7 +1578,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		if tok.Kind == lexer.TokImport {
 			importLine = tok.Span.Line
 		}
-		if tok.Span.Line == importLine {
+		if tok.Span.Line == importLine && !(opts.includeAliasDecl && i > 0 && toks[i-1].Kind == lexer.TokAs) {
 			continue
 		}
 		switch tok.Kind {
@@ -1988,9 +1989,11 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
-	opts := identSearchOpts{skipMemberAccess: true}
+	_, alias := snap.Imports[word]
+	opts := identSearchOpts{skipMemberAccess: true, includeAliasDecl: alias}
 	if isCursorOnMemberAccess(snap.Lines, params.Position) {
 		opts.skipMemberAccess = false
+		opts.includeAliasDecl = false
 	} else if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 		if _, isLocal := sc.Bindings[word]; isLocal {
 			opts.minLine1 = sc.StartLine
@@ -2169,7 +2172,13 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 
 	// 3. Fallback: references within current document only.
 	var locs []Location
-	for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{}) {
+	_, alias := snap.Imports[word]
+	opts := identSearchOpts{includeAliasDecl: alias && !onMember && params.Context.IncludeDeclaration}
+	if alias && !onMember {
+		opts.skipMemberAccess = true
+		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
+	}
+	for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, opts) {
 		locs = append(locs, Location{URI: snap.URI, Range: r})
 	}
 	return locs

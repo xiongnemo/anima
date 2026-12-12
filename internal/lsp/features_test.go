@@ -920,6 +920,19 @@ func TestPackageImportNavigation(t *testing.T) {
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: caller, Version: 1, Text: src}})
 	tc.readDiagnostics()
 	p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: caller}, Position: Position{Line: 3, Character: 15}}
+	aliasPos := Position{Line: 3, Character: 12}
+	for include, want := range map[bool]int{true: 2, false: 1} {
+		var locations []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: aliasPos, Context: ReferenceContext{IncludeDeclaration: include}}).Result, &locations)
+		if len(locations) != want {
+			t.Fatalf("alias references: %+v", locations)
+		}
+	}
+	var highlights []DocumentHighlight
+	decodeResult(t, tc.call("textDocument/documentHighlight", TextDocumentPositionParams{TextDocument: p.TextDocument, Position: aliasPos}).Result, &highlights)
+	if len(highlights) != 2 || highlights[0].Range.Start.Line != 0 {
+		t.Fatalf("alias highlights: %+v", highlights)
+	}
 	var def Location
 	decodeResult(t, tc.call("textDocument/definition", p).Result, &def)
 	if def.URI != lib || def.Range.Start.Line != 1 {
