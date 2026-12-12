@@ -483,11 +483,14 @@ func ComputeDirChecksum(dir string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if path != dir && (name == ".git" || name == CacheDirName || name == "build" || name == "node_modules") {
+		name := d.Name()
+		if path != dir && (name == ".git" || name == CacheDirName || name == "build" || name == "node_modules") {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 {

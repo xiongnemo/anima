@@ -406,6 +406,12 @@ func TestChecksumSymlinkRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(lib, "build")); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := pkg.ComputeDirChecksum(link); err != nil || sum != before {
+		t.Fatalf("build output link affected checksum: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(lib, "lib.anm"), []byte("# changed"), 0644); err != nil {
 		t.Fatal(err)
 	}
