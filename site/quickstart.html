@@ -169,6 +169,7 @@ def main() -&gt; int:  # program entry point
         <div class="callout">
           <strong>Fail-closed execution:</strong> Both <code>anima run</code> and <code>anima build</code> run all five verification kernels before anything executes. If any proof obligation is <code>failed</code> or <code>unknown</code>, Anima refuses to run or compile the program.
         </div>
+        <p>Verification reports list all five kernels. <code>proved</code> applies to the stated properties. <code>bounded_pass</code> holds only within the specified scope or step bound. <code>not_applicable</code> means there was nothing to check, not a proof. Both <code>failed</code> and <code>unknown</code> block execution and native builds.</p>
       </section>
 
       <section id="contracts" class="section-block">
@@ -199,8 +200,8 @@ def main() -&gt; int:  # program entry point
     print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")  # print the result with an f-string
     return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check --explain account.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+# [1/5] SPARK + AnimaSMT: proved (17 proved, 0 failed, 0 unknown)
+# [RESULT] ALL APPLICABLE CHECKS PASSED
 
 anima run account.anm
 # locked=True balance=300 escrow=200</code></pre>
@@ -271,8 +272,8 @@ def main() -&gt; int:  # program entry point
     print("SafeLock verified!")  # only reached once everything above is proved
     return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check safelock.anm
-# [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
-#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
+# [2/5] FSP/LTSA &amp; Typestate: proved (1 system(s), 0 typestate error(s))
+#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PROVED</code></pre>
       </section>
 
       <section id="workflows" class="section-block">
@@ -338,11 +339,12 @@ def main() -&gt; int:  # program entry point
     print("Alloy model verified!")  # only runs after all active kernels pass
     return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check filesystem.anm
-# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
-# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
-# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
-# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
-# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+# [1/5] SPARK + AnimaSMT: not_applicable (0 proved, 0 failed, 0 unknown)
+# [2/5] FSP/LTSA &amp; Typestate: not_applicable (0 system(s), 0 typestate error(s))
+# [3/5] Petri / WF-Net: not_applicable (0 workflow(s))
+# [4/5] Bounded Relational (Alloy/Kodkod): bounded_pass (1 model(s), 3 passed in scope, 0 failed)
+# [5/5] Distributed Protocol BMC: not_applicable (0 protocol(s), 0 passed in bound, 0 failed, 0 unknown)
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
       </section>
 
       <section id="protocols" class="section-block">
@@ -383,13 +385,13 @@ def main() -&gt; int:  # program entry point
     print("Distributed protocol verified!")  # only runs after all active kernels pass
     return 0  # exit status 0 means success</code></pre>
 <pre><code>anima check pingpong.anm
-# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
-# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
-# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
-# [4/4] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+# [1/5] SPARK + AnimaSMT: not_applicable (0 proved, 0 failed, 0 unknown)
+# [2/5] FSP/LTSA &amp; Typestate: not_applicable (0 system(s), 0 typestate error(s))
+# [3/5] Petri / WF-Net: not_applicable (0 workflow(s))
+# [4/5] Bounded Relational (Alloy/Kodkod): not_applicable (0 model(s), 0 passed in scope, 0 failed)
+# [5/5] Distributed Protocol BMC: bounded_pass (1 protocol(s), 1 passed in bound, 0 failed, 0 unknown)
 #       - Protocol PingPong states=6 depth=3/6 exhaustive=true
-# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
-        <p>When a file declares both <code>model</code> and <code>protocol</code> blocks, <code>anima check</code> runs all five kernels (<code>[1/5]</code> through <code>[5/5]</code>).</p>
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
       </section>
 
       <section id="all-three" class="section-block">
@@ -489,10 +491,10 @@ def main() -&gt; int:  # program entry point
         return 0  # exit code 0 = success
     return 1  # anything else is a failure</code></pre>
 <pre><code>anima check tcp.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 46 proved, 0 failed, 0 unknown
-#       - System TcpCell            states=25    edges=37     SCCs=25   checks=3 -&gt; PASS
+# [1/5] SPARK + AnimaSMT: proved (46 proved, 0 failed, 0 unknown)
+#       - System TcpCell            states=25    edges=37     SCCs=25   checks=3 -&gt; PROVED
 #       - Workflow Transfer         places=16 trans=14 markings=26 bounded=true 1_safe=true sound=true short_circuit_L4=true
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+# [RESULT] ALL APPLICABLE CHECKS PASSED
 anima run tcp.anm
 # sent=True in_flight=0 window=4096</code></pre>
         <p>Now break it on purpose. Each mistake below is caught by a different kernel, and <code>anima run</code> / <code>anima build</code> refuse to execute the program:</p>
@@ -673,10 +675,10 @@ def main() -&gt; int:  # program entry point
     print(f"{car.trips} trip(s) served")  # summary
     return 0  # success</code></pre>
 <pre><code>anima check elevator.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 94 proved, 0 failed, 0 unknown
-#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PASS
+# [1/5] SPARK + AnimaSMT: proved (94 proved, 0 failed, 0 unknown)
+#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PROVED
 #       - Workflow Request          places=16 trans=14 markings=20 bounded=true 1_safe=true sound=true short_circuit_L4=true
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
         <p>Play it (<code>anima build -o elevator elevator.anm &amp;&amp; ./elevator</code> behaves the same natively):</p>
 <pre><code>$ anima run elevator.anm
 Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit

@@ -72,10 +72,20 @@ type Diagnostic struct {
 	Counterexample *Counterexample `json:"counterexample,omitempty"`
 }
 
+const (
+	Proved        = "proved"
+	Bounded       = "bounded_pass"
+	NotApplicable = "not_applicable"
+	Failed        = "failed"
+	Unknown       = "unknown"
+)
+
 type KernelSummary struct {
-	Proved  int `json:"proved"`
-	Failed  int `json:"failed"`
-	Unknown int `json:"unknown"`
+	Status  string `json:"status"`
+	Checked int    `json:"bounded_pass,omitempty"`
+	Proved  int    `json:"proved"`
+	Failed  int    `json:"failed"`
+	Unknown int    `json:"unknown"`
 }
 
 type Report struct {
@@ -164,8 +174,15 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 	if lr != nil {
 		var ls KernelSummary
 		for _, e := range lr.BuildErrors {
-			ls.Failed++
-			rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelLTS, "lts_build_error", fmt.Errorf("%s", e)))
+			d := frontendDiag(KernelLTS, "lts_build_error", fmt.Errorf("%s", e))
+			if strings.HasPrefix(e, "LTS state space exceeded") {
+				ls.Unknown++
+				d.Status = Unknown
+			} else {
+				ls.Failed++
+				d.Status = Failed
+			}
+			rep.Diagnostics = append(rep.Diagnostics, d)
 		}
 		for _, te := range lr.TypestateErrors {
 			rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
@@ -174,7 +191,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 			})
 		}
 		if len(lr.TypestateErrors) > 0 {
-			rep.Summary[KernelTypestate] = KernelSummary{Failed: len(lr.TypestateErrors)}
+			ls.Failed += len(lr.TypestateErrors)
 		}
 		for _, s := range lr.Systems {
 			ls.Proved += len(s.ChecksRun) - len(s.Failures)
@@ -211,9 +228,15 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				continue
 			}
 			for _, e := range w.Errors {
-				ps.Failed++
+				status := Failed
+				if strings.HasPrefix(e, "reachability graph exceeded") {
+					ps.Unknown++
+					status = Unknown
+				} else {
+					ps.Failed++
+				}
 				rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
-					Kernel: KernelPetri, Severity: "error", Status: "failed", Code: "workflow_unsound",
+					Kernel: KernelPetri, Severity: "error", Status: status, Code: "workflow_unsound",
 					Scope: w.Name, Message: e,
 				})
 			}
@@ -221,7 +244,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 		rep.Summary[KernelPetri] = ps
 	}
 	if rr != nil {
-		rep.Summary[KernelRel] = KernelSummary{Proved: rr.Proved, Failed: rr.Failed}
+		rep.Summary[KernelRel] = KernelSummary{Checked: rr.Proved, Failed: rr.Failed}
 		for _, m := range rr.Models {
 			for _, c := range m.Checks {
 				if c.Status == rel.StatusProved {
@@ -239,7 +262,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 		}
 	}
 	if dr != nil {
-		rep.Summary[KernelDist] = KernelSummary{Proved: dr.Proved, Failed: dr.Failed, Unknown: dr.Unknown}
+		rep.Summary[KernelDist] = KernelSummary{Checked: dr.Proved, Failed: dr.Failed, Unknown: dr.Unknown}
 		for _, p := range dr.Protocols {
 			for _, c := range p.Checks {
 				if c.Status == dist.StatusProved {
@@ -267,6 +290,21 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 			}
 		}
 	}
+	for k, sum := range rep.Summary {
+		switch {
+		case sum.Failed > 0:
+			sum.Status = Failed
+		case sum.Unknown > 0:
+			sum.Status = Unknown
+		case sum.Checked > 0:
+			sum.Status = Bounded
+		case sum.Proved > 0 || (k == KernelLTS && lr != nil && lr.TypestateChecked) || (k == KernelPetri && pr != nil && pr.FuturesChecked):
+			sum.Status = Proved
+		default:
+			sum.Status = NotApplicable
+		}
+		rep.Summary[k] = sum
+	}
 }
 
 func Finalize(rep *Report) {
@@ -290,7 +328,14 @@ func Finalize(rep *Report) {
 			rep.Diagnostics[i].Location.File = filepath.ToSlash(rep.Diagnostics[i].Location.File)
 		}
 	}
-	rep.OK = len(rep.Diagnostics) == 0
+	rep.OK = len(rep.Diagnostics) == 0 && rep.Stage == "verify"
+	for _, key := range []string{KernelSpark, KernelLTS, KernelPetri, KernelRel, KernelDist} {
+		switch rep.Summary[key].Status {
+		case Proved, Bounded, NotApplicable:
+		default:
+			rep.OK = false
+		}
+	}
 }
 
 func kernelOrder(k string) int {

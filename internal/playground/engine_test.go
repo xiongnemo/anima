@@ -24,12 +24,12 @@ def main() -> int:
 	if !strings.Contains(resp.Stdout, "42 / 6 = 7") {
 		t.Fatalf("unexpected stdout: %q", resp.Stdout)
 	}
-	if len(resp.Kernels) != 3 {
-		t.Fatalf("expected 3 kernels, got %d", len(resp.Kernels))
+	if len(resp.Kernels) != 5 {
+		t.Fatalf("want 5 kernels: %+v", resp.Kernels)
 	}
-	for _, k := range resp.Kernels {
-		if k.Status != "pass" {
-			t.Fatalf("expected kernel %s pass, got %s", k.Name, k.Status)
+	for i, want := range []string{"proved", "not_applicable", "not_applicable", "not_applicable", "not_applicable"} {
+		if resp.Kernels[i].Status != want {
+			t.Errorf("want %s: %+v", want, resp.Kernels[i])
 		}
 	}
 }
@@ -133,7 +133,7 @@ protocol Ping:
 	if !resp.OK {
 		t.Fatalf("expected 5-kernel check OK, got stderr=%s", resp.Stderr)
 	}
-	if len(resp.Kernels) != 5 {
+	if len(resp.Kernels) != 5 || resp.Kernels[3].Status != "bounded_pass" || resp.Kernels[4].Status != "bounded_pass" {
 		t.Fatalf("expected 5 kernels, got %d", len(resp.Kernels))
 	}
 }

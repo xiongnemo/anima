@@ -150,7 +150,7 @@ func TestSelfhostFullASTParserVerificationAndParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("anima check failed on %s: %v\n%s", parserSrc, err, string(chkOut))
 	}
-	if !strings.Contains(string(chkOut), "FORMAL VERIFICATION KERNELS PASSED") {
+	if !strings.Contains(string(chkOut), "ALL APPLICABLE CHECKS PASSED") {
 		t.Fatalf("missing pass banner on %s:\n%s", parserSrc, string(chkOut))
 	}
 	if !strings.Contains(string(chkOut), "0 failed, 0 unknown") {

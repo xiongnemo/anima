@@ -35,8 +35,9 @@ type WorkflowResult struct {
 }
 
 type Report struct {
-	Workflows  []WorkflowResult
-	CallErrors []string
+	FuturesChecked bool
+	Workflows      []WorkflowResult
+	CallErrors     []string
 }
 
 func (r *Report) OK() bool {
@@ -105,7 +106,9 @@ func Verify(info *sema.ProgramInfo) *Report {
 			wr := verifyWorkflow(node)
 			rep.Workflows = append(rep.Workflows, wr)
 		case *ast.FuncDecl:
-			rep.CallErrors = append(rep.CallErrors, checkAsyncResourceFutures(info, node)...)
+			errs, checked := checkAsyncResourceFutures(info, node)
+			rep.FuturesChecked = rep.FuturesChecked || checked
+			rep.CallErrors = append(rep.CallErrors, errs...)
 		}
 	}
 	return rep
@@ -457,7 +460,7 @@ func formatMarking(net *PetriNet, m []int) string {
 // Nothing else waits for a request started by get_async: its future is
 // awaited or gathered on every path, before the function returns and before
 // its name is given another value.
-func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) []string {
+func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) ([]string, bool) {
 	c := &futureCheck{info: info, fn: fn.Name, awaited: map[string]bool{}, seen: map[string]bool{}}
 	st := newPending()
 	if !c.block(fn.Body, st) {
@@ -468,7 +471,7 @@ func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) []strin
 			c.report(fmt.Sprintf("%s: Petri Future token leak in %s: %q created by async call was never awaited or gathered (write `_ = pool.submit(...)` to leave a task to the shutdown of its pool)", f.span, fn.Name, f.name))
 		}
 	}
-	return c.errs
+	return c.errs, c.checked
 }
 
 // pendingFutures is what is known, where a statement is reached, of the
@@ -587,6 +590,7 @@ type namedFuture struct {
 }
 
 type futureCheck struct {
+	checked bool
 	info    *sema.ProgramInfo
 	fn      string
 	tasks   []namedFuture   // futures of pool tasks that were given a name
@@ -737,7 +741,9 @@ func (c *futureCheck) block(stmts []ast.Stmt, st *pendingFutures) bool {
 				from = id.Name
 			}
 			var made *ast.Span
-			switch kind := futureKind(c.info, s.Value); {
+			kind := futureKind(c.info, s.Value)
+			c.checked = c.checked || kind != ""
+			switch {
 			case kind == "task":
 				if s.Name != "_" {
 					c.tasks = append(c.tasks, namedFuture{s.Name, s.Span})

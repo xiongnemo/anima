@@ -2,6 +2,7 @@ package diag
 
 import (
 	"encoding/json"
+	"os"
 	"testing"
 )
 
@@ -112,5 +113,27 @@ system S:
 	}
 	if rep.Diagnostics[0].Code != "lts_ltl" {
 		t.Fatalf("expected lts_ltl, got %q (%+v)", rep.Diagnostics[0].Code, rep.Diagnostics[0])
+	}
+}
+
+func TestKernelStatuses(t *testing.T) {
+	src, err := os.ReadFile("../../examples/escrow_service.anm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Check("escrow.anm", string(src))
+	if !r.OK || len(r.Summary) != 5 {
+		t.Fatalf("%+v", r)
+	}
+	for k, status := range map[string]string{KernelSpark: Proved, KernelLTS: Proved, KernelPetri: Proved, KernelRel: NotApplicable, KernelDist: NotApplicable} {
+		if r.Summary[k].Status != status {
+			t.Errorf("%s: %+v", k, r.Summary)
+		}
+	}
+	r = Check("empty.anm", "##! No checks here.\n")
+	for _, sum := range r.Summary {
+		if sum.Status != NotApplicable {
+			t.Errorf("%+v", r)
+		}
 	}
 }

@@ -15,8 +15,8 @@
     initErr: 'WASM 加载失败',
     passed: '通过',
     failed: '失败',
-    verifiedAndRan: '全部验证核通过 · 运行成功',
-    verifiedOnly: '全部验证核通过',
+    verifiedAndRan: '适用的检查均通过 · 运行成功',
+    verifiedOnly: '适用的检查均通过',
     verifyRejected: '形式化验证失败 · 已拒绝运行',
     errStage: '错误',
     formattedOk: '已按规范格式化代码',
@@ -48,8 +48,8 @@
     initErr: 'Failed to load WASM',
     passed: 'PASS',
     failed: 'FAIL',
-    verifiedAndRan: 'All kernels passed · Executed cleanly',
-    verifiedOnly: 'All verification kernels passed',
+    verifiedAndRan: 'Applicable checks passed · Executed cleanly',
+    verifiedOnly: 'Applicable checks passed',
     verifyRejected: 'Verification failed · Execution refused',
     errStage: 'Error',
     formattedOk: 'Formatted source canonically',
@@ -640,9 +640,13 @@ def main() -> int:
     if (!kernels || kernels.length === 0) return;
     kernels.forEach((k) => {
       const pill = document.createElement('span');
-      pill.className = 'pg-kernel-pill ' + (k.status === 'pass' ? 'pass' : 'fail');
+      const labels = isZh
+        ? { proved: '已证明', bounded_pass: '有界检查通过', not_applicable: '不适用', failed: '失败', unknown: '未知' }
+        : { proved: 'Proved', bounded_pass: 'Bounded check passed', not_applicable: 'N/A', failed: 'Failed', unknown: 'Unknown' };
+      const style = ['proved', 'bounded_pass'].includes(k.status) ? 'pass' : k.status === 'not_applicable' ? 'pg-muted' : 'fail';
+      pill.className = 'pg-kernel-pill ' + style;
       pill.title = k.summary;
-      pill.textContent = `${k.status === 'pass' ? '✓' : '✗'} ${k.name}`;
+      pill.textContent = `${k.name}: ${labels[k.status] || labels.unknown}`;
       kernelsRow.appendChild(pill);
     });
   }
