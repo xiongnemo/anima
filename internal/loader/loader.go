@@ -18,6 +18,7 @@ type loadedModule struct {
 }
 
 type linker struct {
+	imports     pkg.ImportResolver
 	allowedRoot string // when non-empty, local imports must stay within this directory
 	visiting    map[string]bool
 	loaded      map[string]*loadedModule
@@ -118,13 +119,26 @@ func canonicalStdPath(path string) string {
 	return path
 }
 
-func resolveLocalImportPath(fromFile, impPath string) string {
-	dir := filepath.Dir(fromFile)
-	if strings.HasSuffix(impPath, ".anm") {
-		return filepath.Join(dir, impPath)
+// ResolveImportPath resolves non-stdlib imports without fetching dependencies.
+func ResolveImportPath(fromFile, impPath string) (string, error) {
+	return new(linker).resolveImportPath(fromFile, impPath)
+}
+
+func (l *linker) resolveImportPath(fromFile, impPath string) (string, error) {
+	target, handled, err := l.imports.Resolve(fromFile, impPath)
+	if err != nil {
+		return "", err
 	}
-	rel := strings.ReplaceAll(impPath, ".", string(filepath.Separator)) + ".anm"
-	return filepath.Join(dir, rel)
+	if !handled {
+		if !strings.HasSuffix(impPath, ".anm") {
+			impPath = strings.ReplaceAll(impPath, ".", string(filepath.Separator)) + ".anm"
+		}
+		target = filepath.Join(filepath.Dir(fromFile), impPath)
+	}
+	if err := l.imports.CheckImport(fromFile, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func collectTopLevelSymbols(prog *ast.Program) map[string]bool {
@@ -206,12 +220,9 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		if _, dup := localAliases[imp.Alias]; dup {
 			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
 		}
-		target, handled, err := pkg.ResolveImport(absPath, imp.Path)
+		target, err := l.resolveImportPath(absPath, imp.Path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
-		}
-		if !handled {
-			target = resolveLocalImportPath(absPath, imp.Path)
 		}
 		absTarget, err := filepath.Abs(target)
 		if err != nil {

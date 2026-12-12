@@ -14,21 +14,34 @@ import (
 
 // ResolvedDep represents a concrete on-disk dependency directory.
 type ResolvedDep struct {
-	Name      string
-	Version   string
-	Source    string
-	Dir       string
-	LibFile   string
-	Rev       string
-	Checksum  string
-	Manifest  *Manifest
+	Name     string
+	Version  string
+	Source   string
+	Dir      string
+	LibFile  string
+	Rev      string
+	Checksum string
+	Manifest *Manifest
 }
 
 // Sync resolves all dependencies declared in projectRoot/anima.toml (fetching git
 // dependencies into .anima/deps/<name> when needed), verifies checksums, and
 // writes projectRoot/anima.lock.
 func Sync(projectRoot string) ([]ResolvedDep, *Lockfile, error) {
-	deps, err := ResolveDeps(projectRoot, true)
+	return SyncWithOptions(projectRoot, SyncOptions{})
+}
+
+// Offline implies Locked and never changes the checkout. Update is opt-in.
+type SyncOptions struct{ Locked, Offline, Update bool }
+
+func SyncWithOptions(projectRoot string, opts SyncOptions) ([]ResolvedDep, *Lockfile, error) {
+	if opts.Offline {
+		opts.Locked = true
+	}
+	if opts.Locked && opts.Update {
+		return nil, nil, fmt.Errorf("cannot combine update with locked or offline sync")
+	}
+	deps, err := resolveDeps(projectRoot, !opts.Offline, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,6 +59,9 @@ func Sync(projectRoot string) ([]ResolvedDep, *Lockfile, error) {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	sort.Slice(lf.Packages, func(i, j int) bool { return lf.Packages[i].Name < lf.Packages[j].Name })
+	if opts.Locked {
+		return list, lf, nil
+	}
 	if err := WriteLockfile(filepath.Join(projectRoot, LockFile), lf); err != nil {
 		return nil, nil, err
 	}
@@ -55,6 +71,10 @@ func Sync(projectRoot string) ([]ResolvedDep, *Lockfile, error) {
 // ResolveDeps resolves direct and transitive dependencies for projectRoot.
 // If allowFetch is false, git dependencies must already exist in .anima/deps/<name>.
 func ResolveDeps(projectRoot string, allowFetch bool) (map[string]ResolvedDep, error) {
+	return resolveDeps(projectRoot, allowFetch, SyncOptions{})
+}
+
+func resolveDeps(projectRoot string, allowFetch bool, opts SyncOptions) (map[string]ResolvedDep, error) {
 	absRoot, err := filepath.Abs(projectRoot)
 	if err != nil {
 		return nil, err
@@ -63,7 +83,14 @@ func ResolveDeps(projectRoot string, allowFetch bool) (map[string]ResolvedDep, e
 	if err != nil {
 		return nil, err
 	}
-	existingLock, _ := LoadLockfile(filepath.Join(absRoot, LockFile))
+	existingLock, err := LoadLockfile(filepath.Join(absRoot, LockFile))
+	if err != nil && (!os.IsNotExist(err) || opts.Locked) {
+		return nil, err
+	}
+	if opts.Update {
+		existingLock = nil
+	}
+	requireEntry := opts.Locked || (!allowFetch && existingLock != nil)
 
 	resolved := map[string]ResolvedDep{}
 	inStack := map[string]bool{}
@@ -81,20 +108,44 @@ func ResolveDeps(projectRoot string, allowFetch bool) (map[string]ResolvedDep, e
 
 		for _, name := range names {
 			spec := curManifest.Dependencies[name]
+			declaredSource := formatDepSource(spec)
+			// Compare and lock local Git sources relative to a single workspace root.
+			if spec.Git != "" && !filepath.IsAbs(spec.Git) && !strings.Contains(spec.Git, ":") {
+				source, err := filepath.Rel(absRoot, filepath.Join(curRoot, filepath.FromSlash(spec.Git)))
+				if err != nil {
+					return err
+				}
+				spec.Git = filepath.ToSlash(source)
+			}
 			if inStack[name] {
 				return fmt.Errorf("circular package dependency involving %q", name)
 			}
 			if prev, ok := resolved[name]; ok {
 				wantSrc := formatDepSource(spec)
-				if prev.Source != wantSrc && !isSameResolvedDir(prev.Dir, curRoot, spec) {
+				if (spec.Path != "" && !isSameResolvedDir(prev.Dir, curRoot, spec)) || (spec.Path == "" && prev.Source != wantSrc) {
 					return fmt.Errorf("conflicting dependency %q: %s vs %s", name, prev.Source, wantSrc)
 				}
 				continue
 			}
 
-			dep, err := resolveOne(absRoot, curRoot, name, spec, existingLock, allowFetch)
+			locked, present := existingLock.Find(name)
+			if !present && (requireEntry || (!allowFetch && spec.Git != "")) {
+				return fmt.Errorf("dependency %q missing from anima.lock; run `anima pkg sync`", name)
+			}
+			// v1 locks written before root-relative comparison kept the manifest
+			// spelling (including ./). Keep the pin and verify its contents.
+			if present && locked.Source != formatDepSource(spec) && locked.Source != declaredSource {
+				return fmt.Errorf("dependency %q source changed; run `anima pkg update`", name)
+			}
+			dep, err := resolveOne(absRoot, curRoot, name, spec, locked, allowFetch)
 			if err != nil {
 				return err
+			}
+			if present && locked.Checksum != dep.Checksum {
+				return fmt.Errorf("dependency %q checksum mismatch: expected %s, got %s", name, locked.Checksum, dep.Checksum)
+			}
+			if present && (locked.Rev != dep.Rev || locked.Version != dep.Version) {
+				return fmt.Errorf("dependency %q does not match locked revision or version", name)
 			}
 			resolved[name] = dep
 
@@ -112,6 +163,9 @@ func ResolveDeps(projectRoot string, allowFetch bool) (map[string]ResolvedDep, e
 	if err := walk(absRoot, m); err != nil {
 		return nil, err
 	}
+	if opts.Locked && len(resolved) != len(existingLock.Packages) {
+		return nil, fmt.Errorf("anima.lock contains stale dependencies")
+	}
 	return resolved, nil
 }
 
@@ -120,6 +174,17 @@ func ResolveDeps(projectRoot string, allowFetch bool) (map[string]ResolvedDep, e
 // enclosing anima.toml. Returns handled=false if impPath is a relative file path
 // or does not match a declared dependency or current package name.
 func ResolveImport(fromFile, impPath string) (resolvedPath string, handled bool, err error) {
+	return new(ImportResolver).Resolve(fromFile, impPath)
+}
+
+// ImportResolver shares a verified dependency graph within one load. Nested
+// imports use the application's lock and cache, not a library's own lockfile.
+type ImportResolver struct {
+	graph map[string]ResolvedDep
+	root  string
+}
+
+func (r *ImportResolver) Resolve(fromFile, impPath string) (string, bool, error) {
 	if strings.HasPrefix(impPath, ".") || strings.HasPrefix(impPath, "/") || strings.HasSuffix(impPath, ".anm") {
 		return "", false, nil
 	}
@@ -156,11 +221,14 @@ func ResolveImport(fromFile, impPath string) (resolvedPath string, handled bool,
 	if _, isDep := m.Dependencies[pkgName]; !isDep {
 		return "", false, nil
 	}
-	deps, err := ResolveDeps(rootDir, false)
-	if err != nil {
-		return "", true, err
+	if r.graph == nil || !r.contains(rootDir) {
+		r.root = rootDir
+		r.graph, err = ResolveDeps(rootDir, false)
+		if err != nil {
+			return "", true, err
+		}
 	}
-	dep, ok := deps[pkgName]
+	dep, ok := r.graph[pkgName]
 	if !ok {
 		return "", true, fmt.Errorf("dependency %q could not be resolved", pkgName)
 	}
@@ -168,13 +236,67 @@ func ResolveImport(fromFile, impPath string) (resolvedPath string, handled bool,
 		if dep.LibFile == "" {
 			return "", true, fmt.Errorf("dependency %q at %s has no library file (expected src/lib.anm, lib.anm, or %s.anm)", pkgName, dep.Dir, pkgName)
 		}
-		return dep.LibFile, true, nil
 	}
-	p, ok := resolveSubmodule(dep.Dir, subParts)
+	p := dep.LibFile
+	if len(subParts) > 0 {
+		p, ok = resolveSubmodule(dep.Dir, subParts)
+	}
 	if !ok {
 		return "", true, fmt.Errorf("module %q not found in dependency %q (%s)", impPath, pkgName, dep.Dir)
 	}
+	if !coveredSource(dep.Dir, p) {
+		return "", true, fmt.Errorf("module %q is outside dependency checksum coverage", impPath)
+	}
 	return p, true, nil
+}
+
+func (r *ImportResolver) contains(root string) bool {
+	if root == r.root {
+		return true
+	}
+	for _, d := range r.graph {
+		if root == d.Dir {
+			return true
+		}
+	}
+	return false
+}
+
+func excludedDir(name string) bool {
+	return name == ".git" || name == CacheDirName || name == "build" || name == "node_modules"
+}
+
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func coveredSource(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasSuffix(rel, ".anm") {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if excludedDir(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckImport also checks relative and self imports inside a dependency.
+func (r *ImportResolver) CheckImport(from, target string) error {
+	for _, dep := range r.graph {
+		if within(dep.Dir, from) {
+			for _, dst := range r.graph {
+				if coveredSource(dst.Dir, target) {
+					return nil
+				}
+			}
+			return fmt.Errorf("import %q is outside dependency checksum coverage", target)
+		}
+	}
+	return nil
 }
 
 func resolveSubmodule(pkgDir string, subParts []string) (string, bool) {
@@ -190,7 +312,7 @@ func resolveSubmodule(pkgDir string, subParts []string) (string, bool) {
 	return "", false
 }
 
-func resolveOne(workspaceRoot, declaringRoot, name string, spec DepSpec, lock *Lockfile, allowFetch bool) (ResolvedDep, error) {
+func resolveOne(workspaceRoot, declaringRoot, name string, spec DepSpec, locked LockedPackage, allowFetch bool) (ResolvedDep, error) {
 	var depDir string
 	var rev string
 	src := formatDepSource(spec)
@@ -211,12 +333,14 @@ func resolveOne(workspaceRoot, declaringRoot, name string, spec DepSpec, lock *L
 		depDir = absDep
 	} else {
 		cacheDir := filepath.Join(workspaceRoot, CacheDirName, "deps", name)
-		var pinnedRev string
-		if locked, ok := lock.Find(name); ok && locked.Source == src && locked.Rev != "" {
-			pinnedRev = locked.Rev
+		if locked.Name != "" && !fullRev(locked.Rev) {
+			return ResolvedDep{}, fmt.Errorf("dependency %q: invalid locked Git revision", name)
 		}
 		var err error
-		rev, err = ensureGitDep(cacheDir, spec, pinnedRev, allowFetch)
+		if !filepath.IsAbs(spec.Git) && !strings.Contains(spec.Git, ":") {
+			spec.Git = filepath.Join(workspaceRoot, filepath.FromSlash(spec.Git))
+		}
+		rev, err = ensureGitDep(cacheDir, spec, locked.Rev, allowFetch)
 		if err != nil {
 			return ResolvedDep{}, fmt.Errorf("dependency %q: %w", name, err)
 		}
@@ -292,64 +416,133 @@ func isSameResolvedDir(prevDir, declaringRoot string, spec DepSpec) bool {
 	return err == nil && absP == prevDir
 }
 
-func ensureGitDep(cacheDir string, spec DepSpec, pinnedRev string, allowFetch bool) (string, error) {
+func fullRev(rev string) bool {
+	_, err := hex.DecodeString(rev)
+	return err == nil && (len(rev) == 40 || len(rev) == 64)
+}
+
+func ensureGitDep(cacheDir string, spec DepSpec, pin string, allowFetch bool) (string, error) {
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", cacheDir}, args...)...)
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s failed: %w", args[0], err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
 	if st, err := os.Stat(filepath.Join(cacheDir, ".git")); err != nil || !st.IsDir() {
 		if !allowFetch {
-			return "", fmt.Errorf("git dependency not fetched yet (run `anima pkg sync` first)")
+			return "", fmt.Errorf("missing git cache (run `anima pkg sync` first)")
 		}
 		if err := os.MkdirAll(filepath.Dir(cacheDir), 0755); err != nil {
 			return "", err
 		}
-		cmd := exec.Command("git", "clone", "--quiet", spec.Git, cacheDir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("git clone %s failed: %v (%s)", spec.Git, err, strings.TrimSpace(string(out)))
+		if err := exec.Command("git", "clone", "-c", "core.autocrlf=false", "--quiet", "--", spec.Git, cacheDir).Run(); err != nil {
+			return "", fmt.Errorf("git clone failed: %w", err)
 		}
 	}
-
-	targetRef := spec.Rev
-	if targetRef == "" {
-		targetRef = spec.Tag
+	head, err := git("rev-parse", "HEAD")
+	if err != nil {
+		return "", err
 	}
-	if targetRef == "" {
-		targetRef = spec.Branch
+	if !allowFetch {
+		if head != pin {
+			return "", fmt.Errorf("cached revision differs from lock; run `anima pkg sync`")
+		}
+		return head, nil
 	}
-	if targetRef == "" && pinnedRev != "" {
-		targetRef = pinnedRev
-	}
-
-	if allowFetch && targetRef != "" {
-		checkout := exec.Command("git", "-C", cacheDir, "checkout", "--quiet", targetRef)
-		if out, err := checkout.CombinedOutput(); err != nil {
-			// Fetch and retry in case the ref was added after initial clone
-			_ = exec.Command("git", "-C", cacheDir, "fetch", "--all", "--tags", "--quiet").Run()
-			checkout2 := exec.Command("git", "-C", cacheDir, "checkout", "--quiet", targetRef)
-			if out2, err2 := checkout2.CombinedOutput(); err2 != nil {
-				return "", fmt.Errorf("git checkout %q failed: %v (%s; %s)", targetRef, err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+	// Older caches inherited checkout conversion. Never pin converted bytes
+	// that a fresh clone of the same commit cannot reproduce.
+	if mode, _ := git("config", "--local", "--get", "core.autocrlf"); mode != "false" {
+		eol, err := git("ls-files", "--eol", "--", "*.anm", ManifestFile)
+		if err != nil {
+			return "", err
+		}
+		for _, line := range strings.Split(eol, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "i/lf" && fields[1] == "w/crlf" && !strings.Contains(line, "eol=crlf") {
+				return "", fmt.Errorf("legacy Git cache has converted line endings; move %s aside and run `anima pkg sync`", cacheDir)
 			}
 		}
 	}
-
-	revOut, err := exec.Command("git", "-C", cacheDir, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return "", fmt.Errorf("git rev-parse HEAD failed: %w", err)
+	if head == pin {
+		return head, nil
 	}
-	return strings.TrimSpace(string(revOut)), nil
+	// Never record local edits as a new Git pin or overwrite a dirty checkout.
+	dirty, err := git("status", "--porcelain", "--untracked-files=all", "--ignored")
+	if err != nil {
+		return "", err
+	}
+	if dirty != "" {
+		return "", fmt.Errorf("modified git cache; restore clean dependency before sync")
+	}
+	target := pin
+	if pin == "" {
+		ref := "HEAD"
+		switch {
+		case spec.Branch != "":
+			ref = "refs/heads/" + spec.Branch
+		case spec.Tag != "":
+			ref = "refs/tags/" + spec.Tag
+		case spec.Rev != "":
+			ref = spec.Rev
+		}
+		if spec.Rev != "" && len(ref) < 40 && len(ref) >= 4 && strings.Trim(ref, "0123456789abcdefABCDEF") == "" {
+			// Git servers do not accept abbreviated object IDs as fetch refspecs.
+			if _, err = git("fetch", "--quiet", "--no-tags", "--", spec.Git, "refs/heads/*:refs/anima/heads/*"); err != nil {
+				return "", err
+			}
+			target, err = git("rev-parse", "--verify", ref+"^{commit}")
+		} else {
+			if _, err = git("fetch", "--quiet", "--no-tags", "--", spec.Git, ref); err != nil {
+				return "", err
+			}
+			target, err = git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
+		}
+		if err != nil {
+			return "", err
+		}
+	} else if _, err := git("cat-file", "-e", pin+"^{commit}"); err != nil {
+		if _, err := git("fetch", "--quiet", "--no-tags", "--", spec.Git, pin); err != nil {
+			return "", err
+		}
+	}
+	if _, err := git("-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", target); err != nil {
+		return "", err
+	}
+	return git("rev-parse", "HEAD")
 }
 
 // ComputeDirChecksum computes a deterministic sha256 checksum over all .anm files
 // and anima.toml inside dir, skipping .git, .anima, and build directories.
 func ComputeDirChecksum(dir string) (string, error) {
 	var files []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			name := d.Name()
-			if name == ".git" || name == CacheDirName || name == "build" || name == "node_modules" {
+		name := d.Name()
+		if path != dir && excludedDir(name) {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			st, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if st.IsDir() {
+				return fmt.Errorf("cannot checksum nested directory symlink %s", path)
+			}
 		}
 		if strings.HasSuffix(d.Name(), ".anm") || d.Name() == ManifestFile {
 			rel, err := filepath.Rel(dir, path)

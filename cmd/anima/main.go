@@ -88,7 +88,7 @@ func printUsage() {
 
 Usage:
   anima init    [--name pkg] [--force] [dir]
-  anima pkg     <sync|list|add> [options]
+  anima pkg     <sync|update|list|add> [options]
   anima fmt     [--check] [--stdout] [path...]
   anima lint    [--json] [--deny-warnings] [path...]
   anima doc     [--format md|json] [-o out_path] [path...]

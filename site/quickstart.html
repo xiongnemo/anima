@@ -124,7 +124,8 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
-        <p>Create a file named <code>hello.anm</code>. Every executable Anima program starts at <code>def main() -&gt; int:</code> and uses 4-space indentation.</p>
+        <h3>A. Single file</h3>
+        <p>Choose either A or B. For A, save this code as <code>hello.anm</code> with four-space indentation.</p>
 <pre><code class="language-anima">##! Minimal Hello World program.
 
 ## Program entry point; returns exit status `0`.
@@ -132,24 +133,24 @@ def main() -&gt; int:  # program entry point; returns the exit status
     print("Hello, Anima!")  # print a line to stdout
     return 0  # exit status 0 means success</code></pre>
 
-        <p>Verify, run on the deterministic VM, or compile to a native C11 binary:</p>
-<pre><code># 0. Or scaffold a starter project (main.anm + main_test.anm) in one command:
-anima init myproj &amp;&amp; cd myproj
-
-# 1. Run all built-in formal verification kernels:
-anima check hello.anm
-
-# 2. Verify and run on the deterministic bytecode VM (shorthand: `anima hello.anm`):
+        <p>Verify and run in the same directory. The last two lines are optional and require the C11 toolchain above.</p>
+<pre><code data-quickstart="single">anima check hello.anm
 anima run hello.anm
-
-# 3. Format code and run verified unit tests (*_test.anm):
-anima fmt .
-anima test
-
-# 4. Verify and compile to a native executable:
 anima build -o hello hello.anm
 ./hello</code></pre>
 
+        <h3>B. Project with tests</h3>
+        <p>Start in an empty directory; no file from A is needed. <code>anima init</code> creates <code>anima.toml</code>, the default entry <code>src/main.anm</code> and <code>tests/main_test.anm</code>. Omit the file argument in a project. The last two lines again require the optional native toolchain.</p>
+<pre><code data-quickstart="project">anima init myproj
+cd myproj
+anima check
+anima run
+anima fmt .
+anima test
+anima build
+./build/myproj</code></pre>
+
+        <h3>Next: command-line arguments</h3>
         <p>Passing CLI arguments and formatting strings with <code>f"..."</code> (save as <code>greet.anm</code>):</p>
 <pre><code class="language-anima">##! CLI greeter demonstrating `std.cli` and f-strings.
 import std.cli as cli  # import the command-line module as `cli`

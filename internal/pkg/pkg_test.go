@@ -137,6 +137,15 @@ def main() -> int:
 	}
 
 	// Loader resolves `import mathlib as m`, SPARK verifies, VM runs
+	if err := os.MkdirAll(filepath.Join(libDir, "build"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "build", "generated.anm"), []byte("# ignored"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.LoadSource(mainPath, "import mathlib.build.generated as gen\n"); err == nil || !strings.Contains(err.Error(), "checksum coverage") {
+		t.Fatalf("expected untracked module rejection: %v", err)
+	}
 	prog, err := loader.Load(mainPath)
 	if err != nil {
 		t.Fatalf("loader.Load failed: %v", err)
@@ -162,6 +171,25 @@ def main() -> int:
 	if strings.TrimSpace(out.String()) != "ans=42" {
 		t.Fatalf("expected ans=42, got %q", out.String())
 	}
+	if err := os.WriteFile(filepath.Join(libDir, "src", "lib.anm"), []byte("# changed\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.Sync(appDir); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("changed path accepted: %v", err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Update: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Offline: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "anima.lock"), []byte("not a lock"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pkg.ResolveDeps(appDir, false); err == nil {
+		t.Fatal("ignored invalid lock")
+	}
+
 }
 
 func TestGitDependencySyncAndResolve(t *testing.T) {
@@ -207,6 +235,7 @@ version = "1.0.0"
 	runGit("add", ".")
 	runGit("commit", "-q", "-m", "init")
 	runGit("tag", "v1.0.0")
+	runGit("branch", "stable")
 
 	if err := os.WriteFile(filepath.Join(appDir, "anima.toml"), []byte(`[package]
 name = "app"
@@ -243,6 +272,119 @@ def main() -> int:
 	if _, err := sema.Check(prog); err != nil {
 		t.Fatalf("sema.Check with git dep failed: %v", err)
 	}
+	// The same relative URL in a nested manifest must not select the root's repository.
+	nested := filepath.Join(appDir, "nested")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "anima.toml"), []byte("[package]\nname = \"nested\"\n[dependencies]\ngreeter = { git = \"../remote_repo\", tag = \"v1.0.0\" }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	appManifest := filepath.Join(appDir, "anima.toml")
+	original, err := os.ReadFile(appManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Replace(string(original), filepath.ToSlash(remoteDir), "./../remote_repo", 1)
+	if err := os.WriteFile(appManifest, []byte(legacy), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lf.Packages[0].Source = "git:./../remote_repo#tag=v1.0.0"
+	if err := os.WriteFile(filepath.Join(appDir, "anima.lock"), []byte(pkg.RenderLockfile(lf)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Locked: true}); err != nil {
+		t.Fatal(err)
+	}
+	lf.Packages[0].Source = deps[0].Source
+	if err := os.WriteFile(filepath.Join(appDir, "anima.lock"), []byte(pkg.RenderLockfile(lf)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	conflict := strings.Replace(string(original), filepath.ToSlash(remoteDir), "../remote_repo", 1) + "nested = { path = \"nested\" }\n"
+	if err := os.WriteFile(appManifest, []byte(conflict), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Update: true}); err == nil || !strings.Contains(err.Error(), "conflicting dependency") {
+		t.Fatalf("expected relative git conflict, got %v", err)
+	}
+	if err := os.WriteFile(appManifest, original, 0644); err != nil {
+		t.Fatal(err)
+	}
+	first := deps[0].Rev
+	if err := os.WriteFile(filepath.Join(remoteDir, "src", "lib.anm"), []byte("# v2\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("commit", "-qam", "v2")
+	runGit("tag", "-f", "v1.0.0")
+	cache := filepath.Join(appDir, ".anima", "deps", "greeter")
+	if err := os.Rename(cache, cache+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "clone", "-c", "core.autocrlf=true", remoteDir, cache).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Update: true}); err == nil || !strings.Contains(err.Error(), "converted line endings") {
+		t.Fatalf("expected converted cache rejection, got %v", err)
+	}
+	if err := os.Rename(cache, cache+".legacy"); err != nil {
+		t.Fatal(err)
+	}
+	sync := func(opts pkg.SyncOptions) string {
+		t.Helper()
+		d, _, err := pkg.SyncWithOptions(appDir, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d[0].Rev
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Offline: true}); err == nil {
+		t.Fatal("offline fetched missing cache")
+	}
+	if sync(pkg.SyncOptions{Locked: true}) != first {
+		t.Fatal("followed moved tag")
+	}
+	if sync(pkg.SyncOptions{Update: true}) == first {
+		t.Fatal("explicit update ignored moved tag")
+	}
+	if err := exec.Command("git", "-C", cache, "checkout", "--detach", first).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pkg.ResolveDeps(appDir, false); err == nil {
+		t.Fatal("accepted wrong cached revision")
+	}
+	if sync(pkg.SyncOptions{}) == first {
+		t.Fatal("didn't restore lock")
+	}
+	manifest := filepath.Join(appDir, "anima.toml")
+	raw, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(strings.Replace(string(raw), `tag = "v1.0.0"`, `branch = "stable"`, 1)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.Sync(appDir); err == nil {
+		t.Fatal("ignored source change")
+	}
+	if sync(pkg.SyncOptions{Update: true}) != first {
+		t.Fatal("wrong branch")
+	}
+	runGit("branch", "-f", "stable", "HEAD")
+	if sync(pkg.SyncOptions{}) != first || sync(pkg.SyncOptions{Update: true}) == first {
+		t.Fatal("branch pin/update failed")
+	}
+	if err := os.WriteFile(filepath.Join(cache, "src", "lib.anm"), []byte("# dirty\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.Load(mainPath); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("accepted dirty dependency: %v", err)
+	}
+	for _, opts := range []pkg.SyncOptions{{}, {Offline: true}, {Update: true}} {
+		if _, _, err := pkg.SyncWithOptions(appDir, opts); err == nil {
+			t.Fatalf("dirty cache accepted: %+v", opts)
+		}
+	}
+
 }
 
 func TestCircularDependencyRejected(t *testing.T) {
@@ -256,5 +398,34 @@ func TestCircularDependencyRejected(t *testing.T) {
 
 	if _, err := pkg.ResolveDeps(aDir, false); err == nil || !strings.Contains(err.Error(), "circular") {
 		t.Fatalf("expected circular dependency error, got: %v", err)
+	}
+}
+
+func TestChecksumSymlinkRoot(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	link := filepath.Join(root, "linked")
+	if err := os.Mkdir(lib, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(lib, link); err != nil {
+		t.Skip(err)
+	}
+	before, err := pkg.ComputeDirChecksum(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(lib, "build")); err != nil {
+		t.Fatal(err)
+	}
+	if sum, err := pkg.ComputeDirChecksum(link); err != nil || sum != before {
+		t.Fatalf("build output link affected checksum: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, "lib.anm"), []byte("# changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := pkg.ComputeDirChecksum(link)
+	if err != nil || before == after {
+		t.Fatalf("missed symlink change: %v", err)
 	}
 }

@@ -21,9 +21,31 @@ func Parse(file, src string) (*ast.Program, error) {
 }
 
 type Parser struct {
-	file string
-	toks []lexer.Token
-	pos  int
+	file    string
+	toks    []lexer.Token
+	pos     int
+	visitor *SourceVisitor
+}
+
+// SourceVisitor exposes original token positions to editor tools before
+// rewriting. Interpolations have their own coordinates and are visited separately.
+type SourceVisitor struct {
+	Lambda   func(params []string, first, last lexer.Token)
+	TypeName func(first, last lexer.Token)
+}
+
+// Visit parses a lexer stream as a file or an f-string interpolation. In an
+// incomplete buffer only nodes reached before a parse error are reported.
+func (v SourceVisitor) Visit(toks []lexer.Token, expression bool) {
+	if len(toks) == 0 {
+		return
+	}
+	p := &Parser{file: toks[0].Span.File, toks: toks, visitor: &v}
+	if expression {
+		_, _ = p.parseExpr()
+	} else {
+		_, _ = p.parseProgram()
+	}
 }
 
 func (p *Parser) cur() lexer.Token {
@@ -392,6 +414,9 @@ func (p *Parser) parseTypeExpr() (ast.TypeExpr, error) {
 			return nil, err
 		}
 		fullName += "." + part.Text
+	}
+	if p.visitor != nil && p.visitor.TypeName != nil {
+		p.visitor.TypeName(nameTok, p.toks[p.pos-1])
 	}
 
 	if fullName == "int" && p.match(lexer.TokLBracket) {
@@ -2239,18 +2264,12 @@ func (p *Parser) parsePipe() (ast.Expr, error) {
 
 func (p *Parser) parseLambda() (ast.Expr, error) {
 	t := p.cur()
+	var params []string
 	if t.Kind == lexer.TokIdent && p.peek(1).Kind == lexer.TokFatArrow {
-		param := p.advance().Text
+		params = []string{p.advance().Text}
 		p.advance() // =>
-		body, err := p.parseLambda()
-		if err != nil {
-			return nil, err
-		}
-		return &ast.LambdaExpr{Span: t.Span, Params: []string{param}, Body: body}, nil
-	}
-	if t.Kind == lexer.TokLParen && p.looksLikeParenLambda() {
+	} else if t.Kind == lexer.TokLParen && p.looksLikeParenLambda() {
 		p.advance() // (
-		var params []string
 		for !p.at(lexer.TokRParen) {
 			id, err := p.expectIdent()
 			if err != nil {
@@ -2263,13 +2282,17 @@ func (p *Parser) parseLambda() (ast.Expr, error) {
 		}
 		p.expect(lexer.TokRParen)
 		p.expect(lexer.TokFatArrow)
-		body, err := p.parseLambda()
-		if err != nil {
-			return nil, err
-		}
-		return &ast.LambdaExpr{Span: t.Span, Params: params, Body: body}, nil
+	} else {
+		return p.parseImplies()
 	}
-	return p.parseImplies()
+	body, err := p.parseLambda()
+	if err != nil {
+		return nil, err
+	}
+	if p.visitor != nil && p.visitor.Lambda != nil {
+		p.visitor.Lambda(params, t, p.toks[p.pos-1])
+	}
+	return &ast.LambdaExpr{Span: t.Span, Params: params, Body: body}, nil
 }
 
 func (p *Parser) looksLikeParenLambda() bool {

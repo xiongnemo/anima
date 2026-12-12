@@ -29,6 +29,9 @@ jobs:
       - name: Build single static anima binary
         run: CGO_ENABLED=0 go build -o ./anima ./cmd/anima
 
+      - name: Run both Quick Start paths in each language
+        run: python3 scripts/check_quickstart.py ./anima
+
       - name: Build browser Playground WASM binary
         run: GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o /tmp/anima.wasm ./cmd/anima-wasm
 
@@ -38,7 +41,8 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run full test suite with race detector
-        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 30m ./...
+        # The tests package compiles all self-hosted stages serially.
+        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 45m ./...
 
       - name: AnimaSMT property tests and Z3 differential test
         run: ANIMA_REQUIRE_Z3=1 go test -v ./internal/verify/smt

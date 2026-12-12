@@ -677,11 +677,23 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
     match opt:
         Some(v) -> return tl.Item + v
         None -> return m[k]
+
+def generic_args(items: list[Holder]) -> int:
+    xs = items |> map(tl => make[tl.Item](tl.Item))
+    ys = items |> map(tl => f"{make[tl.Item](tl.Item)}")
+    return len(xs) + len(ys)
 `
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: typeUseURI, LanguageID: "anima", Version: 1, Text: typeUseSrc},
 	})
 	_ = tc.readDiagnostics()
+	for _, pos := range []Position{{Line: 0, Character: 26}, {Line: 6, Character: 11}} {
+		var aliasRefs []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: TextDocumentIdentifier{URI: typeUseURI}, Position: pos, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &aliasRefs)
+		if len(aliasRefs) != 9 {
+			t.Fatalf("expected alias and eight type references, got %+v", aliasRefs)
+		}
+	}
 	typeRen := tc.call("textDocument/rename", RenameParams{
 		TextDocument: TextDocumentIdentifier{URI: typeLibURI},
 		Position:     Position{Line: 0, Character: 8},
@@ -689,8 +701,21 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
 	})
 	var typeEdit WorkspaceEdit
 	decodeResult(t, typeRen.Result, &typeEdit)
-	if len(typeEdit.Changes[typeUseURI]) != 6 {
-		t.Fatalf("expected 6 type-annotation edits in typeuse.anm (param + fn return + def return + local + map value + inline match local, excluding map literal & match expr fields), got %+v", typeEdit.Changes[typeUseURI])
+	if len(typeEdit.Changes[typeUseURI]) != 8 {
+		t.Fatalf("expected 6 annotations and 2 generic type arguments, got %+v", typeEdit.Changes[typeUseURI])
+	}
+	for _, edit := range typeEdit.Changes[typeUseURI][6:] {
+		line := strings.Split(typeUseSrc, "\n")[edit.Range.Start.Line]
+		if !strings.HasPrefix(line[edit.Range.Start.Character:], "Item]") {
+			t.Fatalf("edited field instead of type argument: %+v", edit)
+		}
+		var fromArg WorkspaceEdit
+		decodeResult(t, tc.call("textDocument/rename", RenameParams{
+			TextDocument: TextDocumentIdentifier{URI: typeUseURI}, Position: edit.Range.Start, NewName: "Entry",
+		}).Result, &fromArg)
+		if len(fromArg.Changes[typeUseURI]) != 8 || len(fromArg.Changes[typeLibURI]) != 1 {
+			t.Fatalf("rename from generic argument: %+v", fromArg)
+		}
 	}
 
 	// 9. Inline match arm binding a top-level function name must NOT hide calls in sibling match arms.
@@ -926,5 +951,186 @@ def main() -> int:
 	}
 	if !foundFieldDoc {
 		t.Fatalf("expected balance completion item with field doc, got: %+v", compList.Items)
+	}
+}
+
+func TestLambdaReferencesInInterpolation(t *testing.T) {
+	src := `def show(xs: list[int]) -> str:
+    return f"{xs |> map(q => q + 1)}"
+`
+	if refs := findIdentRangesInSource("show.anm", src, "q", identSearchOpts{}); len(refs) != 2 {
+		t.Fatalf("lambda references: %v", refs)
+	}
+	if refs := findIdentRangesInSource("show.anm", src, "q", identSearchOpts{outerBinding: true}); len(refs) != 0 {
+		t.Fatalf("outer rename included lambda references: %v", refs)
+	}
+}
+
+func TestQuantifierDomainIsNotLambdaParameter(t *testing.T) {
+	src := `entity Perm:
+    code: str
+model RBAC:
+    scope Perm = 4
+    fact EveryPermAssigned: forall p: Perm => p in Perm
+`
+	snap := analyzeDocument(PathToURI(filepath.Join(t.TempDir(), "model.anm")), src, nil)
+	got := nonAliasRanges(snap, "Perm", identSearchOpts{shadowedRanges: shadowedLineSpansForTopLevel(snap, "Perm")})
+	if len(got) != 4 {
+		t.Fatalf("missing entity references: %+v", got)
+	}
+}
+
+func TestGroupedModuleQualifier(t *testing.T) {
+	src := `import "./values.anm"
+def answer() -> int:
+    return ((values)).value()
+def other() -> int:
+    return call(values).value() + obj.values.value()
+`
+	for name, opts := range map[string]identSearchOpts{
+		"values": {aliasOnly: true, skipMemberAccess: true},
+		"value":  {requireAlias: "values"},
+	} {
+		got := findIdentRangesInSource("use.anm", src, name, opts)
+		if len(got) == 0 || got[len(got)-1].Start.Line != 2 || len(got) != map[string]int{"values": 2, "value": 1}[name] {
+			t.Fatalf("%s: unexpected references %+v", name, got)
+		}
+	}
+}
+
+func TestPackageImportNavigation(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+	root := t.TempDir()
+	write := func(name, src string) string {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return PathToURI(p)
+	}
+	write("anima.toml", "[package]\nname = \"myproj\"\n")
+	lib := write("src/main.anm", "## Return the answer.\ndef answer() -> int:\n    return 42\n")
+	src := "import myproj.main as app\n\ndef test_answer():\n    assert(app.answer() == 42)\n"
+	caller := write("tests/main_test.anm", src)
+	closed := write("tests/other_test.anm", "import app.answer as other\n"+src+"\ndef shadow(app: int) -> int:\n    return app.answer()\n")
+	shadow := write("tests/lambda.anm", `import myproj.main as app
+entity Item:
+    answer: int
+def read(items: list[Item]) -> int:
+    xs = items |> map(app => (app).answer)
+    ys = items |> map((app) => app.answer)
+    return len(xs) + len(ys) + len(items |> map(app => app.answer)) + (app).answer()
+`)
+	tc.call("initialize", map[string]any{"rootUri": PathToURI(root)})
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: caller, Version: 1, Text: src}})
+	tc.readDiagnostics()
+	p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: caller}, Position: Position{Line: 3, Character: 15}}
+	aliasPos := Position{Line: 3, Character: 12}
+	for include, want := range map[bool]int{true: 2, false: 1} {
+		var locations []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: aliasPos, Context: ReferenceContext{IncludeDeclaration: include}}).Result, &locations)
+		if len(locations) != want {
+			t.Fatalf("alias references: %+v", locations)
+		}
+	}
+	var highlights []DocumentHighlight
+	decodeResult(t, tc.call("textDocument/documentHighlight", TextDocumentPositionParams{TextDocument: p.TextDocument, Position: aliasPos}).Result, &highlights)
+	if len(highlights) != 2 || highlights[0].Range.Start.Line != 0 {
+		t.Fatalf("alias highlights: %+v", highlights)
+	}
+	var def Location
+	decodeResult(t, tc.call("textDocument/definition", p).Result, &def)
+	if def.URI != lib || def.Range.Start.Line != 1 {
+		t.Fatalf("bad definition: %+v", def)
+	}
+	var items CompletionList
+	decodeResult(t, tc.call("textDocument/completion", p).Result, &items)
+	if len(items.Items) != 1 || items.Items[0].Label != "answer" || !strings.Contains(items.Items[0].Documentation, "Return the answer.") {
+		t.Fatalf("bad completion: %+v", items)
+	}
+	var hover Hover
+	decodeResult(t, tc.call("textDocument/hover", p).Result, &hover)
+	if !strings.Contains(hover.Contents.Value, "Return the answer.") {
+		t.Fatalf("bad hover: %+v", hover)
+	}
+	var refs []Location
+	decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: p.Position, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &refs)
+	if len(refs) != 4 {
+		t.Fatalf("bad references: %+v", refs)
+	}
+	var edit WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &edit)
+	for _, uri := range []string{lib, caller, closed, shadow} {
+		if len(edit.Changes[uri]) != 1 {
+			t.Fatalf("bad edits: %+v", edit)
+		}
+	}
+	if edit.Changes[shadow][0].Range.Start.Line != 6 {
+		t.Fatalf("renamed a lambda parameter's field: %+v", edit)
+	}
+	shadowSrc, err := os.ReadFile(URIToPath(shadow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: shadow, Version: 1, Text: string(shadowSrc)}})
+	tc.readDiagnostics()
+	change := func(version int, text string) {
+		tc.notify("textDocument/didChange", DidChangeTextDocumentParams{
+			TextDocument:   VersionedTextDocumentIdentifier{URI: shadow, Version: version},
+			ContentChanges: []TextDocumentContentChangeEvent{{Text: text}},
+		})
+		tc.readDiagnostics()
+	}
+	change(2, strings.Replace(string(shadowSrc), "    xs =", "    pending =\n    xs =", 1))
+	var prepared *PrepareRenameResult
+	decodeResult(t, tc.call("textDocument/prepareRename", p).Result, &prepared)
+	if prepared != nil {
+		t.Fatalf("offered rename with stale caller scopes: %+v", prepared)
+	}
+	var unsafeEdit *WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &unsafeEdit)
+	if unsafeEdit != nil {
+		t.Fatalf("rename used stale scopes after a parse error: %+v", unsafeEdit)
+	}
+	change(3, string(shadowSrc))
+	decodeResult(t, tc.call("textDocument/prepareRename", p).Result, &prepared)
+	if prepared == nil || prepared.Placeholder != "answer" {
+		t.Fatalf("rename still blocked after caller was repaired: %+v", prepared)
+	}
+
+	write("src/values.anm", "def value() -> int:\n    return 42\n")
+	collision := "import myproj.values as answer\n\ndef answer() -> int:\n    return answer.value()\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: lib, Version: 1, Text: collision}})
+	tc.readDiagnostics()
+	var renamed WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: TextDocumentIdentifier{URI: lib}, Position: Position{Line: 2, Character: 5}, NewName: "get_answer"}).Result, &renamed)
+	if len(renamed.Changes[lib]) != 1 || renamed.Changes[lib][0].Range.Start.Line != 2 || len(renamed.Changes[caller]) != 1 || len(renamed.Changes[closed]) != 1 {
+		t.Fatalf("function rename should leave the import alias untouched: %+v", renamed)
+	}
+	var aliases []Location
+	decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: TextDocumentIdentifier{URI: lib}, Position: Position{Line: 3, Character: 12}, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &aliases)
+	if len(aliases) != 2 || aliases[0].Range.Start.Line != 0 || aliases[1].Range.Start.Line != 3 {
+		t.Fatalf("alias references included function: %+v", aliases)
+	}
+	for i, imp := range []string{`import "./values.anm"`, `import myproj.values`} {
+		text := imp + "\n\ndef values() -> int:\n    return values.value()\n"
+		uri := write("src/implicit"+string(rune('a'+i))+".anm", text)
+		tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, Version: 1, Text: text}})
+		tc.readDiagnostics()
+		p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: uri}, Position: Position{Line: 0, Character: strings.Index(imp, "values")}}
+		var refs []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: p.Position, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &refs)
+		if len(refs) != 2 || refs[0].Range.Start != p.Position || refs[1].Range.Start.Line != 3 {
+			t.Fatalf("implicit alias %q: %+v", imp, refs)
+		}
+		var highlights []DocumentHighlight
+		decodeResult(t, tc.call("textDocument/documentHighlight", p).Result, &highlights)
+		if len(highlights) != 2 || highlights[1].Range.Start.Line != 3 {
+			t.Fatalf("highlights %q: %+v", imp, highlights)
+		}
 	}
 }

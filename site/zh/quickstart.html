@@ -124,7 +124,8 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
       <section id="hello" class="section-block">
         <h2>2. Hello World</h2>
-        <p>新建文件 <code>hello.anm</code>。Anima 程序采用 4 空格缩进，可执行入口为 <code>def main() -&gt; int:</code>。</p>
+        <h3>A. 单文件</h3>
+        <p>以下两种方式任选其一。单文件方式请将下方代码保存为 <code>hello.anm</code>，使用 4 个空格缩进。</p>
 <pre><code class="language-anima">##! 最简 Hello World 程序。
 
 ## 程序入口，返回进程退出码 `0`。
@@ -132,24 +133,24 @@ def main() -&gt; int:  # 程序入口，返回进程退出码
     print("Hello, Anima!")  # 向标准输出打印一行
     return 0  # 退出码 0 表示成功</code></pre>
 
-        <p>分别执行形式化验证、字节码 VM 运行、格式化/测试与原生 C11 编译：</p>
-<pre><code># 0. 或一键初始化带测试的最小工程（生成 main.anm + main_test.anm）：
-anima init myproj &amp;&amp; cd myproj
-
-# 1. 运行内置形式化验证核：
-anima check hello.anm
-
-# 2. 验证通过后在确定性字节码 VM 中运行（也可简写为 `anima hello.anm`）：
+        <p>在文件所在目录验证并运行。最后两行是可选的原生编译和运行，需要上面的 C11 工具链。</p>
+<pre><code data-quickstart="single">anima check hello.anm
 anima run hello.anm
-
-# 3. 格式化代码并运行经过形式化验证的单元测试（*_test.anm）：
-anima fmt .
-anima test
-
-# 4. 验证通过后编译为原生可执行文件：
 anima build -o hello hello.anm
 ./hello</code></pre>
 
+        <h3>B. 带测试的工程</h3>
+        <p>从空目录开始，不需要上面的单文件。<code>anima init</code> 生成 <code>anima.toml</code>、入口 <code>src/main.anm</code> 和测试 <code>tests/main_test.anm</code>。工程内可省略入口参数。最后两行同样是可选的原生编译和运行。</p>
+<pre><code data-quickstart="project">anima init myproj
+cd myproj
+anima check
+anima run
+anima fmt .
+anima test
+anima build
+./build/myproj</code></pre>
+
+        <h3>更多：命令行参数</h3>
         <p>读取命令行参数与 <code>f"..."</code> 字符串插值（保存为 <code>greet.anm</code>）：</p>
 <pre><code class="language-anima">##! 使用 `std.cli` 与 f-string 的命令行问候程序。
 import std.cli as cli  # 导入命令行模块并命名为 cli
