@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
+	"github.com/xiongnemo/anima/internal/diag"
 	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/loader"
@@ -199,11 +200,10 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	relRep := rel.Verify(info)
 	distRep := dist.Verify(info)
 
-	collectSparkDiagnostics(snap, sparkRep)
-	collectLTSDiagnostics(snap, ltsRep)
-	collectPetriDiagnostics(snap, petriRep)
-	collectRelDiagnostics(snap, relRep)
-	collectDistDiagnostics(snap, distRep)
+	rep := diag.Verification(filePath, text, prog, sparkRep, ltsRep, petriRep, relRep, distRep)
+	for _, d := range rep.Diagnostics {
+		snap.Diagnostics = append(snap.Diagnostics, verificationDiagnostic(snap, d))
+	}
 
 	return snap
 }
@@ -236,6 +236,8 @@ func spanToRange(sp ast.Span, lines []string) Range {
 			col = len(ln)
 		}
 		endCol = len(ln)
+		col = byteColToUTF16(ln, col)
+		endCol = byteColToUTF16(ln, endCol)
 		if endCol <= col {
 			endCol = col + 1
 		}
@@ -282,169 +284,52 @@ func errorToDiagnostic(msg, source, currentFile string, lines []string) Diagnost
 	}
 }
 
-func collectSparkDiagnostics(snap *docSnapshot, rep *spark.Report) {
-	if rep == nil {
-		return
+func verificationDiagnostic(snap *docSnapshot, d diag.Diagnostic) Diagnostic {
+	var sp ast.Span
+	if loc := d.Location; loc != nil {
+		sp = ast.Span{File: loc.File, Line: loc.Line, Col: loc.Col}
 	}
-	for _, vc := range rep.VCs {
-		if vc.Status == spark.VCProved {
-			continue
-		}
-		rng, inFile := spanForFile(vc.Span, snap.Path, snap.Lines)
-		statusStr := "FAILED"
-		if vc.Status == spark.VCUnknown {
-			statusStr = "UNKNOWN"
-		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "SPARK %s [%s.%s]: %s", statusStr, vc.Scope, vc.Name, vc.Explain)
-		if len(vc.Counterexample) > 0 {
-			keys := make([]string, 0, len(vc.Counterexample))
-			for k := range vc.Counterexample {
-				keys = append(keys, k)
+	rng, local := spanForFile(sp, snap.Path, snap.Lines)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s", strings.ToUpper(d.Kernel), d.Status)
+	if d.Scope != "" {
+		fmt.Fprintf(&b, " [%s]", d.Scope)
+	}
+	fmt.Fprintf(&b, ": %s", d.Message)
+	if c := d.Counterexample; c != nil {
+		switch c.Kind {
+		case "assignment":
+			var pairs []string
+			for k, v := range c.Assignment {
+				pairs = append(pairs, fmt.Sprintf("%s=%d", k, v))
 			}
-			sort.Strings(keys)
-			parts := make([]string, 0, len(keys))
-			for _, k := range keys {
-				parts = append(parts, fmt.Sprintf("%s=%d", k, vc.Counterexample[k]))
-			}
-			fmt.Fprintf(&b, " (counterexample: %s)", strings.Join(parts, ", "))
-		}
-		if !inFile && vc.Span.File != "" {
-			fmt.Fprintf(&b, " [in %s:%d]", filepath.Base(vc.Span.File), vc.Span.Line)
-		}
-		snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-			Range:    rng,
-			Severity: SeverityError,
-			Source:   "anima-spark",
-			Message:  b.String(),
-		})
-	}
-}
-
-func collectLTSDiagnostics(snap *docSnapshot, rep *lts.Report) {
-	if rep == nil {
-		return
-	}
-	for _, e := range rep.BuildErrors {
-		snap.Diagnostics = append(snap.Diagnostics, errorToDiagnostic(e, "anima-lts", snap.Path, snap.Lines))
-	}
-	for _, te := range rep.TypestateErrors {
-		rng, inFile := spanForFile(te.Span, snap.Path, snap.Lines)
-		msg := te.Message
-		if !inFile && te.Span.File != "" {
-			msg = fmt.Sprintf("%s [in %s:%d]", msg, filepath.Base(te.Span.File), te.Span.Line)
-		}
-		snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-			Range:    rng,
-			Severity: SeverityError,
-			Source:   "anima-typestate",
-			Message:  msg,
-		})
-	}
-	for _, sr := range rep.Systems {
-		rng := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 1}}
-		if sym, ok := snap.Symbols[sr.SystemName]; ok {
-			rng = spanToRange(sym.Span, snap.Lines)
-		}
-		for _, f := range sr.Failures {
-			var b strings.Builder
-			fmt.Fprintf(&b, "LTS %s: %s", f.Title, f.Violation)
-			if len(f.Steps) > 0 {
-				actions := make([]string, 0, len(f.Steps))
-				for _, st := range f.Steps {
-					actions = append(actions, st.Action)
+			sort.Strings(pairs)
+			fmt.Fprintf(&b, " (counterexample: %s)", strings.Join(pairs, ", "))
+		case "instance":
+			fmt.Fprintf(&b, " | counterexample: %s", c.Instance)
+		case "trace":
+			for _, st := range c.Trace {
+				fmt.Fprintf(&b, "\n%d. ", st.Index+1)
+				if c.CycleStart != nil && *c.CycleStart == st.Index {
+					b.WriteString("[cycle] ")
 				}
-				fmt.Fprintf(&b, " | trace: %s", strings.Join(actions, " -> "))
-			}
-			snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-				Range:    rng,
-				Severity: SeverityError,
-				Source:   "anima-lts",
-				Message:  b.String(),
-			})
-		}
-	}
-}
-
-func collectPetriDiagnostics(snap *docSnapshot, rep *petri.Report) {
-	if rep == nil {
-		return
-	}
-	for _, e := range rep.CallErrors {
-		snap.Diagnostics = append(snap.Diagnostics, errorToDiagnostic(e, "anima-petri", snap.Path, snap.Lines))
-	}
-	for _, wr := range rep.Workflows {
-		rng := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 1}}
-		if sym, ok := snap.Symbols[wr.Name]; ok {
-			rng = spanToRange(sym.Span, snap.Lines)
-		}
-		for _, e := range wr.Errors {
-			snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-				Range:    rng,
-				Severity: SeverityError,
-				Source:   "anima-petri",
-				Message:  fmt.Sprintf("Petri [%s]: %s", wr.Name, e),
-			})
-		}
-	}
-}
-
-func collectRelDiagnostics(snap *docSnapshot, rep *rel.Report) {
-	if rep == nil {
-		return
-	}
-	for _, mr := range rep.Models {
-		for _, c := range mr.Checks {
-			if c.Status == rel.StatusProved {
-				continue
-			}
-			rng, inFile := spanForFile(c.Span, snap.Path, snap.Lines)
-			msg := fmt.Sprintf("Rel [%s.%s]: %s", mr.Name, c.Name, c.Explain)
-			if c.Witness != "" {
-				msg += " | counterexample: " + strings.ReplaceAll(strings.TrimSpace(c.Witness), "\n", "; ")
-			}
-			if !inFile && c.Span.File != "" {
-				msg += fmt.Sprintf(" [in %s:%d]", filepath.Base(c.Span.File), c.Span.Line)
-			}
-			snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-				Range:    rng,
-				Severity: SeverityError,
-				Source:   "anima-rel",
-				Message:  msg,
-			})
-		}
-	}
-}
-
-func collectDistDiagnostics(snap *docSnapshot, rep *dist.Report) {
-	if rep == nil {
-		return
-	}
-	for _, pr := range rep.Protocols {
-		for _, c := range pr.Checks {
-			if c.Status == dist.StatusProved {
-				continue
-			}
-			rng, inFile := spanForFile(c.Span, snap.Path, snap.Lines)
-			msg := fmt.Sprintf("Protocol [%s.%s]: %s", pr.Name, c.Name, c.Explain)
-			if c.Trace != nil && len(c.Trace.Steps) > 0 {
-				steps := make([]string, 0, len(c.Trace.Steps))
-				for _, st := range c.Trace.Steps {
-					steps = append(steps, fmt.Sprintf("%s:%s", st.Actor, st.Action))
+				if st.Actor != "" {
+					b.WriteString(st.Actor + ": ")
 				}
-				msg += " | trace: " + strings.Join(steps, " -> ")
+				b.WriteString(st.Action)
+				if st.Target != "" {
+					b.WriteString(" -> " + st.Target)
+				}
+				if st.Detail != "" {
+					b.WriteString(" " + st.Detail)
+				}
 			}
-			if !inFile && c.Span.File != "" {
-				msg += fmt.Sprintf(" [in %s:%d]", filepath.Base(c.Span.File), c.Span.Line)
-			}
-			snap.Diagnostics = append(snap.Diagnostics, Diagnostic{
-				Range:    rng,
-				Severity: SeverityError,
-				Source:   "anima-dist",
-				Message:  msg,
-			})
 		}
 	}
+	if !local {
+		fmt.Fprintf(&b, " [in %s]", sp)
+	}
+	return Diagnostic{Data: &d, Range: rng, Severity: SeverityError, Code: d.Code, Source: "anima-" + d.Kernel, Message: b.String()}
 }
 
 // --- AST Symbol Indexing ---

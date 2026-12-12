@@ -63,7 +63,7 @@ func runAnimaCheck(t *testing.T, animaBin, relPath string) {
 		t.Fatalf("anima check failed on %s: %v\n%s", relPath, err, string(out))
 	}
 	s := string(out)
-	if !strings.Contains(s, "0 failed, 0 unknown") || !strings.Contains(s, "ALL 3 FORMAL VERIFICATION KERNELS PASSED") {
+	if !strings.Contains(s, "0 failed, 0 unknown") || !strings.Contains(s, "ALL APPLICABLE CHECKS PASSED") {
 		t.Fatalf("unexpected anima check output for %s:\n%s", relPath, s)
 	}
 }

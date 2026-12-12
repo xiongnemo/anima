@@ -171,6 +171,7 @@ def main() -&gt; int:  # 程序入口
         <div class="callout">
           <strong>严格 Fail-Closed 门禁：</strong><code>anima run</code> 与 <code>anima build</code> 在执行或生成二进制前都会强制跑完五大验证核。只要有任意一条验证义务为 <code>failed</code> 或 <code>unknown</code>（求解器无法证明），Anima 一律拒绝运行。
         </div>
+        <p>验证报告固定列出五个核。<code>proved</code> 表示已证明所列性质；<code>bounded_pass</code> 只表示在指定范围或步数内检查通过；<code>not_applicable</code> 表示没有适用的检查，不算证明。<code>failed</code>（失败）和 <code>unknown</code>（未知）都会阻止运行和原生编译。</p>
       </section>
 
       <section id="contracts" class="section-block">
@@ -201,8 +202,8 @@ def main() -&gt; int:  # 程序入口
     print(f"locked={ok} balance={acc.balance} escrow={acc.escrow}")  # 用 f-string 打印结果
     return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check --explain account.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 17 proved, 0 failed, 0 unknown
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+# [1/5] SPARK + AnimaSMT: proved (17 proved, 0 failed, 0 unknown)
+# [RESULT] ALL APPLICABLE CHECKS PASSED
 
 anima run account.anm
 # locked=True balance=300 escrow=200</code></pre>
@@ -273,8 +274,8 @@ def main() -&gt; int:  # 程序入口
     print("SafeLock verified!")  # 只有上面全部证明通过才会执行到这里
     return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check safelock.anm
-# [2/3] FSP/LTSA &amp; Typestate: 1 system(s), 0 typestate error(s)
-#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PASS</code></pre>
+# [2/5] FSP/LTSA &amp; Typestate: proved (1 system(s), 0 typestate error(s))
+#       - System SafeLock states=2 edges=4 SCCs=1 checks=3 -&gt; PROVED</code></pre>
       </section>
 
       <section id="workflows" class="section-block">
@@ -340,11 +341,12 @@ def main() -&gt; int:  # 程序入口
     print("Alloy model verified!")  # 所有激活的验证核通过后才会运行
     return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check filesystem.anm
-# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
-# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
-# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
-# [4/4] Bounded Relational (Alloy/Kodkod CDCL): 1 model(s), 3 proved, 0 failed
-# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+# [1/5] SPARK + AnimaSMT: not_applicable (0 proved, 0 failed, 0 unknown)
+# [2/5] FSP/LTSA &amp; Typestate: not_applicable (0 system(s), 0 typestate error(s))
+# [3/5] Petri / WF-Net: not_applicable (0 workflow(s))
+# [4/5] Bounded Relational (Alloy/Kodkod): bounded_pass (1 model(s), 3 passed in scope, 0 failed)
+# [5/5] Distributed Protocol BMC: not_applicable (0 protocol(s), 0 passed in bound, 0 failed, 0 unknown)
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
       </section>
 
       <section id="protocols" class="section-block">
@@ -385,13 +387,13 @@ def main() -&gt; int:  # 程序入口
     print("Distributed protocol verified!")  # 所有激活的验证核通过后才会运行
     return 0  # 退出码 0 表示成功</code></pre>
 <pre><code>anima check pingpong.anm
-# [1/4] SPARK + AnimaSMT (Octagon + CDCL/LIA): 0 proved, 0 failed, 0 unknown
-# [2/4] FSP/LTSA &amp; Typestate: 0 system(s), 0 typestate error(s)
-# [3/4] Petri / WF-Net Soundness: 0 workflow(s)
-# [4/4] Distributed Protocol BMC: 1 protocol(s), 1 proved, 0 failed, 0 unknown
+# [1/5] SPARK + AnimaSMT: not_applicable (0 proved, 0 failed, 0 unknown)
+# [2/5] FSP/LTSA &amp; Typestate: not_applicable (0 system(s), 0 typestate error(s))
+# [3/5] Petri / WF-Net: not_applicable (0 workflow(s))
+# [4/5] Bounded Relational (Alloy/Kodkod): not_applicable (0 model(s), 0 passed in scope, 0 failed)
+# [5/5] Distributed Protocol BMC: bounded_pass (1 protocol(s), 1 passed in bound, 0 failed, 0 unknown)
 #       - Protocol PingPong states=6 depth=3/6 exhaustive=true
-# [RESULT] ALL 4 FORMAL VERIFICATION KERNELS PASSED</code></pre>
-        <p>当同一个文件同时包含 <code>model</code> 与 <code>protocol</code> 块时，<code>anima check</code> 会完整执行全部五个验证核（<code>[1/5]</code> 至 <code>[5/5]</code>）。</p>
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
       </section>
 
       <section id="all-three" class="section-block">
@@ -491,10 +493,10 @@ def main() -&gt; int:  # 程序入口
         return 0  # 退出码 0 表示成功
     return 1  # 其余情况都算失败</code></pre>
 <pre><code>anima check tcp.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 46 proved, 0 failed, 0 unknown
-#       - System TcpCell            states=25    edges=37     SCCs=25   checks=3 -&gt; PASS
+# [1/5] SPARK + AnimaSMT: proved (46 proved, 0 failed, 0 unknown)
+#       - System TcpCell            states=25    edges=37     SCCs=25   checks=3 -&gt; PROVED
 #       - Workflow Transfer         places=16 trans=14 markings=26 bounded=true 1_safe=true sound=true short_circuit_L4=true
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED
+# [RESULT] ALL APPLICABLE CHECKS PASSED
 anima run tcp.anm
 # sent=True in_flight=0 window=4096</code></pre>
         <p>接着故意把它改坏。下面每个错误都会被不同的验证核抓住，且 <code>anima run</code> / <code>anima build</code> 会直接拒绝执行：</p>
@@ -675,10 +677,10 @@ def main() -&gt; int:  # 程序入口
     print(f"{car.trips} trip(s) served")  # 汇总
     return 0  # 成功</code></pre>
 <pre><code>anima check elevator.anm
-# [1/3] SPARK + AnimaSMT (Octagon + CDCL/LIA): 94 proved, 0 failed, 0 unknown
-#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PASS
+# [1/5] SPARK + AnimaSMT: proved (94 proved, 0 failed, 0 unknown)
+#       - System Controller         states=19    edges=25     SCCs=19   checks=3 -&gt; PROVED
 #       - Workflow Request          places=16 trans=14 markings=20 bounded=true 1_safe=true sound=true short_circuit_L4=true
-# [RESULT] ALL 3 FORMAL VERIFICATION KERNELS PASSED</code></pre>
+# [RESULT] ALL APPLICABLE CHECKS PASSED</code></pre>
         <p>试玩一下（原生编译 <code>anima build -o elevator elevator.anm &amp;&amp; ./elevator</code> 行为完全一致）：</p>
 <pre><code>$ anima run elevator.anm
 Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
@@ -740,7 +742,7 @@ anima uml --format mermaid examples/escrow_service.anm
 # 启动内置交互式 Web Studio（无需 Node.js）：
 anima studio --addr 127.0.0.1:7788 examples/escrow_service.anm
 
-# 结构化 JSON 诊断（anima.diagnostics/v1）与确定性反例重放：
+# 结构化 JSON 诊断（anima.diagnostics/v2）与确定性反例重放：
 anima check --json examples/escrow_service.anm
 anima check --save-cex trace.json broken.anm
 anima run --replay trace.json broken.anm</code></pre>

@@ -17,6 +17,7 @@ type TraceStep struct {
 }
 
 type SequenceTrace struct {
+	Span          ast.Span    `json:"-"`
 	Title         string      `json:"title"`
 	Participants  []string    `json:"participants"`
 	Steps         []TraceStep `json:"steps"`

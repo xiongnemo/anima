@@ -29,7 +29,7 @@ End of input (Ctrl-D) ends the session cleanly with exit code `0`.
 
 ## What is proved
 
-All three kernels pass (`570` SPARK VCs, `0` failed, `0` unknown; system `Controller` with `19` states; workflow `Tick` with `20` markings):
+All applicable checks pass (`570` SPARK VCs, `0` failed, `0` unknown; system `Controller` with `19` states; workflow `Tick` with `20` markings):
 
 - **SPARK**: every car stays in floors `0..9`, hall UP is never pressed on floor `9` and hall DOWN is never pressed on floor `0`, `step_floor`/`move_car` can only be called with `door == 0`, every list index (`floors`, `doors`, `dirs`, `hall_up`, `hall_dn`, `cabin`) is statically in-bounds, `served`/`ticks` never overflow, and every loop terminates.
 - **FSP/LTS**: `Moving` is only reachable with `door == 0` (state invariants), `Controller` is `deadlock_free`, `satisfies DoorInterlock`, and `ltl: always (depart -> eventually open)`.

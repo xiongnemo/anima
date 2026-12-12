@@ -15,8 +15,8 @@
     initErr: 'WASM 加载失败',
     passed: '通过',
     failed: '失败',
-    verifiedAndRan: '全部验证核通过 · 运行成功',
-    verifiedOnly: '全部验证核通过',
+    verifiedAndRan: '适用的检查均通过 · 运行成功',
+    verifiedOnly: '适用的检查均通过',
     verifyRejected: '形式化验证失败 · 已拒绝运行',
     errStage: '错误',
     formattedOk: '已按规范格式化代码',
@@ -48,8 +48,8 @@
     initErr: 'Failed to load WASM',
     passed: 'PASS',
     failed: 'FAIL',
-    verifiedAndRan: 'All kernels passed · Executed cleanly',
-    verifiedOnly: 'All verification kernels passed',
+    verifiedAndRan: 'Applicable checks passed · Executed cleanly',
+    verifiedOnly: 'Applicable checks passed',
     verifyRejected: 'Verification failed · Execution refused',
     errStage: 'Error',
     formattedOk: 'Formatted source canonically',
@@ -449,6 +449,13 @@ def main() -> int:
   // Syntax highlight + line numbers sync
   function renderEditor() {
     const src = editor.value;
+    if (checkedSource !== null && src !== checkedSource) {
+      checkedSource = null;
+      renderKernels([]);
+      outDiags.textContent = outVerify.textContent = outStdout.textContent = outStderr.textContent = '';
+      outStderr.hidden = true;
+      if (!busy) setStatus('ready', isZh ? '源码已修改，请重新验证' : 'Source changed. Check again.');
+    }
     const hl = typeof window.AnimaHighlight === 'function'
       ? window.AnimaHighlight(src)
       : src.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -640,34 +647,102 @@ def main() -> int:
     if (!kernels || kernels.length === 0) return;
     kernels.forEach((k) => {
       const pill = document.createElement('span');
-      pill.className = 'pg-kernel-pill ' + (k.status === 'pass' ? 'pass' : 'fail');
+      const labels = isZh
+        ? { proved: '已证明', bounded_pass: '有界检查通过', not_applicable: '不适用', failed: '失败', unknown: '未知' }
+        : { proved: 'Proved', bounded_pass: 'Bounded check passed', not_applicable: 'N/A', failed: 'Failed', unknown: 'Unknown' };
+      const style = ['proved', 'bounded_pass'].includes(k.status) ? 'pass' : k.status === 'not_applicable' ? 'pg-muted' : 'fail';
+      pill.className = 'pg-kernel-pill ' + style;
       pill.title = k.summary;
-      pill.textContent = `${k.status === 'pass' ? '✓' : '✗'} ${k.name}`;
+      pill.textContent = `${k.name}: ${labels[k.status] || labels.unknown}`;
       kernelsRow.appendChild(pill);
     });
   }
 
-  function renderDiagnostics(diags, stderr) {
-    if ((!diags || diags.length === 0) && !stderr) {
-      outDiags.textContent = T.noDiags;
+  function append(parent, tag, text = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  }
+
+  function showWitness(parent, c) {
+    if (!c) return;
+    if (c.kind === 'trace') {
+      if (!c.trace?.length) {
+        append(parent, 'div', isZh ? '失败前未记录状态迁移' : 'No transitions recorded before the failure');
+        return;
+      }
+      const list = append(parent, 'ol');
+      for (const step of c.trace || []) {
+        const item = append(list, 'li');
+        if (step.index === c.cycle_start) append(item, 'strong', isZh ? '循环起点 · ' : 'Cycle starts · ');
+        const actor = [step.actor, step.target].filter(Boolean).join(' → ');
+        const states = step.from_id == null ? '' : `#${step.from_id} → #${step.to_id}`;
+        append(item, 'span', [actor, step.kind, step.action, states].filter(Boolean).join(' · '));
+        if (step.detail) append(item, 'div', step.detail);
+      }
       return;
     }
-    const lines = [];
-    if (diags && diags.length > 0) {
-      diags.forEach((d) => {
-        const loc = d.location ? `${d.location.file}:${d.location.line}:${d.location.col}` : 'playground.anm';
-        const tag = d.code ? `[${d.kernel}/${d.code}]` : `[${d.kernel}]`;
-        lines.push(`${loc} ${tag} ${d.message}`);
-        if (d.formula) lines.push(`  formula: ${d.formula}`);
-        if (d.counterexample && d.counterexample.assignment) {
-          const pairs = Object.entries(d.counterexample.assignment).map(([k, v]) => `${k}=${v}`).join(', ');
-          if (pairs) lines.push(`  counterexample: ${pairs}`);
-        }
-      });
-    } else if (stderr) {
-      lines.push(stderr);
+    if (c.instance && !c.graph) return append(parent, 'div', c.instance);
+    const table = append(parent, 'table');
+    function row(name, value) {
+      const tr = append(table, 'tr');
+      append(tr, 'th', name).scope = 'row';
+      append(tr, 'td', value);
     }
-    outDiags.textContent = lines.join('\n');
+    for (const [k, v] of Object.entries(c.assignment_exact || c.assignment || {})) row(k, v);
+    if (c.graph) {
+      for (const [name, atoms] of Object.entries(c.graph.entities)) row(name, atoms.join(', ') || '∅');
+      for (const [name, edges] of Object.entries(c.graph.relations)) {
+        row(name, edges.map(e => `${e.from} → ${e.to}`).join('\n') || '∅');
+      }
+    }
+  }
+
+  function renderDiagnostics(diags, stderr) {
+    outDiags.textContent = diags?.length ? '' : (stderr || T.noDiags);
+    if (!diags?.length) return;
+    const source = editor.value;
+    const lines = source.split('\n');
+    const offsets = [0];
+    for (const line of lines) offsets.push(offsets.at(-1) + line.length + 1);
+    for (const d of diags) {
+      const issue = append(outDiags, 'section');
+      issue.className = 'pg-issue';
+      const loc = d.location;
+      if (loc?.line > 0 && loc.line <= lines.length) {
+        const jump = append(issue, 'button', `${loc.file}:${loc.line}:${loc.col}`);
+        jump.onclick = () => {
+          if (source !== editor.value) return;
+          const i = loc.line - 1;
+          // Anima columns count UTF-8 bytes, textarea selections count UTF-16 units.
+          const bytes = new TextEncoder().encode(lines[i]);
+          const col = new TextDecoder().decode(bytes.subarray(0, Math.max(0, loc.col - 1))).length;
+          editor.focus();
+          editor.setSelectionRange(offsets[i] + col, offsets[i] + lines[i].length);
+          editor.scrollTop = i * parseFloat(getComputedStyle(editor).lineHeight) - editor.clientHeight / 3;
+          syncScroll();
+        };
+      }
+      append(issue, 'div', `[${d.kernel}/${d.code}] ${d.message}`);
+      if (d.scope) append(issue, 'div', d.scope);
+      showWitness(issue, d.counterexample);
+      if (d.formula) {
+        const details = append(issue, 'details');
+        append(details, 'summary', isZh ? '验证条件' : 'Verification condition');
+        append(details, 'div', d.formula);
+      }
+      if (d.suggestion) {
+        const { line, insert } = d.suggestion;
+        const label = isZh ? '限制调用条件并重新验证' : 'Restrict callers and recheck';
+        append(issue, 'button', `${label}: ${insert.trim()}`).onclick = () => {
+          if (source !== editor.value || busy || !workerReady) return;
+          editor.setRangeText(insert, offsets[line - 1], offsets[line - 1], 'select');
+          renderEditor();
+          runAction('check');
+        };
+      }
+    }
   }
 
   // Worker management
@@ -677,6 +752,8 @@ def main() -> int:
   let busy = false;
   let reqCounter = 0;
   let pendingAction = null;
+  let pendingSource = null;
+  let checkedSource = null;
 
   function spawnWorker(autoRunOnReady) {
     if (worker) {
@@ -722,6 +799,7 @@ def main() -> int:
     if (!workerReady || busy) return;
     reqCounter++;
     pendingAction = action;
+    pendingSource = editor.value;
     setBusy(true);
     const labelMap = {
       run: T.running,
@@ -745,6 +823,11 @@ def main() -> int:
 
   function handleResult(resp) {
     setBusy(false);
+    if (pendingSource !== editor.value) {
+      setStatus('ready', isZh ? '源码已修改，请重新验证' : 'Source changed. Check again.');
+      return;
+    }
+    checkedSource = pendingSource;
     const action = resp.action || pendingAction || 'run';
     renderKernels(resp.kernels);
 
@@ -818,7 +901,7 @@ def main() -> int:
     } else {
       const msg = resp.stage === 'verify' ? T.verifyRejected : `${T.errStage} (${resp.stage || 'error'})`;
       setStatus('fail', msg, resp.duration_ms);
-      switchTab('output');
+      switchTab(resp.diagnostics?.length ? 'diags' : 'output');
     }
   }
 

@@ -342,25 +342,10 @@ model FS:
 		want []string
 	}{
 		{
-			name: "three",
-			src:  mainSnippet,
-			want: []string{"[1/3]", "[2/3]", "[3/3]", "ALL 3 FORMAL VERIFICATION KERNELS PASSED"},
-		},
-		{
-			name: "four_alloy",
-			src:  modelSnippet + mainSnippet,
-			want: []string{"[1/4]", "[2/4]", "[3/4]", "[4/4] Bounded Relational", "ALL 4 FORMAL VERIFICATION KERNELS PASSED"},
-		},
-		{
-			name: "four_proto",
-			src:  protoSnippet + mainSnippet,
-			want: []string{"[1/4]", "[2/4]", "[3/4]", "[4/4] Distributed Protocol", "ALL 4 FORMAL VERIFICATION KERNELS PASSED"},
-		},
-		{
-			name: "five",
-			src:  modelSnippet + "\n" + protoSnippet + mainSnippet,
-			want: []string{"[1/5]", "[2/5]", "[3/5]", "[4/5] Bounded Relational", "[5/5] Distributed Protocol", "ALL 5 FORMAL VERIFICATION KERNELS PASSED"},
-		},
+			name: "plain", src: mainSnippet, want: []string{"[1/5] SPARK + AnimaSMT: not_applicable", "[2/5] FSP/LTSA & Typestate: not_applicable", "[3/5] Petri / WF-Net: not_applicable", "[4/5] Bounded Relational (Alloy/Kodkod): not_applicable", "[5/5] Distributed Protocol BMC: not_applicable", "ALL APPLICABLE CHECKS PASSED"}},
+		{name: "alloy", src: modelSnippet + mainSnippet, want: []string{"[4/5] Bounded Relational (Alloy/Kodkod): bounded_pass", "[5/5] Distributed Protocol BMC: not_applicable"}},
+		{name: "proto", src: protoSnippet + mainSnippet, want: []string{"[4/5] Bounded Relational (Alloy/Kodkod): not_applicable", "[5/5] Distributed Protocol BMC: bounded_pass"}},
+		{name: "combined", src: modelSnippet + "\n" + protoSnippet + mainSnippet, want: []string{"[4/5] Bounded Relational (Alloy/Kodkod): bounded_pass", "[5/5] Distributed Protocol BMC: bounded_pass"}},
 	}
 
 	for _, tc := range cases {
@@ -549,5 +534,58 @@ def main() -> int:
 	}
 	if !strings.Contains(out, "foo\n--\nbar") {
 		t.Fatalf("expected literal '--' to be preserved in program args, got: %q", out)
+	}
+}
+
+func TestAnimationRequiresVerifiedModel(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "app.anm")
+	for _, src := range []string{"def main() -> int:\n    return 0\n", "def bad(x: int) -> int:\n    return 10 / x\n"} {
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if cmdRun([]string{"--animate", p}) == 0 {
+			t.Fatal("animated plain or invalid program")
+		}
+	}
+}
+
+func TestUnknownBlocksExecutionAndBuild(t *testing.T) {
+	src := `
+protocol TinyBudget:
+    role Node(3):
+        state x: int[0..5] = 0
+    network: async
+    max_inflight: 0
+    bound: 10
+    max_states: 100
+    action Node.inc(self):
+        when self.x < 5
+        self.x = self.x + 1
+    invariant AlwaysValid:
+        forall n in Node: n.x <= 5
+def main() -> int:
+    return 0
+`
+	dir := t.TempDir()
+	p := filepath.Join(dir, "unknown.anm")
+	binary := filepath.Join(dir, "app")
+	if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{p}, {"--json", p}} {
+		out := captureStdout(t, func() {
+			if cmdCheck(args) == 0 {
+				t.Error("accepted unknown")
+			}
+		})
+		if !strings.Contains(out, "unknown") {
+			t.Fatalf("no unknown status: %s", out)
+		}
+	}
+	if cmdRun([]string{p}) == 0 || cmdBuild([]string{"-o", binary, p}) == 0 {
+		t.Fatal("unknown accepted")
+	}
+	if _, err := os.Stat(binary); !os.IsNotExist(err) {
+		t.Fatal("unexpected executable")
 	}
 }

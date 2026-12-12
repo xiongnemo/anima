@@ -43,7 +43,7 @@ Cross-protocol guard: a connection starting with an HTTP request line (`POST` or
 
 ## What is proved
 
-All three verification kernels pass (`424` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`424` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
 
 - **Framing bounds and termination.** Every `ByteView.read_u8` and `ByteView.slice` in `parse_resp_array`, `parse_inline_command`, `try_parse_raw_echo`, `find_crlf`, and `find_lf` is proved within the buffer length, and every parsing loop has a strict `decreases` measure. See [contracts.md](../contracts.md#byte-views).
 - **Arithmetic safety.** Integer parsing (`parse_nonneg_int`, `parse_signed_int`) and `INCR` / `DECR` / `INCRBY` / `DECRBY` are proved free of signed int64 overflow.

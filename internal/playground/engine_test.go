@@ -24,12 +24,12 @@ def main() -> int:
 	if !strings.Contains(resp.Stdout, "42 / 6 = 7") {
 		t.Fatalf("unexpected stdout: %q", resp.Stdout)
 	}
-	if len(resp.Kernels) != 3 {
-		t.Fatalf("expected 3 kernels, got %d", len(resp.Kernels))
+	if len(resp.Kernels) != 5 {
+		t.Fatalf("want 5 kernels: %+v", resp.Kernels)
 	}
-	for _, k := range resp.Kernels {
-		if k.Status != "pass" {
-			t.Fatalf("expected kernel %s pass, got %s", k.Name, k.Status)
+	for i, want := range []string{"proved", "not_applicable", "not_applicable", "not_applicable", "not_applicable"} {
+		if resp.Kernels[i].Status != want {
+			t.Errorf("want %s: %+v", want, resp.Kernels[i])
 		}
 	}
 }
@@ -54,6 +54,26 @@ def main() -> int:
 	}
 	if !strings.Contains(resp.Stderr, "refusing to run unverified program") {
 		t.Fatalf("expected fail-closed refusal in stderr, got %q", resp.Stderr)
+	}
+}
+
+func TestGuardSuggestionStillChecksCallers(t *testing.T) {
+	src := "def divide(x: int) -> int:\n    return 10 / x\n\ndef main() -> int:\n    return divide(0)\n"
+	resp := Execute(Request{Action: "check", Source: src})
+	if len(resp.Diagnostics) == 0 || resp.Diagnostics[0].Suggestion == nil {
+		t.Fatal(resp)
+	}
+	fix := resp.Diagnostics[0].Suggestion
+	lines := strings.Split(src, "\n")
+	lines[fix.Line-1] = fix.Insert + lines[fix.Line-1]
+	edited := strings.Join(lines, "\n")
+	bad := Execute(Request{Action: "run", Source: edited})
+	if bad.OK || bad.Stdout != "" || len(bad.Diagnostics) == 0 || bad.Diagnostics[0].Code != "spark_precondition" {
+		t.Fatal(bad)
+	}
+	good := Execute(Request{Action: "check", Source: strings.Replace(edited, "divide(0)", "divide(2)", 1)})
+	if !good.OK {
+		t.Fatal(good)
 	}
 }
 
@@ -133,7 +153,7 @@ protocol Ping:
 	if !resp.OK {
 		t.Fatalf("expected 5-kernel check OK, got stderr=%s", resp.Stderr)
 	}
-	if len(resp.Kernels) != 5 {
+	if len(resp.Kernels) != 5 || resp.Kernels[3].Status != "bounded_pass" || resp.Kernels[4].Status != "bounded_pass" {
 		t.Fatalf("expected 5 kernels, got %d", len(resp.Kernels))
 	}
 }

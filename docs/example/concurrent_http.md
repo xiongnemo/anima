@@ -17,7 +17,7 @@ Expected output: `concurrent_http accepted=4 ok=4`, exit code `0` (or `1` if `li
 
 ## What is proved
 
-All three verification kernels pass (`36` SPARK VCs, `0` failed, `0` unknown; `0` typestate errors):
+All applicable checks pass (`36` SPARK VCs, `0` failed, `0` unknown; `0` typestate errors):
 
 - **Single-owner connection transfer.** The typestate/ownership checker proves that every accepted `TcpStream` has exactly one owner, cannot be used after `own conn` moves it into the worker closure, and is closed on every path in `handle` and `fetch`. Borrowed parameters (`respond`, `exchange`) cannot close or move `conn`, so early `?` returns cannot leak it. See [ownership.md](../ownership.md).
 - **Loop bounds and termination.** The accept loop proves `invariant: accepted <= round` and `decreases: 4 - round`; `tally` proves `ensures: result <= 1`, so `ok` and `accepted` stay in `Count = int[0..4]`.

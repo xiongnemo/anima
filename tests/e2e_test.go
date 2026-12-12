@@ -50,7 +50,7 @@ func TestE2EAllExamplesDualBackendParityAndExports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("anima check failed on %s: %v\n%s", ex, err, string(chkOut))
 			}
-			if !strings.Contains(string(chkOut), "FORMAL VERIFICATION KERNELS PASSED") {
+			if !strings.Contains(string(chkOut), "ALL APPLICABLE CHECKS PASSED") {
 				t.Fatalf("missing pass banner on %s:\n%s", ex, string(chkOut))
 			}
 			if name == "mini_redis_raft" && !strings.Contains(string(chkOut), "Distributed Protocol BMC") {

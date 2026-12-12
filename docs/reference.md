@@ -472,6 +472,10 @@ Run `anima stdlib` or see [docs/stdlib.md](stdlib.md) for every function signatu
 
 ## 14. CLI, LSP & diagnostics
 
+After the frontend succeeds, `anima check --json` reports `summary.<kernel>.status` for `spark`, `lts` (including typestate), `petri`, `rel` and `dist`. `proved` applies to the stated obligations. `bounded_pass` means checks passed only within the model scope or protocol bound, counted separately from proofs. `not_applicable` means no applicable checks. `failed` and `unknown` (including exhausted search budgets) both block `run`, animation and native builds. Trace replay displays a saved witness without running the program.
+
+Diagnostics use one-based lines and UTF-8 byte columns. `counterexample` includes exact decimal `assignment_exact` values alongside numeric assignments, zero-based trace indices and optional `cycle_start`, or a relational `graph` with entity sets and directed edges alongside the text instance. For a reachable Petri completion failure, the trace shows fired transitions and the resulting token counts. Select a location in the Playground to jump to source. For a direct parameter divisor, the editor can suggest adding a nonzero precondition. This **restricts callers**: apply only if zero should be invalid. The Playground rechecks without running, and LSP republishes diagnostics on edits. Callers must still prove the new precondition.
+
 ```text
 anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
 anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
@@ -490,5 +494,5 @@ anima version
 ```
 
 - **Backends**: `anima run` executes on the deterministic bytecode VM; `anima build` compiles via C11 (auto-detecting `gcc`, `clang`, or MSVC `cl.exe` on Windows; override with `ANIMA_CC`). See [docs/backends.md](backends.md).
-- **Structured JSON diagnostics**: `anima check --json <file.anm>` outputs `anima.diagnostics/v1` JSON with file/line/column spans, kernel name, and counterexample traces for AI/CI tooling.
+- **Structured JSON diagnostics**: `anima check --json <file.anm>` outputs `anima.diagnostics/v2` JSON with file/line/column spans, kernel name, and counterexample traces for AI/CI tooling. When migrating from v1, read `summary.rel.bounded_pass` and `summary.dist.bounded_pass` instead of `proved` for these two kernels (missing counts are zero). Typestate is counted under `lts`.
 - **LSP & Editor**: `anima lsp` runs a stdio Language Server with live five-kernel diagnostics, hover, go-to-definition, completions, and document symbols. Install the universal `.vsix` from GitHub Releases into VS Code, VS Code Insiders, or Cursor (`code --install-extension anima-lang_*.vsix` or `code-insiders --install-extension anima-lang_*.vsix`).

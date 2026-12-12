@@ -17,7 +17,7 @@ Expected output: `SingleLaneBridge verified: OneWaySafety + DeadlockFree + Red/B
 
 ## What is proved
 
-All three verification kernels pass (`19` SPARK VCs for monitor invariants/guards, `0` failed, `0` unknown; `1` LTS system with `3` states and `4` edges, `0` typestate errors):
+All applicable checks pass (`19` SPARK VCs for monitor invariants/guards, `0` failed, `0` unknown; `1` LTS system with `3` states and `4` edges, `0` typestate errors):
 
 - **Monitor state invariants**: SPARK proves `n_red` and `n_blue` satisfy each state's `invariant:` on entry and across every transition.
 - **Safety and deadlock freedom**: `SingleLaneBridge` is `deadlock_free` and `satisfies OneWaySafety`.

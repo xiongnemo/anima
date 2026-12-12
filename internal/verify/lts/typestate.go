@@ -27,9 +27,10 @@ type SystemResult struct {
 }
 
 type Report struct {
-	Systems         []SystemResult
-	TypestateErrors []TypestateError
-	BuildErrors     []string
+	TypestateChecked bool
+	Systems          []SystemResult
+	TypestateErrors  []TypestateError
+	BuildErrors      []string
 }
 
 func (r *Report) OK() bool {
@@ -76,6 +77,7 @@ func Verify(info *sema.ProgramInfo) *Report {
 		}
 	}
 	rep.TypestateErrors = ts.errs
+	rep.TypestateChecked = ts.checked
 
 	// 2. FSP / LTSA checking on all systems
 	for _, d := range info.Program.Decls {
@@ -103,6 +105,7 @@ func Verify(info *sema.ProgramInfo) *Report {
 		}
 		for _, chk := range sys.Checks {
 			sr.ChecksRun = append(sr.ChecksRun, chk.RawText)
+			before := len(sr.Failures)
 			switch chk.Kind {
 			case ast.CheckDeadlockFree:
 				if cex := CheckDeadlock(sysLTS); cex != nil {
@@ -124,6 +127,9 @@ func Verify(info *sema.ProgramInfo) *Report {
 				if cex := CheckLTL(sysLTS, chk); cex != nil {
 					sr.Failures = append(sr.Failures, *cex)
 				}
+			}
+			if len(sr.Failures) > before {
+				sr.Failures[before].Span = chk.Span
 			}
 		}
 		rep.Systems = append(rep.Systems, sr)
@@ -261,6 +267,7 @@ func (e *tsEnv) names() []string {
 }
 
 type typestateChecker struct {
+	checked  bool
 	info     *sema.ProgramInfo
 	errs     []TypestateError
 	fn       string
@@ -298,6 +305,7 @@ func (t *typestateChecker) touch(name string) {
 }
 
 func (t *typestateChecker) newHandle(ht *sema.HandleType, span ast.Span, owned, wrapped bool) handleState {
+	t.checked = true
 	spec := t.info.StdHandles[ht.Name]
 	return handleState{
 		typeName:  ht.Name,
@@ -1477,6 +1485,7 @@ func (t *typestateChecker) checkPortCall(pd *ast.PortDecl, portName, method stri
 			}
 			spec.Transitions[psd.Name] = m
 		}
+		t.checked = true
 		hs = handleState{typeName: key, state: spec.InitState, spec: spec, span: span}
 	}
 	nextMap := hs.spec.Transitions[hs.state]

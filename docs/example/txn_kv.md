@@ -44,7 +44,7 @@ kv> quit
 
 ## What is proved
 
-All three kernels pass (`123` SPARK VCs, `0` failed, `0` unknown; system `Client` with `42` states; workflow `Commit` with `22` markings):
+All applicable checks pass (`123` SPARK VCs, `0` failed, `0` unknown; system `Client` with `42` states; workflow `Commit` with `22` markings):
 
 - **SPARK**: a transaction never stages more than 32 writes, a closed transaction stages nothing (the `Db` invariant holds after every call), every byte `words` reads is inside the line, and every loop terminates.
 - **FSP/LTS**: `Client` is `deadlock_free`, `satisfies TxnBrackets` (no `commit` or `rollback` outside `begin`, no nested `begin`), and `satisfies CanFinish` (`progress {commit, rollback}`: from every reachable state a transaction can still end).

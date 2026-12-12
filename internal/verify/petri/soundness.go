@@ -3,6 +3,7 @@ package petri
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,7 +17,13 @@ type RGEdge struct {
 	Target  int
 }
 
+type MarkingStep struct {
+	From, To            int
+	Transition, Marking string
+}
+
 type WorkflowResult struct {
+	Span              ast.Span
 	Name              string
 	Places            int
 	Transitions       int
@@ -32,11 +39,13 @@ type WorkflowResult struct {
 	Sound             bool
 	Net               *PetriNet
 	Errors            []string
+	Traces            map[int][]MarkingStep // indexed by error
 }
 
 type Report struct {
-	Workflows  []WorkflowResult
-	CallErrors []string
+	FuturesChecked bool
+	Workflows      []WorkflowResult
+	CallErrors     []string
 }
 
 func (r *Report) OK() bool {
@@ -44,7 +53,7 @@ func (r *Report) OK() bool {
 		return false
 	}
 	for _, w := range r.Workflows {
-		if !w.Sound && wantsSound(w.Net) {
+		if len(w.Errors) != 0 || (!w.Sound && wantsSound(w.Net)) {
 			return false
 		}
 		if !w.Bounded || !w.OptionToComplete || !w.ProperCompletion || !w.NoDeadTransitions {
@@ -103,9 +112,12 @@ func Verify(info *sema.ProgramInfo) *Report {
 		switch node := d.(type) {
 		case *ast.WorkflowDecl:
 			wr := verifyWorkflow(node)
+			wr.Span = node.Span
 			rep.Workflows = append(rep.Workflows, wr)
 		case *ast.FuncDecl:
-			rep.CallErrors = append(rep.CallErrors, checkAsyncResourceFutures(info, node)...)
+			errs, checked := checkAsyncResourceFutures(info, node)
+			rep.FuturesChecked = rep.FuturesChecked || checked
+			rep.CallErrors = append(rep.CallErrors, errs...)
 		}
 	}
 	return rep
@@ -149,12 +161,19 @@ func verifyWorkflow(wf *ast.WorkflowDecl) WorkflowResult {
 
 	targetKey := markKey(net.TargetMark)
 	targetIdx, targetReachable := markIdx[targetKey]
+	recordPath := func(mid int) {
+		if wr.Traces == nil {
+			wr.Traces = make(map[int][]MarkingStep)
+		}
+		wr.Traces[len(wr.Errors)] = markingPath(net, markings, edges, mid)
+	}
 
 	// 4. Law 1: Proper Completion — whenever done >= 1, M MUST equal TargetMark (zero orphan tokens & all pools returned!)
 	properOK := true
 	for mid, m := range markings {
 		if m[net.DonePlace] >= 1 && !equalMarkings(m, net.TargetMark) {
 			properOK = false
+			recordPath(mid)
 			wr.Errors = append(wr.Errors, fmt.Sprintf("IMPROPER COMPLETION at marking #%d [%s]: token reached 'done' while residual/pool tokens remain or done > 1",
 				mid, formatMarking(net, m)))
 			break
@@ -165,12 +184,19 @@ func verifyWorkflow(wf *ast.WorkflowDecl) WorkflowResult {
 	// 5. Law 2: Option to Complete — every reachable marking M can reach TargetMark!
 	optOK := targetReachable
 	if !targetReachable {
+		for mid := range markings {
+			if len(edges[mid]) == 0 {
+				recordPath(mid)
+				break
+			}
+		}
 		wr.Errors = append(wr.Errors, "OPTION TO COMPLETE VIOLATED: clean final marking 'done' (with full pools restored) is unreachable")
 	} else {
 		canReachTarget := reverseReachable(len(markings), edges, targetIdx)
 		for mid, m := range markings {
 			if !canReachTarget[mid] {
 				optOK = false
+				recordPath(mid)
 				wr.Errors = append(wr.Errors, fmt.Sprintf("OPTION TO COMPLETE VIOLATED (deadlock/livelock) at marking #%d [%s]: cannot reach clean completion",
 					mid, formatMarking(net, m)))
 				break
@@ -198,8 +224,11 @@ func verifyWorkflow(wf *ast.WorkflowDecl) WorkflowResult {
 
 	// 7. Short-Circuit Theorem (N-bar = N union {t*: done -> start}):
 	// N is Sound iff N-bar is Bounded AND L4-Live!
-	wr.ShortCircuitL4 = verifyShortCircuitL4(net)
-	if !wr.ShortCircuitL4 && len(wr.Errors) == 0 {
+	var exhausted bool
+	wr.ShortCircuitL4, exhausted = verifyShortCircuitL4(net)
+	if exhausted {
+		wr.Errors = append(wr.Errors, "reachability graph exceeded 50,000 markings in short-circuit check")
+	} else if !wr.ShortCircuitL4 && len(wr.Errors) == 0 {
 		wr.Errors = append(wr.Errors, "SHORT-CIRCUIT THEOREM VIOLATED: N-bar is not bounded & L4-live")
 	}
 
@@ -299,7 +328,29 @@ func buildReachabilityGraph(net *PetriNet, maxStates int) ([][]int, map[int][]RG
 	return markings, edges, markIdx, true
 }
 
-func verifyShortCircuitL4(orig *PetriNet) bool {
+// Markings are numbered in BFS order. The first incoming edge from
+// a lower-numbered marking reconstructs a shortest path on failure.
+func markingPath(net *PetriNet, markings [][]int, edges map[int][]RGEdge, dst int) []MarkingStep {
+	type predecessor struct{ from, transition int }
+	parent := make(map[int]predecessor, dst)
+	for from := 0; from < dst; from++ {
+		for _, e := range edges[from] {
+			if _, seen := parent[e.Target]; e.Target > from && e.Target <= dst && !seen {
+				parent[e.Target] = predecessor{from, e.TransID}
+			}
+		}
+	}
+	var trace []MarkingStep
+	for dst > 0 {
+		p := parent[dst]
+		trace = append(trace, MarkingStep{From: p.from, To: dst, Transition: net.Transitions[p.transition].Name, Marking: formatMarking(net, markings[dst])})
+		dst = p.from
+	}
+	slices.Reverse(trace)
+	return trace
+}
+
+func verifyShortCircuitL4(orig *PetriNet) (live, exhausted bool) {
 	// Clone PetriNet and add t*: done -> start
 	sc := &PetriNet{
 		Name:        orig.Name + "_shortcircuit",
@@ -318,12 +369,12 @@ func verifyShortCircuitL4(orig *PetriNet) bool {
 
 	cov := ComputeCoverability(sc)
 	if !cov.Bounded {
-		return false
+		return false, false
 	}
 
 	markings, edges, _, ok := buildReachabilityGraph(sc, 50_000)
 	if !ok {
-		return false
+		return false, true
 	}
 
 	// Run Tarjan SCC on RG(N-bar).
@@ -394,12 +445,12 @@ func verifyShortCircuitL4(orig *PetriNet) bool {
 			// Terminal SCC must fire ALL transitions of sc (L4-liveness)
 			for _, f := range firedInSCC {
 				if !f {
-					return false
+					return false, false
 				}
 			}
 		}
 	}
-	return true
+	return true, false
 }
 
 func reverseReachable(n int, edges map[int][]RGEdge, target int) []bool {
@@ -457,7 +508,7 @@ func formatMarking(net *PetriNet, m []int) string {
 // Nothing else waits for a request started by get_async: its future is
 // awaited or gathered on every path, before the function returns and before
 // its name is given another value.
-func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) []string {
+func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) ([]string, bool) {
 	c := &futureCheck{info: info, fn: fn.Name, awaited: map[string]bool{}, seen: map[string]bool{}}
 	st := newPending()
 	if !c.block(fn.Body, st) {
@@ -468,7 +519,7 @@ func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) []strin
 			c.report(fmt.Sprintf("%s: Petri Future token leak in %s: %q created by async call was never awaited or gathered (write `_ = pool.submit(...)` to leave a task to the shutdown of its pool)", f.span, fn.Name, f.name))
 		}
 	}
-	return c.errs
+	return c.errs, c.checked
 }
 
 // pendingFutures is what is known, where a statement is reached, of the
@@ -587,6 +638,7 @@ type namedFuture struct {
 }
 
 type futureCheck struct {
+	checked bool
 	info    *sema.ProgramInfo
 	fn      string
 	tasks   []namedFuture   // futures of pool tasks that were given a name
@@ -737,7 +789,9 @@ func (c *futureCheck) block(stmts []ast.Stmt, st *pendingFutures) bool {
 				from = id.Name
 			}
 			var made *ast.Span
-			switch kind := futureKind(c.info, s.Value); {
+			kind := futureKind(c.info, s.Value)
+			c.checked = c.checked || kind != ""
+			switch {
 			case kind == "task":
 				if s.Name != "_" {
 					c.tasks = append(c.tasks, namedFuture{s.Name, s.Span})

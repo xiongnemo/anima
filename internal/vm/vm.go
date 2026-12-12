@@ -552,7 +552,7 @@ func (vm *VM) runReplay(trace *lts.SequenceTrace) (Value, error) {
 
 func (vm *VM) runCLIAnimator() (Value, error) {
 	if len(vm.prog.Workflows) == 0 && len(vm.prog.Machines) == 0 {
-		return vm.Run()
+		return VVoid(), fmt.Errorf("no machine or workflow to animate")
 	}
 	scanner := bufio.NewScanner(vm.opts.Stdin)
 	vm.printf("[AnimaVM Interactive Animator] Loaded %d machines, %d workflows\n",

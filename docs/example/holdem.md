@@ -41,7 +41,7 @@ The deck is shuffled from a fixed seed, so a session replays card for card on th
 
 ## What is proved
 
-All three kernels pass (`715` SPARK VCs, `0` failed, `0` unknown; system `Poker` with `53` states; workflow `Hand` with `16` markings):
+All applicable checks pass (`715` SPARK VCs, `0` failed, `0` unknown; system `Poker` with `53` states; workflow `Hand` with `16` markings):
 
 - **SPARK**: the 2000 chips are conserved by every function, the pot is always exactly what the two sides put in, both sides have put in the same amount whenever a street ends (so an all-in never leaves an uncalled bet; with two players there is never a side pot), every card and count read is in bounds, and every loop terminates.
 - **FSP/LTS**: `Poker` is `deadlock_free`, `satisfies StreetOrder` and `ltl: always (ante -> eventually award)`.

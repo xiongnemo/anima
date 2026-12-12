@@ -18,6 +18,16 @@ const (
 	StatusFailed CheckStatus = "FAILED"
 )
 
+type Edge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+type Instance struct {
+	Entities  map[string][]string `json:"entities"`
+	Relations map[string][]Edge   `json:"relations"`
+}
+
 // CheckResult records one consistency, assert, or run check inside a model.
 type CheckResult struct {
 	Name    string      `json:"name"`
@@ -26,6 +36,7 @@ type CheckResult struct {
 	Status  CheckStatus `json:"status"`
 	Explain string      `json:"explain"`
 	Witness string      `json:"witness,omitempty"`
+	Graph   *Instance   `json:"graph,omitempty"`
 }
 
 // ModelReport summarizes verification of one `model` declaration.
@@ -244,11 +255,11 @@ type modelEncoder struct {
 	cnf       *cnfBuilder
 	entities  []string // sorted list of active entities in this model
 	scopes    map[string]int
-	existVars map[string][]int     // entity -> [S] var
-	relVars   map[relKey][][]int   // (src, rel) -> [S_src][S_tgt] var
-	relTarget map[relKey]string    // (src, rel) -> tgt entity
-	tcCache   map[relKey][][]int   // cached transitive closure R^+
-	rtcCache  map[relKey][][]int   // cached reflexive-transitive closure R^*
+	existVars map[string][]int   // entity -> [S] var
+	relVars   map[relKey][][]int // (src, rel) -> [S_src][S_tgt] var
+	relTarget map[relKey]string  // (src, rel) -> tgt entity
+	tcCache   map[relKey][][]int // cached transitive closure R^+
+	rtcCache  map[relKey][][]int // cached reflexive-transitive closure R^*
 }
 
 func newModelEncoder(info *sema.ProgramInfo, m *ast.ModelDecl) *modelEncoder {
@@ -831,15 +842,17 @@ func (e *modelEncoder) evalBuiltinPred(x *ast.RelPredFormula) int {
 	return e.cnf.mkAnd(terms...)
 }
 
-func (e *modelEncoder) formatWitness(model []bool) string {
+func (e *modelEncoder) witness(model []bool) (string, *Instance) {
+	graph := &Instance{Entities: map[string][]string{}, Relations: map[string][]Edge{}}
 	var parts []string
 	for _, ent := range e.entities {
-		var atoms []string
+		atoms := []string{}
 		for i, v := range e.existVars[ent] {
 			if v < len(model) && model[v] {
 				atoms = append(atoms, fmt.Sprintf("%s#%d", ent, i))
 			}
 		}
+		graph.Entities[ent] = atoms
 		parts = append(parts, fmt.Sprintf("%s={%s}", ent, strings.Join(atoms, ",")))
 	}
 	var keys []relKey
@@ -855,17 +868,21 @@ func (e *modelEncoder) formatWitness(model []bool) string {
 	for _, k := range keys {
 		mat := e.relVars[k]
 		tgt := e.relTarget[k]
+		name := k.ent + "." + k.rel
+		graph.Relations[name] = []Edge{}
 		var edges []string
 		for i := range mat {
 			for j, v := range mat[i] {
 				if v < len(model) && model[v] {
-					edges = append(edges, fmt.Sprintf("%s#%d->%s#%d", k.ent, i, tgt, j))
+					edge := Edge{From: fmt.Sprintf("%s#%d", k.ent, i), To: fmt.Sprintf("%s#%d", tgt, j)}
+					graph.Relations[name] = append(graph.Relations[name], edge)
+					edges = append(edges, edge.From+"->"+edge.To)
 				}
 			}
 		}
 		parts = append(parts, fmt.Sprintf("%s.%s=[%s]", k.ent, k.rel, strings.Join(edges, ", ")))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "; "), graph
 }
 
 func verifyModel(info *sema.ProgramInfo, m *ast.ModelDecl) ModelReport {
@@ -899,13 +916,14 @@ func verifyModel(info *sema.ProgramInfo, m *ast.ModelDecl) ModelReport {
 			enc.cnf.addClause(anyAtom...)
 			sat, model := smt.SolveCNF(enc.cnf.numVars, enc.cnf.clauses)
 			if sat {
+				text, graph := enc.witness(model)
 				mr.Checks = append(mr.Checks, CheckResult{
 					Name:    m.Name + ".satisfiable",
 					Kind:    "satisfiable",
 					Span:    m.Span,
 					Status:  StatusProved,
 					Explain: fmt.Sprintf("non-empty witness exists within scope %d", defaultScope),
-					Witness: enc.formatWitness(model),
+					Witness: text, Graph: graph,
 				})
 			} else {
 				mr.Checks = append(mr.Checks, CheckResult{
@@ -934,13 +952,14 @@ func verifyModel(info *sema.ProgramInfo, m *ast.ModelDecl) ModelReport {
 				Explain: fmt.Sprintf("no counterexample within scope %d", defaultScope),
 			})
 		} else {
+			text, graph := enc.witness(model)
 			mr.Checks = append(mr.Checks, CheckResult{
 				Name:    m.Name + "." + a.Name,
 				Kind:    "assert",
 				Span:    a.Span,
 				Status:  StatusFailed,
 				Explain: fmt.Sprintf("assertion violated within scope %d", defaultScope),
-				Witness: enc.formatWitness(model),
+				Witness: text, Graph: graph,
 			})
 		}
 	}
@@ -952,13 +971,14 @@ func verifyModel(info *sema.ProgramInfo, m *ast.ModelDecl) ModelReport {
 		enc.cnf.addClause(lit)
 		sat, model := smt.SolveCNF(enc.cnf.numVars, enc.cnf.clauses)
 		if sat {
+			text, graph := enc.witness(model)
 			mr.Checks = append(mr.Checks, CheckResult{
 				Name:    m.Name + "." + r.Name,
 				Kind:    "run",
 				Span:    r.Span,
 				Status:  StatusProved,
 				Explain: fmt.Sprintf("instance found within scope %d", defaultScope),
-				Witness: enc.formatWitness(model),
+				Witness: text, Graph: graph,
 			})
 		} else {
 			mr.Checks = append(mr.Checks, CheckResult{

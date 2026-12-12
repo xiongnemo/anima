@@ -1,6 +1,6 @@
 # Running a program: the VM, the native backend, the tools
 
-A program is run only when it is verified: `anima run` and `anima build` run the three kernels first and refuse a program that fails.
+A program is run only when it is verified: `anima run` and `anima build` run all five kernels first and refuse a program if any check fails or is unknown.
 
 ## The two backends
 
@@ -71,7 +71,7 @@ anima stdlib
 
 | Command | Does |
 |---|---|
-| `check` | runs the three kernels; `--explain` prints each proof, `--json` a machine-readable report, `--save-cex` the counterexample trace |
+| `check` | reports all five kernel statuses; `--explain` prints each proof, `--json` a machine-readable report, `--save-cex` the counterexample trace |
 | `run` | verifies, then runs on the VM |
 | `build` | verifies, then compiles to a native executable |
 | `disasm` | prints the bytecode |

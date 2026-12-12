@@ -152,7 +152,7 @@ func (p *pipelineResult) AllOK() bool {
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	explain := fs.Bool("explain", false, "print detailed proof steps and formulas")
-	jsonOut := fs.Bool("json", false, "output structured anima.diagnostics/v1 JSON report")
+	jsonOut := fs.Bool("json", false, "output structured "+diag.Schema+" JSON report")
 	jsonModel := fs.Bool("json-model", false, "output the full Studio model JSON (UML, LTS, Petri, reports)")
 	saveCex := fs.String("save-cex", "", "write first LTS counterexample SequenceTrace to JSON")
 	_ = fs.Parse(args)
@@ -207,10 +207,8 @@ func cmdCheck(args []string) int {
 		}
 	}
 
+	rep := diag.Verification(file, res.src, res.info.Program, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
 	if *jsonOut {
-		rep := &diag.Report{Schema: diag.Schema, File: file, Stage: "verify", Summary: map[string]diag.KernelSummary{}, Diagnostics: []diag.Diagnostic{}}
-		diag.FromReports(rep, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
-		diag.Finalize(rep)
 		writeJSON(rep)
 		if !rep.OK {
 			return 1
@@ -225,118 +223,12 @@ func cmdCheck(args []string) int {
 		return 0
 	}
 
-	hasRel := res.relRep != nil && len(res.relRep.Models) > 0
-	hasDist := res.distRep != nil && len(res.distRep.Protocols) > 0
-	totalKernels := 3
-	if hasRel {
-		totalKernels++
-	}
-	if hasDist {
-		totalKernels++
-	}
-	step := 1
-
 	fmt.Printf("=== Anima Formal Verification: %s ===\n", file)
-	fmt.Printf("[%d/%d] SPARK + AnimaSMT (Octagon + CDCL/LIA): %d proved, %d failed, %d unknown\n",
-		step, totalKernels, res.sparkRep.Proved, res.sparkRep.Failed, res.sparkRep.Unknown)
-	step++
-	if *explain {
-		for _, vc := range res.sparkRep.VCs {
-			fmt.Printf("      - [%s] %s (%s): %s | %s\n", vc.Status, vc.Name, vc.Span, vc.Formula, vc.Explain)
-		}
-	}
-	for _, e := range res.sparkRep.Errors() {
-		fmt.Fprintf(os.Stderr, "      ERROR: %s\n", e)
-	}
-
-	fmt.Printf("[%d/%d] FSP/LTSA & Typestate: %d system(s), %d typestate error(s)\n",
-		step, totalKernels, len(res.ltsRep.Systems), len(res.ltsRep.TypestateErrors))
-	step++
-	for _, sr := range res.ltsRep.Systems {
-		status := "PASS"
-		if len(sr.Failures) > 0 {
-			status = fmt.Sprintf("FAIL (%d violation(s))", len(sr.Failures))
-		}
-		fmt.Printf("      - System %-18s states=%-5d edges=%-6d SCCs=%-4d checks=%d -> %s\n",
-			sr.SystemName, sr.NumStates, sr.NumEdges, sr.NumSCCs, len(sr.ChecksRun), status)
-		for _, cex := range sr.Failures {
-			fmt.Fprintf(os.Stderr, "      VIOLATION: %s\n", cex.Violation)
-			fmt.Fprintln(os.Stderr, studio.FormatSequenceMermaid(&cex))
-		}
-	}
-	for _, te := range res.ltsRep.TypestateErrors {
-		fmt.Fprintf(os.Stderr, "      TYPESTATE ERROR (%s in %s): %s\n", te.Span, te.Func, te.Message)
-	}
-	for _, be := range res.ltsRep.BuildErrors {
-		fmt.Fprintf(os.Stderr, "      LTS BUILD ERROR: %s\n", be)
-	}
-
-	fmt.Printf("[%d/%d] Petri / WF-Net Soundness: %d workflow(s)\n",
-		step, totalKernels, len(res.petriRep.Workflows))
-	step++
-	for _, wr := range res.petriRep.Workflows {
-		fmt.Printf("      - Workflow %-16s places=%d trans=%d markings=%d bounded=%v 1_safe=%v sound=%v short_circuit_L4=%v\n",
-			wr.Name, wr.Places, wr.Transitions, wr.ReachableMarkings, wr.Bounded, wr.OneSafe, wr.Sound, wr.ShortCircuitL4)
-		for _, e := range wr.Errors {
-			fmt.Fprintf(os.Stderr, "      PETRI ERROR (%s): %s\n", wr.Name, e)
-		}
-	}
-	for _, ce := range res.petriRep.CallErrors {
-		fmt.Fprintf(os.Stderr, "      PETRI RESOURCE ERROR: %s\n", ce)
-	}
-
-	if hasRel {
-		fmt.Printf("[%d/%d] Bounded Relational (Alloy/Kodkod CDCL): %d model(s), %d proved, %d failed\n",
-			step, totalKernels, len(res.relRep.Models), res.relRep.Proved, res.relRep.Failed)
-		step++
-		for _, mr := range res.relRep.Models {
-			for _, chk := range mr.Checks {
-				if *explain || chk.Status == rel.StatusFailed {
-					line := fmt.Sprintf("      - [%s] %s (%s): %s", chk.Status, chk.Name, chk.Span, chk.Explain)
-					if chk.Witness != "" {
-						line += " | " + chk.Witness
-					}
-					if chk.Status == rel.StatusFailed {
-						fmt.Fprintln(os.Stderr, line)
-					} else {
-						fmt.Println(line)
-					}
-				}
-			}
-		}
-	}
-
-	if hasDist {
-		fmt.Printf("[%d/%d] Distributed Protocol BMC: %d protocol(s), %d proved, %d failed, %d unknown\n",
-			step, totalKernels, len(res.distRep.Protocols), res.distRep.Proved, res.distRep.Failed, res.distRep.Unknown)
-		step++
-		for _, pr := range res.distRep.Protocols {
-			fmt.Printf("      - Protocol %-16s states=%-6d depth=%d/%d exhaustive=%v\n",
-				pr.Name, pr.StatesExplored, pr.MaxDepth, pr.Bound, pr.Exhaustive)
-			for _, chk := range pr.Checks {
-				if *explain || chk.Status != dist.StatusProved {
-					line := fmt.Sprintf("        [%s] %s (%s): %s", chk.Status, chk.Name, chk.Span, chk.Explain)
-					if chk.Status != dist.StatusProved {
-						fmt.Fprintln(os.Stderr, line)
-						if chk.Trace != nil {
-							fmt.Fprintln(os.Stderr, dist.FormatTraceMermaid(chk.Trace))
-						}
-					} else {
-						fmt.Println(line)
-						if *explain && chk.Trace != nil {
-							fmt.Println(dist.FormatTraceMermaid(chk.Trace))
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if !res.AllOK() {
+	diag.WriteVerification(os.Stdout, os.Stderr, *explain, rep, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
+	if !rep.OK || !res.AllOK() {
 		fmt.Fprintln(os.Stderr, "\n[RESULT] VERIFICATION FAILED")
 		return 1
 	}
-	fmt.Printf("\n[RESULT] ALL %d FORMAL VERIFICATION KERNELS PASSED\n", totalKernels)
 	return 0
 }
 
@@ -417,16 +309,15 @@ func cmdRun(args []string) int {
 		return 1
 	}
 
-	// Enforce 3-core formal verification before execution unless replaying a counterexample!
-	verified := true
-	if replayTrace == nil && !*animate {
+	// Replay only displays a trace. Animation can execute workflows, so verify it too.
+	verified := replayTrace == nil
+	if verified {
 		sp := spark.Verify(info)
 		lr := lts.Verify(info)
 		pr := petri.Verify(info)
 		rr := rel.Verify(info)
 		dr := dist.Verify(info)
 		if !sp.OK() || !lr.OK() || !pr.OK() || !rr.OK() || !dr.OK() {
-			verified = false
 			for _, e := range sp.Errors() {
 				fmt.Fprintln(os.Stderr, e)
 			}
