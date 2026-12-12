@@ -967,4 +967,19 @@ func TestPackageImportNavigation(t *testing.T) {
 			t.Fatalf("bad edits: %+v", edit)
 		}
 	}
+
+	write("src/values.anm", "def value() -> int:\n    return 42\n")
+	collision := "import myproj.values as answer\n\ndef answer() -> int:\n    return answer.value()\n"
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: lib, Version: 1, Text: collision}})
+	tc.readDiagnostics()
+	var renamed WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: TextDocumentIdentifier{URI: lib}, Position: Position{Line: 2, Character: 5}, NewName: "get_answer"}).Result, &renamed)
+	if len(renamed.Changes[lib]) != 1 || renamed.Changes[lib][0].Range.Start.Line != 2 || len(renamed.Changes[caller]) != 1 || len(renamed.Changes[closed]) != 1 {
+		t.Fatalf("function rename should leave the import alias untouched: %+v", renamed)
+	}
+	var aliases []Location
+	decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: TextDocumentIdentifier{URI: lib}, Position: Position{Line: 3, Character: 12}, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &aliases)
+	if len(aliases) != 2 || aliases[0].Range.Start.Line != 0 || aliases[1].Range.Start.Line != 3 {
+		t.Fatalf("alias references included function: %+v", aliases)
+	}
 }

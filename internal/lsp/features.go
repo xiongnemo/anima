@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf16"
@@ -1147,6 +1148,7 @@ type posSpan struct {
 
 type identSearchOpts struct {
 	includeAliasDecl bool
+	aliasOnly        bool
 	minLine1         int
 	maxLine1         int
 	skipMemberAccess bool      // skip `.ident`
@@ -1226,6 +1228,9 @@ func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDep
 	}
 	if opts.skipMemberAccess && idx > 0 && toks[idx-1].Kind == lexer.TokDot {
 		return false
+	}
+	if opts.aliasOnly {
+		return (idx > 0 && toks[idx-1].Kind == lexer.TokAs) || (idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokDot)
 	}
 	if opts.skipNamedArg && parenDepth > 0 && idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokAssign {
 		return false
@@ -1982,16 +1987,28 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []posSpan {
 	return spans
 }
 
-func aliasSearch(snap *docSnapshot, word string, pos Position, include bool) (identSearchOpts, bool) {
-	if _, ok := snap.Imports[word]; !ok || isCursorOnMemberAccess(snap.Lines, pos) {
-		return identSearchOpts{}, false
+func aliasRanges(snap *docSnapshot, word string) []Range {
+	if _, ok := snap.Imports[word]; !ok {
+		return nil
 	}
-	opts := identSearchOpts{skipMemberAccess: true, includeAliasDecl: include, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
+	opts := identSearchOpts{skipMemberAccess: true, aliasOnly: true, includeAliasDecl: true, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
 	// The linked AST has already replaced qualified type names.
 	raw, _ := parser.Parse(snap.Path, snap.Text)
 	opts.typeSpans = collectQualifiedTypeSpans(raw, snap.Path, word, "")
-	col := utf16ColToByte(snap.Lines[pos.Line], pos.Character) + 1
-	return opts, !posInShadowedRanges(pos.Line+1, col, opts.shadowedRanges) || posInShadowedRanges(pos.Line+1, col, opts.typeSpans)
+	return findIdentRangesInSource(snap.Path, snap.Text, word, opts)
+}
+
+func nonAliasRanges(snap *docSnapshot, word string, opts identSearchOpts) []Range {
+	ranges := findIdentRangesInSource(snap.Path, snap.Text, word, opts)
+	aliases := aliasRanges(snap, word)
+	if len(aliases) == 0 {
+		return ranges
+	}
+	exclude := make(map[Range]bool, len(aliases))
+	for _, r := range aliases {
+		exclude[r] = true
+	}
+	return slices.DeleteFunc(ranges, func(r Range) bool { return exclude[r] })
 }
 
 func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []DocumentHighlight {
@@ -1999,14 +2016,12 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 	if snap == nil {
 		return nil
 	}
-	word, _, ok := wordRangeAt(snap.Lines, params.Position)
+	word, cursor, ok := wordRangeAt(snap.Lines, params.Position)
 	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
 	opts := identSearchOpts{skipMemberAccess: true}
-	if alias, ok := aliasSearch(snap, word, params.Position, true); ok {
-		opts = alias
-	} else if isCursorOnMemberAccess(snap.Lines, params.Position) {
+	if isCursorOnMemberAccess(snap.Lines, params.Position) {
 		opts.skipMemberAccess = false
 	} else if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 		if _, isLocal := sc.Bindings[word]; isLocal {
@@ -2018,7 +2033,10 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 		opts.skipNamedArg = true
 		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
 	}
-	ranges := findIdentRangesInSource(snap.Path, snap.Text, word, opts)
+	ranges := aliasRanges(snap, word)
+	if !slices.Contains(ranges, cursor) {
+		ranges = nonAliasRanges(snap, word, opts)
+	}
 	out := make([]DocumentHighlight, 0, len(ranges))
 	for _, r := range ranges {
 		out = append(out, DocumentHighlight{Range: r, Kind: 1})
@@ -2028,7 +2046,7 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 
 func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Location {
 	var locs []Location
-	ownRanges := findIdentRangesInSource(declSnap.Path, declSnap.Text, word, identSearchOpts{
+	ownRanges := nonAliasRanges(declSnap, word, identSearchOpts{
 		skipMemberAccess: true,
 		skipNamedArg:     true,
 		shadowedRanges:   shadowedLineSpansForTopLevel(declSnap, word),
@@ -2141,16 +2159,19 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	if snap == nil {
 		return nil
 	}
-	word, _, ok := wordRangeAt(snap.Lines, params.Position)
+	word, cursor, ok := wordRangeAt(snap.Lines, params.Position)
 	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
 
 	prefix, onMember := memberPrefixBeforeCursor(snap.Lines, params.Position)
 
-	if opts, ok := aliasSearch(snap, word, params.Position, params.Context.IncludeDeclaration); ok {
+	if aliases := aliasRanges(snap, word); slices.Contains(aliases, cursor) {
 		var locs []Location
-		for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, opts) {
+		for _, r := range aliases {
+			if !params.Context.IncludeDeclaration && r.Start.Line+1 == snap.Imports[word].Span.Line {
+				continue
+			}
 			locs = append(locs, Location{URI: snap.URI, Range: r})
 		}
 		return locs
@@ -2169,7 +2190,7 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	if !onMember {
 		if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 			if _, isLocal := sc.Bindings[word]; isLocal {
-				ranges := findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{
+				ranges := nonAliasRanges(snap, word, identSearchOpts{
 					minLine1:         sc.StartLine,
 					maxLine1:         sc.EndLine,
 					skipMemberAccess: true,
@@ -2212,6 +2233,9 @@ func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string
 		if imp.Span.Line == pos.Line+1 {
 			return false
 		}
+	}
+	if _, cursor, ok := wordRangeAt(snap.Lines, pos); ok && slices.Contains(aliasRanges(snap, word), cursor) {
+		return false
 	}
 	if prefix, member := memberPrefixBeforeCursor(snap.Lines, pos); member {
 		target := s.importedSymbol(snap, pos, prefix, word)
