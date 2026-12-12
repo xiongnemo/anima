@@ -1154,7 +1154,7 @@ type identSearchOpts struct {
 	skipMemberAccess bool      // skip `.ident`
 	skipNamedArg     bool      // skip `ident = ...` inside `(...)`
 	requireAlias     string    // only match `<alias>.ident`
-	typeSpans        []posSpan // AST-derived qualified type-annotation spans (never shadowed by value locals)
+	includeTypes     bool      // type names are not shadowed by value bindings
 	shadowedRanges   []posSpan // skip occurrences inside these 1-based posSpans
 }
 
@@ -1446,6 +1446,8 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 						shadows = lambdaShadowSpans(exprToks, binding, true)
 					}
 					pDepth := 0
+					outerShadow := posInShadowedRanges(line0+1, fstrByteStart+1, opts.shadowedRanges)
+					types := opts.typeSpans(exprToks, ident, true)
 					for k, et := range exprToks {
 						switch et.Kind {
 						case lexer.TokLParen:
@@ -1455,7 +1457,10 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 								pDepth--
 							}
 						}
-						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) || posInShadowedRanges(et.Span.Line, et.Span.Col, shadows) {
+						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) {
+							continue
+						}
+						if (outerShadow || posInShadowedRanges(et.Span.Line, et.Span.Col, shadows)) && !types[et.Span] {
 							continue
 						}
 						if et.Span.Line < 1 || et.Span.Line > len(exprLineStarts) {
@@ -1491,127 +1496,21 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 	return out
 }
 
-func collectTypeExprSpans(te ast.TypeExpr, qualName string, dotIdx int, out *[]posSpan) {
-	if te == nil {
-		return
-	}
-	record := func(name string, sp ast.Span) {
-		if sp.Line <= 0 || sp.Col <= 0 {
-			return
-		}
-		if dotIdx < 0 {
-			if strings.HasPrefix(name, qualName) {
-				*out = append(*out, posSpan{startLine: sp.Line, endLine: sp.Line, startCol: sp.Col, endCol: sp.Col + len(qualName) - 2})
-			}
-		} else if name == qualName {
-			*out = append(*out, posSpan{startLine: sp.Line, endLine: sp.Line, startCol: sp.Col + dotIdx + 1, endCol: sp.Col + len(name) - 1})
-		}
-	}
-	switch t := te.(type) {
-	case *ast.SimpleType:
-		record(t.Name, t.Span)
-	case *ast.GenericType:
-		record(t.Name, t.Span)
-		for _, a := range t.Args {
-			collectTypeExprSpans(a, qualName, dotIdx, out)
-		}
-	case *ast.FuncType:
-		for _, p := range t.Params {
-			collectTypeExprSpans(p, qualName, dotIdx, out)
-		}
-		collectTypeExprSpans(t.ReturnType, qualName, dotIdx, out)
-	}
-}
-
-func collectTypeSpansInStmts(stmts []ast.Stmt, qualName string, dotIdx int, out *[]posSpan) {
-	for _, st := range stmts {
-		switch s := st.(type) {
-		case *ast.LetAssignStmt:
-			collectTypeExprSpans(s.TypeAnno, qualName, dotIdx, out)
-		case *ast.ForStmt:
-			collectTypeSpansInStmts(s.Body, qualName, dotIdx, out)
-		case *ast.WhileStmt:
-			collectTypeSpansInStmts(s.Body, qualName, dotIdx, out)
-		case *ast.IfStmt:
-			for _, br := range s.Branches {
-				collectTypeSpansInStmts(br.Body, qualName, dotIdx, out)
-			}
-			collectTypeSpansInStmts(s.Else, qualName, dotIdx, out)
-		case *ast.MatchStmt:
-			for _, arm := range s.Arms {
-				collectTypeSpansInStmts(arm.Body, qualName, dotIdx, out)
-			}
-		}
-	}
-}
-
-// collectQualifiedTypeSpans walks the parsed AST to find exact 1-based spans of
-// `<alias>.<word>` appearing in type-annotation positions, where value locals never
-// shadow import aliases.
-func collectQualifiedTypeSpans(prog *ast.Program, filePath, alias, word string) []posSpan {
-	if prog == nil || alias == "" {
+// Use source tokens before linking replaces qualified type names. This covers
+// both declaration annotations and generic arguments in arbitrary expressions.
+func (opts identSearchOpts) typeSpans(toks []lexer.Token, word string, expression bool) map[ast.Span]bool {
+	if !opts.includeTypes && !opts.aliasOnly {
 		return nil
 	}
-	qualName := alias + "." + word
-	dotIdx := len(alias)
-	if word == "" {
-		dotIdx = -1
-	} // Select the alias itself, for any qualified type.
-	inFile := func(sp ast.Span) bool {
-		return filePath == "" || sp.File == "" || sameFile(sp.File, filePath)
-	}
-	var out []posSpan
-	for _, d := range prog.Decls {
-		if !inFile(d.GetSpan()) {
-			continue
+	out := make(map[ast.Span]bool)
+	visitor := parser.SourceVisitor{TypeName: func(first, last lexer.Token) {
+		if opts.aliasOnly && first.Text == word && first.Span != last.Span {
+			out[first.Span] = true
+		} else if last.Text == word && (opts.requireAlias == "" || first.Text == opts.requireAlias) {
+			out[last.Span] = true
 		}
-		switch decl := d.(type) {
-		case *ast.FuncDecl:
-			for _, p := range decl.Params {
-				collectTypeExprSpans(p.Type, qualName, dotIdx, &out)
-			}
-			collectTypeExprSpans(decl.ReturnType, qualName, dotIdx, &out)
-			collectTypeSpansInStmts(decl.Body, qualName, dotIdx, &out)
-		case *ast.EntityDecl:
-			for _, f := range decl.Fields {
-				collectTypeExprSpans(f.Type, qualName, dotIdx, &out)
-			}
-		case *ast.TypeDecl:
-			collectTypeExprSpans(decl.Alias, qualName, dotIdx, &out)
-			for _, v := range decl.Variants {
-				for _, f := range v.Fields {
-					collectTypeExprSpans(f.Type, qualName, dotIdx, &out)
-				}
-			}
-		case *ast.PortDecl:
-			for _, m := range decl.Externs {
-				for _, p := range m.Params {
-					collectTypeExprSpans(p.Type, qualName, dotIdx, &out)
-				}
-				collectTypeExprSpans(m.ReturnType, qualName, dotIdx, &out)
-			}
-		case *ast.WorkflowDecl:
-			for _, p := range decl.Params {
-				collectTypeExprSpans(p.Type, qualName, dotIdx, &out)
-			}
-			collectTypeExprSpans(decl.ReturnType, qualName, dotIdx, &out)
-		case *ast.MachineDecl:
-			for _, cv := range decl.ControlVars {
-				collectTypeExprSpans(cv.Type, qualName, dotIdx, &out)
-			}
-		case *ast.ProtocolDecl:
-			for _, r := range decl.Roles {
-				for _, sv := range r.States {
-					collectTypeExprSpans(sv.Type, qualName, dotIdx, &out)
-				}
-			}
-			for _, m := range decl.Messages {
-				for _, f := range m.Fields {
-					collectTypeExprSpans(f.Type, qualName, dotIdx, &out)
-				}
-			}
-		}
-	}
+	}}
+	visitor.Visit(toks, expression)
 	return out
 }
 
@@ -1621,6 +1520,7 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		return nil
 	}
 	lines := strings.Split(src, "\n")
+	types := opts.typeSpans(toks, ident, false)
 	var out []Range
 	parenDepth := 0
 	importLine := 0
@@ -1658,19 +1558,14 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		}
 		rawLine := lines[line0]
 		if tok.Kind == lexer.TokFStr {
-			if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
-				continue
-			}
 			out = append(out, findIdentRangesInFStr(filePath, lines, line0, tok.Span.Col-1, ident, opts)...)
 			continue
 		}
 		if !tokenMatchesIdentFilter(toks, i, ident, parenDepth, opts) {
 			continue
 		}
-		if len(opts.shadowedRanges) > 0 && posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) {
-			if !posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.typeSpans) {
-				continue
-			}
+		if posInShadowedRanges(tok.Span.Line, tok.Span.Col, opts.shadowedRanges) && !types[tok.Span] {
+			continue
 		}
 		byteStart := tok.Span.Col - 1
 		byteEnd := byteStart + len(ident)
@@ -2086,9 +1981,6 @@ func aliasRanges(snap *docSnapshot, word string) []Range {
 		return nil
 	}
 	opts := identSearchOpts{skipMemberAccess: true, aliasOnly: true, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
-	// The linked AST has already replaced qualified type names.
-	raw, _ := parser.Parse(snap.Path, snap.Text)
-	opts.typeSpans = collectQualifiedTypeSpans(raw, snap.Path, word, "")
 	return findIdentRangesInSource(snap.Path, snap.Text, word, opts)
 }
 
@@ -2142,7 +2034,10 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 
 func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Location {
 	var locs []Location
+	sym, ok := declSnap.Symbols[word]
+	declIsType := ok && sym.Kind != SymbolKindFunction
 	ownRanges := nonAliasRanges(declSnap, word, identSearchOpts{
+		includeTypes:     declIsType,
 		outerBinding:     true,
 		skipMemberAccess: true,
 		skipNamedArg:     true,
@@ -2165,25 +2060,12 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 	rootURI := s.rootURI
 	s.mu.Unlock()
 
-	declIsType := false
-	if sym, ok := declSnap.Symbols[word]; ok && sym.Kind != SymbolKindFunction {
-		declIsType = true
-	}
-
 	addCaller := func(doc *docSnapshot) {
 		for alias, imp := range doc.Imports {
 			if !imp.IsLocal || imp.TargetFS == "" || !sameFile(imp.TargetFS, declSnap.Path) {
 				continue
 			}
-			var typeSpans []posSpan
-			if declIsType {
-				typeSpans = collectQualifiedTypeSpans(doc.Program, doc.Path, alias, word)
-			}
-			for _, r := range findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{
-				requireAlias:   alias,
-				typeSpans:      typeSpans,
-				shadowedRanges: shadowedLineSpansForTopLevel(doc, alias),
-			}) {
+			for _, r := range qualifiedReferences(doc, alias, word, declIsType) {
 				locs = append(locs, Location{URI: doc.URI, Range: r})
 			}
 		}
@@ -2233,18 +2115,26 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 	return locs
 }
 
+func qualifiedReferences(doc *docSnapshot, alias, word string, includeTypes bool) []Range {
+	return findIdentRangesInSource(doc.Path, doc.Text, word, identSearchOpts{
+		requireAlias:   alias,
+		includeTypes:   includeTypes,
+		shadowedRanges: shadowedLineSpansForTopLevel(doc, alias),
+	})
+}
+
 func (s *Server) importedSymbol(snap *docSnapshot, pos Position, prefix, word string) *docSnapshot {
 	imp, ok := snap.Imports[prefix]
 	if !ok || !imp.IsLocal || imp.TargetFS == "" {
 		return nil
 	}
-	col1 := utf16ColToByte(snap.Lines[pos.Line], pos.Character) + 1
-	if posInShadowedRanges(pos.Line+1, col1, shadowedLineSpansForTopLevel(snap, prefix)) {
+	_, cursor, ok := wordRangeAt(snap.Lines, pos)
+	if !ok {
 		return nil
 	}
 	target := s.getImportedDoc(imp.TargetFS)
 	if target != nil {
-		if _, ok := target.Symbols[word]; ok {
+		if sym, ok := target.Symbols[word]; ok && slices.Contains(qualifiedReferences(snap, prefix, word, sym.Kind != SymbolKindFunction), cursor) {
 			return target
 		}
 	}

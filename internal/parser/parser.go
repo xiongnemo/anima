@@ -30,7 +30,8 @@ type Parser struct {
 // SourceVisitor exposes original token positions to editor tools before
 // rewriting. Interpolations have their own coordinates and are visited separately.
 type SourceVisitor struct {
-	Lambda func(params []string, first, last lexer.Token)
+	Lambda   func(params []string, first, last lexer.Token)
+	TypeName func(first, last lexer.Token)
 }
 
 // Visit parses a lexer stream as a file or an f-string interpolation. In an
@@ -413,6 +414,9 @@ func (p *Parser) parseTypeExpr() (ast.TypeExpr, error) {
 			return nil, err
 		}
 		fullName += "." + part.Text
+	}
+	if p.visitor != nil && p.visitor.TypeName != nil {
+		p.visitor.TypeName(nameTok, p.toks[p.pos-1])
 	}
 
 	if fullName == "int" && p.match(lexer.TokLBracket) {

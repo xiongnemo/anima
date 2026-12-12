@@ -645,6 +645,11 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
     match opt:
         Some(v) -> return tl.Item + v
         None -> return m[k]
+
+def generic_args(items: list[Holder]) -> int:
+    xs = items |> map(tl => make[tl.Item](tl.Item))
+    ys = items |> map(tl => f"{make[tl.Item](tl.Item)}")
+    return len(xs) + len(ys)
 `
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: typeUseURI, LanguageID: "anima", Version: 1, Text: typeUseSrc},
@@ -653,8 +658,8 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
 	for _, pos := range []Position{{Line: 0, Character: 26}, {Line: 6, Character: 11}} {
 		var aliasRefs []Location
 		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: TextDocumentIdentifier{URI: typeUseURI}, Position: pos, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &aliasRefs)
-		if len(aliasRefs) != 7 {
-			t.Fatalf("expected alias and six type references, got %+v", aliasRefs)
+		if len(aliasRefs) != 9 {
+			t.Fatalf("expected alias and eight type references, got %+v", aliasRefs)
 		}
 	}
 	typeRen := tc.call("textDocument/rename", RenameParams{
@@ -664,8 +669,21 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
 	})
 	var typeEdit WorkspaceEdit
 	decodeResult(t, typeRen.Result, &typeEdit)
-	if len(typeEdit.Changes[typeUseURI]) != 6 {
-		t.Fatalf("expected 6 type-annotation edits in typeuse.anm (param + fn return + def return + local + map value + inline match local, excluding map literal & match expr fields), got %+v", typeEdit.Changes[typeUseURI])
+	if len(typeEdit.Changes[typeUseURI]) != 8 {
+		t.Fatalf("expected 6 annotations and 2 generic type arguments, got %+v", typeEdit.Changes[typeUseURI])
+	}
+	for _, edit := range typeEdit.Changes[typeUseURI][6:] {
+		line := strings.Split(typeUseSrc, "\n")[edit.Range.Start.Line]
+		if !strings.HasPrefix(line[edit.Range.Start.Character:], "Item]") {
+			t.Fatalf("edited field instead of type argument: %+v", edit)
+		}
+		var fromArg WorkspaceEdit
+		decodeResult(t, tc.call("textDocument/rename", RenameParams{
+			TextDocument: TextDocumentIdentifier{URI: typeUseURI}, Position: edit.Range.Start, NewName: "Entry",
+		}).Result, &fromArg)
+		if len(fromArg.Changes[typeUseURI]) != 8 || len(fromArg.Changes[typeLibURI]) != 1 {
+			t.Fatalf("rename from generic argument: %+v", fromArg)
+		}
 	}
 
 	// 9. Inline match arm binding a top-level function name must NOT hide calls in sibling match arms.
