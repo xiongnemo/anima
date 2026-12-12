@@ -1147,6 +1147,7 @@ type posSpan struct {
 }
 
 type identSearchOpts struct {
+	outerBinding     bool // a declaration outside the interpolation
 	aliasOnly        bool
 	minLine1         int
 	maxLine1         int
@@ -1436,11 +1437,14 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 					}
 				}
 				if exprToks, err := lexer.Lex(filePath, exprSrc); err == nil {
-					binding := opts.requireAlias
-					if binding == "" {
-						binding = ident
+					var shadows []posSpan
+					if opts.outerBinding || opts.aliasOnly || opts.requireAlias != "" {
+						binding := opts.requireAlias
+						if binding == "" {
+							binding = ident
+						}
+						shadows = lambdaShadowSpans(exprToks, binding, true)
 					}
-					shadows := lambdaShadowSpans(exprToks, binding, true)
 					pDepth := 0
 					for k, et := range exprToks {
 						switch et.Kind {
@@ -2118,8 +2122,10 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 			opts.minLine1 = sc.StartLine
 			opts.maxLine1 = sc.EndLine
 			opts.skipNamedArg = true
+			opts.outerBinding = true
 		}
 	} else if _, isTop := snap.Symbols[word]; isTop {
+		opts.outerBinding = true
 		opts.skipNamedArg = true
 		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
 	}
@@ -2137,6 +2143,7 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Location {
 	var locs []Location
 	ownRanges := nonAliasRanges(declSnap, word, identSearchOpts{
+		outerBinding:     true,
 		skipMemberAccess: true,
 		skipNamedArg:     true,
 		shadowedRanges:   shadowedLineSpansForTopLevel(declSnap, word),
@@ -2281,6 +2288,7 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 		if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 			if _, isLocal := sc.Bindings[word]; isLocal {
 				ranges := nonAliasRanges(snap, word, identSearchOpts{
+					outerBinding:     true,
 					minLine1:         sc.StartLine,
 					maxLine1:         sc.EndLine,
 					skipMemberAccess: true,

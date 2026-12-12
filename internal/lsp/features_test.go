@@ -904,6 +904,18 @@ def main() -> int:
 	}
 }
 
+func TestLambdaReferencesInInterpolation(t *testing.T) {
+	src := `def show(xs: list[int]) -> str:
+    return f"{xs |> map(q => q + 1)}"
+`
+	if refs := findIdentRangesInSource("show.anm", src, "q", identSearchOpts{}); len(refs) != 2 {
+		t.Fatalf("lambda references: %v", refs)
+	}
+	if refs := findIdentRangesInSource("show.anm", src, "q", identSearchOpts{outerBinding: true}); len(refs) != 0 {
+		t.Fatalf("outer rename included lambda references: %v", refs)
+	}
+}
+
 func TestQuantifierDomainIsNotLambdaParameter(t *testing.T) {
 	src := `entity Perm:
     code: str
