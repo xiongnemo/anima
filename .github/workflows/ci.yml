@@ -41,7 +41,8 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run full test suite with race detector
-        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 30m ./...
+        # The tests package compiles all self-hosted stages serially.
+        run: ANIMA_REQUIRE_NETNS=1 go test -v -race -short -timeout 45m ./...
 
       - name: AnimaSMT property tests and Z3 differential test
         run: ANIMA_REQUIRE_Z3=1 go test -v ./internal/verify/smt
