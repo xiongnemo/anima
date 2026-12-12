@@ -458,7 +458,11 @@ func ensureGitDep(cacheDir string, spec DepSpec, pin string, allowFetch bool) (s
 // and anima.toml inside dir, skipping .git, .anima, and build directories.
 func ComputeDirChecksum(dir string) (string, error) {
 	var files []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -468,6 +472,15 @@ func ComputeDirChecksum(dir string) (string, error) {
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			st, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if st.IsDir() {
+				return fmt.Errorf("cannot checksum nested directory symlink %s", path)
+			}
 		}
 		if strings.HasSuffix(d.Name(), ".anm") || d.Name() == ManifestFile {
 			rel, err := filepath.Rel(dir, path)

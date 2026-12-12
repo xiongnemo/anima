@@ -367,3 +367,26 @@ func TestCircularDependencyRejected(t *testing.T) {
 		t.Fatalf("expected circular dependency error, got: %v", err)
 	}
 }
+
+func TestChecksumSymlinkRoot(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	link := filepath.Join(root, "linked")
+	if err := os.Mkdir(lib, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(lib, link); err != nil {
+		t.Skip(err)
+	}
+	before, err := pkg.ComputeDirChecksum(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, "lib.anm"), []byte("# changed"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	after, err := pkg.ComputeDirChecksum(link)
+	if err != nil || before == after {
+		t.Fatalf("missed symlink change: %v", err)
+	}
+}
