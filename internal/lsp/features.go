@@ -2248,26 +2248,14 @@ func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string
 	return isTop
 }
 
-func (s *Server) handlePrepareRename(params TextDocumentPositionParams) *PrepareRenameResult {
+func (s *Server) renameTargets(params TextDocumentPositionParams) (*PrepareRenameResult, []Location) {
 	snap := s.getDoc(params.TextDocument.URI)
 	if snap == nil {
-		return nil
+		return nil, nil
 	}
 	word, rng, ok := wordRangeAt(snap.Lines, params.Position)
 	if !ok || !s.isSafeRenameTarget(snap, params.Position, word) {
-		return nil
-	}
-	return &PrepareRenameResult{Range: rng, Placeholder: word}
-}
-
-func (s *Server) handleRename(params RenameParams) *WorkspaceEdit {
-	snap := s.getDoc(params.TextDocument.URI)
-	if snap == nil || !isValidIdent(params.NewName) || isKeyword(params.NewName) {
-		return nil
-	}
-	word, _, ok := wordRangeAt(snap.Lines, params.Position)
-	if !ok || !s.isSafeRenameTarget(snap, params.Position, word) {
-		return nil
+		return nil, nil
 	}
 	locs := s.handleReferences(ReferenceParams{
 		TextDocument: params.TextDocument,
@@ -2275,17 +2263,34 @@ func (s *Server) handleRename(params RenameParams) *WorkspaceEdit {
 		Context:      ReferenceContext{IncludeDeclaration: true},
 	})
 	if len(locs) == 0 {
+		return nil, nil
+	}
+	// Cached scopes are useful for completion, but unsafe for edits.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, loc := range locs {
+		if doc := s.docs[loc.URI]; doc != nil && doc.ParseFailed {
+			return nil, nil
+		}
+	}
+	return &PrepareRenameResult{Range: rng, Placeholder: word}, locs
+}
+
+func (s *Server) handlePrepareRename(params TextDocumentPositionParams) *PrepareRenameResult {
+	target, _ := s.renameTargets(params)
+	return target
+}
+
+func (s *Server) handleRename(params RenameParams) *WorkspaceEdit {
+	if !isValidIdent(params.NewName) || isKeyword(params.NewName) {
+		return nil
+	}
+	_, locs := s.renameTargets(TextDocumentPositionParams{TextDocument: params.TextDocument, Position: params.Position})
+	if len(locs) == 0 {
 		return nil
 	}
 	changes := map[string][]TextEdit{}
 	for _, loc := range locs {
-		// Cached scopes are useful for completion, but unsafe for edits.
-		// Reject the entire rename rather than partially changing callers.
-		if _, seen := changes[loc.URI]; !seen {
-			if doc := s.getDoc(loc.URI); doc != nil && doc.ParseFailed {
-				return nil
-			}
-		}
 		changes[loc.URI] = append(changes[loc.URI], TextEdit{
 			Range:   loc.Range,
 			NewText: params.NewName,

@@ -1054,12 +1054,21 @@ def read(items: list[Item]) -> int:
 		tc.readDiagnostics()
 	}
 	change(2, strings.Replace(string(shadowSrc), "    xs =", "    pending =\n    xs =", 1))
+	var prepared *PrepareRenameResult
+	decodeResult(t, tc.call("textDocument/prepareRename", p).Result, &prepared)
+	if prepared != nil {
+		t.Fatalf("offered rename with stale caller scopes: %+v", prepared)
+	}
 	var unsafeEdit *WorkspaceEdit
 	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &unsafeEdit)
 	if unsafeEdit != nil {
 		t.Fatalf("rename used stale scopes after a parse error: %+v", unsafeEdit)
 	}
 	change(3, string(shadowSrc))
+	decodeResult(t, tc.call("textDocument/prepareRename", p).Result, &prepared)
+	if prepared == nil || prepared.Placeholder != "answer" {
+		t.Fatalf("rename still blocked after caller was repaired: %+v", prepared)
+	}
 
 	write("src/values.anm", "def value() -> int:\n    return 42\n")
 	collision := "import myproj.values as answer\n\ndef answer() -> int:\n    return answer.value()\n"
