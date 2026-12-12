@@ -1040,6 +1040,26 @@ def read(items: list[Item]) -> int:
 	if edit.Changes[shadow][0].Range.Start.Line != 6 {
 		t.Fatalf("renamed a lambda parameter's field: %+v", edit)
 	}
+	shadowSrc, err := os.ReadFile(URIToPath(shadow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: shadow, Version: 1, Text: string(shadowSrc)}})
+	tc.readDiagnostics()
+	change := func(version int, text string) {
+		tc.notify("textDocument/didChange", DidChangeTextDocumentParams{
+			TextDocument:   VersionedTextDocumentIdentifier{URI: shadow, Version: version},
+			ContentChanges: []TextDocumentContentChangeEvent{{Text: text}},
+		})
+		tc.readDiagnostics()
+	}
+	change(2, strings.Replace(string(shadowSrc), "    xs =", "    pending =\n    xs =", 1))
+	var unsafeEdit *WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &unsafeEdit)
+	if unsafeEdit != nil {
+		t.Fatalf("rename used stale scopes after a parse error: %+v", unsafeEdit)
+	}
+	change(3, string(shadowSrc))
 
 	write("src/values.anm", "def value() -> int:\n    return 42\n")
 	collision := "import myproj.values as answer\n\ndef answer() -> int:\n    return answer.value()\n"

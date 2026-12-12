@@ -2214,7 +2214,7 @@ func inPackageCache(path string) bool {
 }
 
 func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string) bool {
-	if snap == nil || word == "" || isKeyword(word) || inPackageCache(snap.Path) {
+	if snap == nil || snap.ParseFailed || word == "" || isKeyword(word) || inPackageCache(snap.Path) {
 		return false
 	}
 	for _, imp := range snap.Imports {
@@ -2279,6 +2279,13 @@ func (s *Server) handleRename(params RenameParams) *WorkspaceEdit {
 	}
 	changes := map[string][]TextEdit{}
 	for _, loc := range locs {
+		// Cached scopes are useful for completion, but unsafe for edits.
+		// Reject the entire rename rather than partially changing callers.
+		if _, seen := changes[loc.URI]; !seen {
+			if doc := s.getDoc(loc.URI); doc != nil && doc.ParseFailed {
+				return nil
+			}
+		}
 		changes[loc.URI] = append(changes[loc.URI], TextEdit{
 			Range:   loc.Range,
 			NewText: params.NewName,
