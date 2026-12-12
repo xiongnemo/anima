@@ -650,6 +650,13 @@ def field_not_type(tl: Holder, opt: Option[int], k: str) -> int:
 		TextDocument: TextDocumentItem{URI: typeUseURI, LanguageID: "anima", Version: 1, Text: typeUseSrc},
 	})
 	_ = tc.readDiagnostics()
+	for _, pos := range []Position{{Line: 0, Character: 26}, {Line: 6, Character: 11}} {
+		var aliasRefs []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: TextDocumentIdentifier{URI: typeUseURI}, Position: pos, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &aliasRefs)
+		if len(aliasRefs) != 7 {
+			t.Fatalf("expected alias and six type references, got %+v", aliasRefs)
+		}
+	}
 	typeRen := tc.call("textDocument/rename", RenameParams{
 		TextDocument: TextDocumentIdentifier{URI: typeLibURI},
 		Position:     Position{Line: 0, Character: 8},

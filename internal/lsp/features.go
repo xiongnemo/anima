@@ -13,6 +13,7 @@ import (
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lexer"
+	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/pkg"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
@@ -1446,25 +1447,23 @@ func collectTypeExprSpans(te ast.TypeExpr, qualName string, dotIdx int, out *[]p
 	if te == nil {
 		return
 	}
+	record := func(name string, sp ast.Span) {
+		if sp.Line <= 0 || sp.Col <= 0 {
+			return
+		}
+		if dotIdx < 0 {
+			if strings.HasPrefix(name, qualName) {
+				*out = append(*out, posSpan{startLine: sp.Line, endLine: sp.Line, startCol: sp.Col, endCol: sp.Col + len(qualName) - 2})
+			}
+		} else if name == qualName {
+			*out = append(*out, posSpan{startLine: sp.Line, endLine: sp.Line, startCol: sp.Col + dotIdx + 1, endCol: sp.Col + len(name) - 1})
+		}
+	}
 	switch t := te.(type) {
 	case *ast.SimpleType:
-		if t.Name == qualName && t.Span.Line > 0 && t.Span.Col > 0 {
-			*out = append(*out, posSpan{
-				startLine: t.Span.Line,
-				startCol:  t.Span.Col + dotIdx + 1,
-				endLine:   t.Span.Line,
-				endCol:    t.Span.Col + len(qualName) - 1,
-			})
-		}
+		record(t.Name, t.Span)
 	case *ast.GenericType:
-		if t.Name == qualName && t.Span.Line > 0 && t.Span.Col > 0 {
-			*out = append(*out, posSpan{
-				startLine: t.Span.Line,
-				startCol:  t.Span.Col + dotIdx + 1,
-				endLine:   t.Span.Line,
-				endCol:    t.Span.Col + len(qualName) - 1,
-			})
-		}
+		record(t.Name, t.Span)
 		for _, a := range t.Args {
 			collectTypeExprSpans(a, qualName, dotIdx, out)
 		}
@@ -1502,11 +1501,14 @@ func collectTypeSpansInStmts(stmts []ast.Stmt, qualName string, dotIdx int, out 
 // `<alias>.<word>` appearing in type-annotation positions, where value locals never
 // shadow import aliases.
 func collectQualifiedTypeSpans(prog *ast.Program, filePath, alias, word string) []posSpan {
-	if prog == nil || alias == "" || word == "" {
+	if prog == nil || alias == "" {
 		return nil
 	}
 	qualName := alias + "." + word
 	dotIdx := len(alias)
+	if word == "" {
+		dotIdx = -1
+	} // Select the alias itself, for any qualified type.
 	inFile := func(sp ast.Span) bool {
 		return filePath == "" || sp.File == "" || sameFile(sp.File, filePath)
 	}
@@ -1980,6 +1982,18 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []posSpan {
 	return spans
 }
 
+func aliasSearch(snap *docSnapshot, word string, pos Position, include bool) (identSearchOpts, bool) {
+	if _, ok := snap.Imports[word]; !ok || isCursorOnMemberAccess(snap.Lines, pos) {
+		return identSearchOpts{}, false
+	}
+	opts := identSearchOpts{skipMemberAccess: true, includeAliasDecl: include, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
+	// The linked AST has already replaced qualified type names.
+	raw, _ := parser.Parse(snap.Path, snap.Text)
+	opts.typeSpans = collectQualifiedTypeSpans(raw, snap.Path, word, "")
+	col := utf16ColToByte(snap.Lines[pos.Line], pos.Character) + 1
+	return opts, !posInShadowedRanges(pos.Line+1, col, opts.shadowedRanges) || posInShadowedRanges(pos.Line+1, col, opts.typeSpans)
+}
+
 func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []DocumentHighlight {
 	snap := s.getDoc(params.TextDocument.URI)
 	if snap == nil {
@@ -1989,11 +2003,11 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 	if !ok || word == "" || isKeyword(word) {
 		return nil
 	}
-	_, alias := snap.Imports[word]
-	opts := identSearchOpts{skipMemberAccess: true, includeAliasDecl: alias}
-	if isCursorOnMemberAccess(snap.Lines, params.Position) {
+	opts := identSearchOpts{skipMemberAccess: true}
+	if alias, ok := aliasSearch(snap, word, params.Position, true); ok {
+		opts = alias
+	} else if isCursorOnMemberAccess(snap.Lines, params.Position) {
 		opts.skipMemberAccess = false
-		opts.includeAliasDecl = false
 	} else if sc := findScopeAtLine(snap, params.Position.Line+1); sc != nil {
 		if _, isLocal := sc.Bindings[word]; isLocal {
 			opts.minLine1 = sc.StartLine
@@ -2134,6 +2148,14 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 
 	prefix, onMember := memberPrefixBeforeCursor(snap.Lines, params.Position)
 
+	if opts, ok := aliasSearch(snap, word, params.Position, params.Context.IncludeDeclaration); ok {
+		var locs []Location
+		for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, opts) {
+			locs = append(locs, Location{URI: snap.URI, Range: r})
+		}
+		return locs
+	}
+
 	// 0. Qualified reference to a local imported module (`alias.sym`): resolve the
 	// declaring module and return all references across the declaring file and all callers,
 	// unless `alias` is shadowed by a local variable/parameter at the cursor line.
@@ -2172,13 +2194,7 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 
 	// 3. Fallback: references within current document only.
 	var locs []Location
-	_, alias := snap.Imports[word]
-	opts := identSearchOpts{includeAliasDecl: alias && !onMember && params.Context.IncludeDeclaration}
-	if alias && !onMember {
-		opts.skipMemberAccess = true
-		opts.shadowedRanges = shadowedLineSpansForTopLevel(snap, word)
-	}
-	for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, opts) {
+	for _, r := range findIdentRangesInSource(snap.Path, snap.Text, word, identSearchOpts{}) {
 		locs = append(locs, Location{URI: snap.URI, Range: r})
 	}
 	return locs
