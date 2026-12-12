@@ -276,6 +276,21 @@ def main() -> int:
 	if err != nil {
 		t.Fatal(err)
 	}
+	legacy := strings.Replace(string(original), filepath.ToSlash(remoteDir), "./../remote_repo", 1)
+	if err := os.WriteFile(appManifest, []byte(legacy), 0644); err != nil {
+		t.Fatal(err)
+	}
+	lf.Packages[0].Source = "git:./../remote_repo#tag=v1.0.0"
+	if err := os.WriteFile(filepath.Join(appDir, "anima.lock"), []byte(pkg.RenderLockfile(lf)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Locked: true}); err != nil {
+		t.Fatal(err)
+	}
+	lf.Packages[0].Source = deps[0].Source
+	if err := os.WriteFile(filepath.Join(appDir, "anima.lock"), []byte(pkg.RenderLockfile(lf)), 0644); err != nil {
+		t.Fatal(err)
+	}
 	conflict := strings.Replace(string(original), filepath.ToSlash(remoteDir), "../remote_repo", 1) + "nested = { path = \"nested\" }\n"
 	if err := os.WriteFile(appManifest, []byte(conflict), 0644); err != nil {
 		t.Fatal(err)

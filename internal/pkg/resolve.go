@@ -108,6 +108,7 @@ func resolveDeps(projectRoot string, allowFetch bool, opts SyncOptions) (map[str
 
 		for _, name := range names {
 			spec := curManifest.Dependencies[name]
+			declaredSource := formatDepSource(spec)
 			// Compare and lock local Git sources relative to a single workspace root.
 			if spec.Git != "" && !filepath.IsAbs(spec.Git) && !strings.Contains(spec.Git, ":") {
 				source, err := filepath.Rel(absRoot, filepath.Join(curRoot, filepath.FromSlash(spec.Git)))
@@ -131,7 +132,9 @@ func resolveDeps(projectRoot string, allowFetch bool, opts SyncOptions) (map[str
 			if !present && (requireEntry || (!allowFetch && spec.Git != "")) {
 				return fmt.Errorf("dependency %q missing from anima.lock; run `anima pkg sync`", name)
 			}
-			if present && locked.Source != formatDepSource(spec) {
+			// v1 locks written before root-relative comparison kept the manifest
+			// spelling (including ./). Keep the pin and verify its contents.
+			if present && locked.Source != formatDepSource(spec) && locked.Source != declaredSource {
 				return fmt.Errorf("dependency %q source changed; run `anima pkg update`", name)
 			}
 			dep, err := resolveOne(absRoot, curRoot, name, spec, locked, allowFetch)
