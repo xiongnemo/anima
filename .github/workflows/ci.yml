@@ -29,6 +29,9 @@ jobs:
       - name: Build single static anima binary
         run: CGO_ENABLED=0 go build -o ./anima ./cmd/anima
 
+      - name: Run both Quick Start paths in each language
+        run: python3 scripts/check_quickstart.py ./anima
+
       - name: Build browser Playground WASM binary
         run: GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o /tmp/anima.wasm ./cmd/anima-wasm
 
