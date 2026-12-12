@@ -137,6 +137,15 @@ def main() -> int:
 	}
 
 	// Loader resolves `import mathlib as m`, SPARK verifies, VM runs
+	if err := os.MkdirAll(filepath.Join(libDir, "build"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(libDir, "build", "generated.anm"), []byte("# ignored"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.LoadSource(mainPath, "import mathlib.build.generated as gen\n"); err == nil || !strings.Contains(err.Error(), "checksum coverage") {
+		t.Fatalf("expected untracked module rejection: %v", err)
+	}
 	prog, err := loader.Load(mainPath)
 	if err != nil {
 		t.Fatalf("loader.Load failed: %v", err)

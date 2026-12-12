@@ -236,11 +236,16 @@ func (r *ImportResolver) Resolve(fromFile, impPath string) (string, bool, error)
 		if dep.LibFile == "" {
 			return "", true, fmt.Errorf("dependency %q at %s has no library file (expected src/lib.anm, lib.anm, or %s.anm)", pkgName, dep.Dir, pkgName)
 		}
-		return dep.LibFile, true, nil
 	}
-	p, ok := resolveSubmodule(dep.Dir, subParts)
+	p := dep.LibFile
+	if len(subParts) > 0 {
+		p, ok = resolveSubmodule(dep.Dir, subParts)
+	}
 	if !ok {
 		return "", true, fmt.Errorf("module %q not found in dependency %q (%s)", impPath, pkgName, dep.Dir)
+	}
+	if !coveredSource(dep.Dir, p) {
+		return "", true, fmt.Errorf("module %q is outside dependency checksum coverage", impPath)
 	}
 	return p, true, nil
 }
@@ -255,6 +260,43 @@ func (r *ImportResolver) contains(root string) bool {
 		}
 	}
 	return false
+}
+
+func excludedDir(name string) bool {
+	return name == ".git" || name == CacheDirName || name == "build" || name == "node_modules"
+}
+
+func within(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func coveredSource(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasSuffix(rel, ".anm") {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if excludedDir(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckImport also checks relative and self imports inside a dependency.
+func (r *ImportResolver) CheckImport(from, target string) error {
+	for _, dep := range r.graph {
+		if within(dep.Dir, from) {
+			for _, dst := range r.graph {
+				if coveredSource(dst.Dir, target) {
+					return nil
+				}
+			}
+			return fmt.Errorf("import %q is outside dependency checksum coverage", target)
+		}
+	}
+	return nil
 }
 
 func resolveSubmodule(pkgDir string, subParts []string) (string, bool) {
@@ -484,7 +526,7 @@ func ComputeDirChecksum(dir string) (string, error) {
 			return err
 		}
 		name := d.Name()
-		if path != dir && (name == ".git" || name == CacheDirName || name == "build" || name == "node_modules") {
+		if path != dir && excludedDir(name) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

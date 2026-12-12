@@ -125,15 +125,20 @@ func ResolveImportPath(fromFile, impPath string) (string, error) {
 }
 
 func (l *linker) resolveImportPath(fromFile, impPath string) (string, error) {
-	if target, handled, err := l.imports.Resolve(fromFile, impPath); handled || err != nil {
-		return target, err
+	target, handled, err := l.imports.Resolve(fromFile, impPath)
+	if err != nil {
+		return "", err
 	}
-	dir := filepath.Dir(fromFile)
-	if strings.HasSuffix(impPath, ".anm") {
-		return filepath.Join(dir, impPath), nil
+	if !handled {
+		if !strings.HasSuffix(impPath, ".anm") {
+			impPath = strings.ReplaceAll(impPath, ".", string(filepath.Separator)) + ".anm"
+		}
+		target = filepath.Join(filepath.Dir(fromFile), impPath)
 	}
-	rel := strings.ReplaceAll(impPath, ".", string(filepath.Separator)) + ".anm"
-	return filepath.Join(dir, rel), nil
+	if err := l.imports.CheckImport(fromFile, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func collectTopLevelSymbols(prog *ast.Program) map[string]bool {
