@@ -904,6 +904,24 @@ def main() -> int:
 	}
 }
 
+func TestGroupedModuleQualifier(t *testing.T) {
+	src := `import "./values.anm"
+def answer() -> int:
+    return ((values)).value()
+def other() -> int:
+    return call(values).value() + obj.values.value()
+`
+	for name, opts := range map[string]identSearchOpts{
+		"values": {aliasOnly: true, skipMemberAccess: true},
+		"value":  {requireAlias: "values"},
+	} {
+		got := findIdentRangesInSource("use.anm", src, name, opts)
+		if len(got) == 0 || got[len(got)-1].Start.Line != 2 || len(got) != map[string]int{"values": 2, "value": 1}[name] {
+			t.Fatalf("%s: unexpected references %+v", name, got)
+		}
+	}
+}
+
 func TestPackageImportNavigation(t *testing.T) {
 	tc, cleanup := newTestServer(t)
 	defer cleanup()

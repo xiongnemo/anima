@@ -1214,22 +1214,57 @@ func posInShadowedRanges(line1, col1 int, ranges []posSpan) bool {
 	return false
 }
 
+// Return the module identifier in `mod.name` or `((mod)).name`, never
+// the argument of `call(mod).name` or a field of `obj.mod.name`.
+func moduleBeforeDot(toks []lexer.Token, dot int) int {
+	if dot <= 0 || dot >= len(toks) || toks[dot].Kind != lexer.TokDot {
+		return -1
+	}
+	id := dot - 1
+	for id >= 0 && toks[id].Kind == lexer.TokRParen {
+		id--
+	}
+	if id < 0 || toks[id].Kind != lexer.TokIdent {
+		return -1
+	}
+	start := id
+	for n := dot - id - 1; n > 0; n-- {
+		start--
+		if start < 0 || toks[start].Kind != lexer.TokLParen {
+			return -1
+		}
+	}
+	if start > 0 {
+		switch toks[start-1].Kind {
+		case lexer.TokDot:
+			return -1
+		case lexer.TokIdent, lexer.TokRParen, lexer.TokRBracket:
+			if start != id {
+				return -1
+			}
+		}
+	}
+	return id
+}
+
 func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDepth int, opts identSearchOpts) bool {
 	tok := toks[idx]
 	if tok.Kind != lexer.TokIdent || tok.Text != ident {
 		return false
 	}
 	if opts.requireAlias != "" {
-		if idx < 2 || (idx >= 3 && toks[idx-3].Kind == lexer.TokDot) || toks[idx-1].Kind != lexer.TokDot || toks[idx-2].Kind != lexer.TokIdent || toks[idx-2].Text != opts.requireAlias {
-			return false
-		}
-		return true
+		id := moduleBeforeDot(toks, idx-1)
+		return id >= 0 && toks[id].Text == opts.requireAlias
 	}
 	if opts.skipMemberAccess && idx > 0 && toks[idx-1].Kind == lexer.TokDot {
 		return false
 	}
 	if opts.aliasOnly {
-		return idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokDot
+		dot := idx + 1
+		for dot < len(toks) && toks[dot].Kind == lexer.TokRParen {
+			dot++
+		}
+		return moduleBeforeDot(toks, dot) == idx
 	}
 	if opts.skipNamedArg && parenDepth > 0 && idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokAssign {
 		return false
