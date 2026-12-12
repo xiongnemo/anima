@@ -1436,6 +1436,11 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 					}
 				}
 				if exprToks, err := lexer.Lex(filePath, exprSrc); err == nil {
+					binding := opts.requireAlias
+					if binding == "" {
+						binding = ident
+					}
+					shadows := lambdaShadowSpans(exprToks, binding)
 					pDepth := 0
 					for k, et := range exprToks {
 						switch et.Kind {
@@ -1446,7 +1451,7 @@ func findIdentRangesInFStr(filePath string, lines []string, line0, fstrByteStart
 								pDepth--
 							}
 						}
-						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) {
+						if !tokenMatchesIdentFilter(exprToks, k, ident, pDepth, opts) || posInShadowedRanges(et.Span.Line, et.Span.Col, shadows) {
 							continue
 						}
 						if et.Span.Line < 1 || et.Span.Line > len(exprLineStarts) {
@@ -1962,11 +1967,64 @@ func patternBindsIdent(pat ast.Pattern, ident string) bool {
 	return false
 }
 
+// A lambda binds its parameters only through its expression, not the next
+// argument or pipeline stage. Nested delimiters belong to the expression.
+func lambdaShadowSpans(toks []lexer.Token, ident string) []posSpan {
+	var spans []posSpan
+	for i, tok := range toks {
+		if tok.Kind != lexer.TokFatArrow || i == 0 {
+			continue
+		}
+		first, last := i-1, i-1
+		if toks[last].Kind == lexer.TokRParen {
+			last--
+			for first > 0 && (toks[first-1].Kind == lexer.TokIdent || toks[first-1].Kind == lexer.TokComma) {
+				first--
+			}
+		}
+		for j := first; j <= last; j++ {
+			if toks[j].Kind != lexer.TokIdent || toks[j].Text != ident {
+				continue
+			}
+			start, end := toks[j].Span, tok.Span
+			depth := 0
+		body:
+			for _, t := range toks[i+1:] {
+				switch t.Kind {
+				case lexer.TokLParen, lexer.TokLBracket, lexer.TokLBrace:
+					depth++
+				case lexer.TokRParen, lexer.TokRBracket, lexer.TokRBrace:
+					if depth == 0 {
+						break body
+					}
+					depth--
+				case lexer.TokComma, lexer.TokPipe, lexer.TokColon, lexer.TokNewline, lexer.TokEOF:
+					if depth == 0 {
+						break body
+					}
+				}
+				end = t.Span
+				if t.Kind == lexer.TokIdent {
+					end.Col += len(t.Text) - 1
+				}
+			}
+			spans = append(spans, posSpan{startLine: start.Line, startCol: start.Col, endLine: end.Line, endCol: end.Col})
+			break
+		}
+	}
+	return spans
+}
+
 func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []posSpan {
 	if snap == nil {
 		return nil
 	}
 	var spans []posSpan
+	if strings.Contains(snap.Text, "=>") {
+		if toks, err := lexer.Lex(snap.Path, snap.Text); err == nil {
+			spans = lambdaShadowSpans(toks, ident)
+		}
+	}
 	if snap.Program != nil {
 		inFile := func(sp ast.Span) bool {
 			return snap.Path == "" || sp.File == "" || sameFile(sp.File, snap.Path)

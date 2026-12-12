@@ -941,6 +941,14 @@ func TestPackageImportNavigation(t *testing.T) {
 	src := "import myproj.main as app\n\ndef test_answer():\n    assert(app.answer() == 42)\n"
 	caller := write("tests/main_test.anm", src)
 	closed := write("tests/other_test.anm", "import app.answer as other\n"+src+"\ndef shadow(app: int) -> int:\n    return app.answer()\n")
+	shadow := write("tests/lambda.anm", `import myproj.main as app
+entity Item:
+    answer: int
+def read(items: list[Item]) -> int:
+    xs = items |> map(app => (app).answer)
+    ys = items |> map((app) => app.answer)
+    return len(xs) + len(ys) + len(items |> map(app => app.answer)) + (app).answer()
+`)
 	tc.call("initialize", map[string]any{"rootUri": PathToURI(root)})
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: caller, Version: 1, Text: src}})
 	tc.readDiagnostics()
@@ -975,15 +983,18 @@ func TestPackageImportNavigation(t *testing.T) {
 	}
 	var refs []Location
 	decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: p.Position, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &refs)
-	if len(refs) != 3 {
+	if len(refs) != 4 {
 		t.Fatalf("bad references: %+v", refs)
 	}
 	var edit WorkspaceEdit
 	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &edit)
-	for _, uri := range []string{lib, caller, closed} {
+	for _, uri := range []string{lib, caller, closed, shadow} {
 		if len(edit.Changes[uri]) != 1 {
 			t.Fatalf("bad edits: %+v", edit)
 		}
+	}
+	if edit.Changes[shadow][0].Range.Start.Line != 6 {
+		t.Fatalf("renamed a lambda parameter's field: %+v", edit)
 	}
 
 	write("src/values.anm", "def value() -> int:\n    return 42\n")
