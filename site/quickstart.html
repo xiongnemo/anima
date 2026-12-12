@@ -15,7 +15,7 @@
         <span class="brand-mark">A</span>
         <span>Anima</span>
       </a>
-      <button class="nav-toggle" type="button" aria-controls="site-nav">Menu</button>
+      <button class="nav-toggle" type="button" aria-controls="site-nav" hidden>Menu</button>
       <nav class="nav-links" id="site-nav" aria-label="Main">
         <a href="./quickstart.html" aria-current="page">Quick Start</a>
         <a href="./playground.html">Playground</a>
@@ -506,6 +506,7 @@ anima run tcp.anm
           <li><strong>FSP/LTS:</strong> move <code>sync Conn.data</code> above <code>sync Conn.syn_ack</code> &rarr; <code>DEADLOCK at state 11 [xfer=exchange:1_3, conn=SynSent[open=0]]</code>, plus a Mermaid sequence diagram of the failing trace.</li>
           <li><strong>Petri:</strong> delete <code>release sockets</code> &rarr; <code>PETRI ERROR (Transfer): IMPROPER COMPLETION</code> and <code>sound=false</code>: the socket token is leaked.</li>
         </ul>
+        <p><a href="./playground.html#preset=settlement">Try all five kernels on order settlement</a>. The first three check conservation of funds, booking order and audit slot release. The other two check bounded models of ownership and duplicate delivery. Change <code>when self.credits == 0</code> to <code>when self.credits &lt; 2</code> and run again to see the message trace that credits the same order twice.</p>
       </section>
 
       <section id="interactive" class="section-block">

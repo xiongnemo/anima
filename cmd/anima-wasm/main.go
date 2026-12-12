@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"syscall/js"
 
+	"github.com/xiongnemo/anima/internal/diag"
 	"github.com/xiongnemo/anima/internal/playground"
 )
 
@@ -50,6 +51,7 @@ func executeJS(_ js.Value, args []js.Value) any {
 }
 
 func main() {
+	js.Global().Set("animaDiagnosticsSchema", diag.Schema)
 	js.Global().Set("animaPlaygroundExec", js.FuncOf(executeJS))
 	js.Global().Set("animaPlaygroundReady", js.ValueOf(true))
 	select {}

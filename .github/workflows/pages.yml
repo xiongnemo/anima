@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "scripts/build_site.py"
       - "cmd/anima-wasm/**"
       - "internal/**"
       - "go.mod"
@@ -36,16 +37,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build Anima Playground WebAssembly
+      - name: Build Anima Playground WebAssembly and version site assets
         run: |
-          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o site/anima.wasm ./cmd/anima-wasm
-          GOROOT=$(go env GOROOT)
-          if [ -f "$GOROOT/lib/wasm/wasm_exec.js" ]; then
-            cp "$GOROOT/lib/wasm/wasm_exec.js" site/wasm_exec.js
-          else
-            cp "$GOROOT/misc/wasm/wasm_exec.js" site/wasm_exec.js
-          fi
-          ls -lh site/anima.wasm site/wasm_exec.js
+          GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o "$RUNNER_TEMP/anima.wasm" ./cmd/anima-wasm
+          python3 scripts/build_site.py "$RUNNER_TEMP/anima.wasm" "$RUNNER_TEMP/pages"
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -53,7 +48,7 @@ jobs:
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: ${{ runner.temp }}/pages
 
       - name: Deploy to GitHub Pages
         id: deployment

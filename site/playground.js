@@ -34,7 +34,8 @@
       { id: 'workflow', label: '4. Petri / WF-Net：并发结算工作流' },
       { id: 'alloy', label: '5. Alloy 关系模型：无环文件系统' },
       { id: 'protocol', label: '6. 分布式 BMC：两阶段提交（2PC）' },
-      { id: 'stdin_cli', label: '7. 交互式 Stdin + 多行 f-string' }
+      { id: 'stdin_cli', label: '7. 交互式 Stdin + 多行 f-string' },
+      { id: 'settlement', label: '8. 五核联合：订单结算' }
     ]
   } : {
     loading: 'Loading Anima WASM (5 verification kernels + VM)…',
@@ -67,7 +68,8 @@
       { id: 'workflow', label: '4. Petri / WF-Net: Settlement Workflow' },
       { id: 'alloy', label: '5. Alloy Model: Acyclic Filesystem' },
       { id: 'protocol', label: '6. Distributed BMC: Two-Phase Commit (2PC)' },
-      { id: 'stdin_cli', label: '7. Interactive Stdin + Multiline f-string' }
+      { id: 'stdin_cli', label: '7. Interactive Stdin + Multiline f-string' },
+      { id: 'settlement', label: '8. All Five Kernels: Order Settlement' }
     ]
   };
 
@@ -360,6 +362,119 @@ protocol TwoPhaseCommit:
 
 def main() -> int:
     print("TwoPhaseCommit atomicity proved under async/drop/duplicate/reorder/crash faults!")
+    return 0
+`,
+      stdin: ''
+    },
+    settlement: {
+      code: `##! Order settlement · 五核联合：订单结算
+##! Run the local workflow. Ownership and delivery are bounded models,
+##! not a proof of a real network. 归属和投递只在模型范围内检查。
+
+type Money = int[0..10000]
+type Amount = int[1..1000]
+
+entity Account:
+    balance: Money
+    escrow: Money
+    invariant: balance + escrow <= 10000
+
+entity Order:
+    amount: Amount
+    rel buyer -> 1 Account
+
+## 1. SPARK · 资金守恒。Try replacing + amt with + 1.
+def hold(mut acc: Account, amt: Amount) -> bool:
+    ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)
+    if acc.balance >= amt:
+        acc.balance = acc.balance - amt
+        acc.escrow = acc.escrow + amt
+        return True
+    return False
+
+## 2. FSP/LTS · 先预留再记账。Try swapping the two sync lines.
+monitor Ledger:
+    state Ready:
+        on reserve -> Held
+    state Held:
+        on post -> Ready
+
+## 3. Petri · 并行记账和审计。Try deleting release audit_slot.
+workflow Settle(mut acc: Account, amt: Amount) -> bool:
+    verify: sound, 1_safe
+    pool audit_slot: int[0..1] = 1
+
+    start -> check_funds:
+        ok = hold(mut acc, amt)
+
+    choice after check_funds:
+        when ok -> settle_order
+        when not ok -> reject_order
+
+    fork settle_order:
+        branch booking:
+            sync Ledger.reserve
+            sync Ledger.post
+        branch audit:
+            acquire audit_slot
+            step record_order
+            release audit_slot
+    join recorded
+
+    step accept_order after recorded -> done:
+        return True
+    step reject_order -> done:
+        return False
+
+system Checkout:
+    compose:
+        order: Settle
+        ledger: Ledger
+    check:
+        deadlock_free
+        ltl: always (order.reserve -> eventually order.post)
+
+## 4. Alloy · 不同买家不能共享订单。Try changing != to == in NoSharedOrder.
+model Ownership:
+    scope Order = 3
+    scope Account = 2
+    assert NoSharedOrder: forall a, b: Account => (a != b => no(a.~buyer & b.~buyer))
+    run HasOrder: exists o: Order => some(o.buyer)
+
+## 5. BMC · 单笔订单重复投递不重复入账。Try changing == 0 to < 2.
+protocol Posting:
+    role CheckoutService(1):
+        state sent: bool = False
+    role Bookkeeper(1):
+        state credits: int[0..2] = 0
+    message Credit()
+    network: async, duplicate
+    max_inflight: 2
+    bound: 4
+
+    action CheckoutService.submit(self):
+        when not self.sent
+        self.sent = True
+        send Bookkeeper[0]: Credit()
+
+    action Bookkeeper.receive_credit(self) on recv Credit():
+        when self.credits == 0
+        self.credits = self.credits + 1
+
+    invariant AtMostOnce:
+        forall b in Bookkeeper: b.credits <= 1
+    reachable CanPost:
+        exists b in Bookkeeper: b.credits == 1
+
+## A successful order and an overdraft · 第一笔成功，第二笔余额不足。
+def main() -> int:
+    acc = Account(balance=1000, escrow=0)
+    first = Order(amount=250, buyer=acc)
+    second = Order(amount=900, buyer=acc)
+    ok1 = run_workflow Settle(mut acc, first.amount)
+    ok2 = run_workflow Settle(mut acc, second.amount)
+    print(f"250: {ok1}, 900: {ok2}")
+    print(f"balance={acc.balance} escrow={acc.escrow} total={acc.balance + acc.escrow}")
     return 0
 `,
       stdin: ''
@@ -767,6 +882,13 @@ def main() -> int:
     worker.onmessage = (event) => {
       const msg = event.data;
       if (!msg) return;
+      if (msg.type === 'ready' && msg.schema !== 'anima.diagnostics/v2') {
+        worker.terminate();
+        setStatus('fail', isZh
+          ? '页面与验证器版本不匹配，请强制刷新页面。'
+          : 'Page and verifier versions do not match. Hard-refresh this page.');
+        return;
+      }
       if (msg.type === 'ready') {
         workerReady = true;
         setBusy(false);
