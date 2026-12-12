@@ -1,0 +1,20 @@
+    <div class="header-inner">
+      <a class="brand" href="./index.html"{{if eq .File "index.html"}} aria-current="page"{{end}}>
+        <span class="brand-mark">A</span>
+        <span>Anima</span>
+      </a>
+      <button class="nav-toggle" type="button" aria-controls="site-nav">{{.Label "Menu" "菜单"}}</button>
+      <nav class="nav-links" id="site-nav" aria-label="{{.Label "Main" "主导航"}}">
+        <a href="./quickstart.html"{{if eq .File "quickstart.html"}} aria-current="page"{{end}}>{{.Label "Quick Start" "快速开始"}}</a>
+        <a href="./playground.html"{{if eq .File "playground.html"}} aria-current="page"{{end}}>{{.Label "Playground" "在线试玩"}}</a>
+        <a href="{{.Home}}#kernels">{{.Label "Kernels" "验证核"}}</a>
+        <a href="{{.Home}}#bootstrap">{{.Label "Bootstrap" "自举"}}</a>
+        <a href="./examples.html"{{if eq .File "examples.html"}} aria-current="page"{{end}}>{{.Label "Examples" "示例"}}</a>
+        <a href="./reference.html"{{if eq .File "reference.html"}} aria-current="page"{{end}}>{{.Label "Language Reference" "语言参考"}}</a>
+        <a href="./stdlib.html"{{if eq .File "stdlib.html"}} aria-current="page"{{end}}>{{.Label "Standard Library" "标准库"}}</a>
+        <a href="https://github.com/xiongnemo/anima/releases" target="_blank" rel="noopener">{{.Label "Releases" "发布下载"}}</a>
+        <a href="https://github.com/xiongnemo/anima" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <a class="lang-btn" href="{{.Label "./zh/" "../"}}{{.File}}" data-lang-switch="{{.Label "zh" "en"}}" lang="{{.Label "zh-CN" "en"}}">{{.Label "中文" "EN"}}</a>
+      <button class="theme-btn" type="button" data-theme-toggle>{{.Label "Light" "浅色"}}</button>
+    </div>

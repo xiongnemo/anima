@@ -1,7 +1,34 @@
 (() => {
-  // 1. Theme toggle & language helpers
+  // 1. Shared navigation, theme toggle & language helpers
   const root = document.documentElement;
   const isZh = (root.getAttribute('lang') || '').toLowerCase().startsWith('zh');
+  const menu = document.querySelector('.nav-toggle');
+  if (menu) {
+    const nav = document.getElementById(menu.getAttribute('aria-controls'));
+    const isOpen = () => menu.getAttribute('aria-expanded') === 'true';
+    const close = () => menu.setAttribute('aria-expanded', 'false');
+    close();
+    menu.addEventListener('click', () => {
+      menu.setAttribute('aria-expanded', String(!isOpen()));
+    });
+    document.addEventListener('click', (event) => {
+      if (isOpen() && !menu.contains(event.target)) close();
+    });
+    document.addEventListener('focusin', (event) => {
+      if (isOpen() && !menu.contains(event.target) && !nav.contains(event.target)) close();
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && isOpen()) {
+        close();
+        menu.focus();
+      }
+    });
+    window.addEventListener('resize', () => {
+      if (isOpen() && !menu.offsetWidth) close();
+    });
+    window.addEventListener('pagehide', close);
+  }
+
   let saved = null;
   try {
     saved = localStorage.getItem('anima-theme');
