@@ -406,6 +406,20 @@ func ensureGitDep(cacheDir string, spec DepSpec, pin string, allowFetch bool) (s
 		}
 		return head, nil
 	}
+	// Older caches inherited checkout conversion. Never pin converted bytes
+	// that a fresh clone of the same commit cannot reproduce.
+	if mode, _ := git("config", "--local", "--get", "core.autocrlf"); mode != "false" {
+		eol, err := git("ls-files", "--eol", "--", "*.anm", ManifestFile)
+		if err != nil {
+			return "", err
+		}
+		for _, line := range strings.Split(eol, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "i/lf" && fields[1] == "w/crlf" && !strings.Contains(line, "eol=crlf") {
+				return "", fmt.Errorf("legacy Git cache has converted line endings; move %s aside and run `anima pkg sync`", cacheDir)
+			}
+		}
+	}
 	if head == pin {
 		return head, nil
 	}
@@ -448,7 +462,7 @@ func ensureGitDep(cacheDir string, spec DepSpec, pin string, allowFetch bool) (s
 			return "", err
 		}
 	}
-	if _, err := git("checkout", "--quiet", "--detach", target); err != nil {
+	if _, err := git("-c", "core.autocrlf=false", "checkout", "--quiet", "--detach", target); err != nil {
 		return "", err
 	}
 	return git("rev-parse", "HEAD")

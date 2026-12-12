@@ -296,6 +296,15 @@ def main() -> int:
 	if err := os.Rename(cache, cache+".old"); err != nil {
 		t.Fatal(err)
 	}
+	if err := exec.Command("git", "clone", "-c", "core.autocrlf=true", remoteDir, cache).Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pkg.SyncWithOptions(appDir, pkg.SyncOptions{Update: true}); err == nil || !strings.Contains(err.Error(), "converted line endings") {
+		t.Fatalf("expected converted cache rejection, got %v", err)
+	}
+	if err := os.Rename(cache, cache+".legacy"); err != nil {
+		t.Fatal(err)
+	}
 	sync := func(opts pkg.SyncOptions) string {
 		t.Helper()
 		d, _, err := pkg.SyncWithOptions(appDir, opts)
