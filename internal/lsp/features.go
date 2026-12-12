@@ -1147,7 +1147,6 @@ type posSpan struct {
 }
 
 type identSearchOpts struct {
-	includeAliasDecl bool
 	aliasOnly        bool
 	minLine1         int
 	maxLine1         int
@@ -1230,7 +1229,7 @@ func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDep
 		return false
 	}
 	if opts.aliasOnly {
-		return (idx > 0 && toks[idx-1].Kind == lexer.TokAs) || (idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokDot)
+		return idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokDot
 	}
 	if opts.skipNamedArg && parenDepth > 0 && idx+1 < len(toks) && toks[idx+1].Kind == lexer.TokAssign {
 		return false
@@ -1585,7 +1584,14 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 		if tok.Kind == lexer.TokImport {
 			importLine = tok.Span.Line
 		}
-		if tok.Span.Line == importLine && !(opts.includeAliasDecl && i > 0 && toks[i-1].Kind == lexer.TokAs) {
+		if tok.Span.Line == importLine {
+			// Only the final token binds a name, either after `as` or
+			// implicitly at the end of a dotted or quoted module path.
+			if opts.aliasOnly && i+1 < len(toks) && toks[i+1].Kind == lexer.TokNewline && importLine > 0 && importLine <= len(lines) {
+				if r, ok := aliasDeclaration(lines[importLine-1], tok, ident); ok {
+					out = append(out, r)
+				}
+			}
 			continue
 		}
 		switch tok.Kind {
@@ -1987,11 +1993,34 @@ func shadowedLineSpansForTopLevel(snap *docSnapshot, ident string) []posSpan {
 	return spans
 }
 
+func aliasDeclaration(line string, tok lexer.Token, word string) (Range, bool) {
+	start := tok.Span.Col - 1
+	switch tok.Kind {
+	case lexer.TokIdent:
+		if tok.Text != word {
+			return Range{}, false
+		}
+	case lexer.TokStr:
+		base := strings.TrimSuffix(tok.Text, ".anm")
+		if base != word && !strings.HasSuffix(base, "/"+word) && !strings.HasSuffix(base, "."+word) {
+			return Range{}, false
+		}
+		start += 1 + len(base) - len(word)
+	default:
+		return Range{}, false
+	}
+	end := start + len(word)
+	if start < 0 || end > len(line) || line[start:end] != word {
+		return Range{}, false
+	}
+	return Range{Start: Position{Line: tok.Span.Line - 1, Character: byteColToUTF16(line, start)}, End: Position{Line: tok.Span.Line - 1, Character: byteColToUTF16(line, end)}}, true
+}
+
 func aliasRanges(snap *docSnapshot, word string) []Range {
 	if _, ok := snap.Imports[word]; !ok {
 		return nil
 	}
-	opts := identSearchOpts{skipMemberAccess: true, aliasOnly: true, includeAliasDecl: true, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
+	opts := identSearchOpts{skipMemberAccess: true, aliasOnly: true, shadowedRanges: shadowedLineSpansForTopLevel(snap, word)}
 	// The linked AST has already replaced qualified type names.
 	raw, _ := parser.Parse(snap.Path, snap.Text)
 	opts.typeSpans = collectQualifiedTypeSpans(raw, snap.Path, word, "")

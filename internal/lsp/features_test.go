@@ -982,4 +982,21 @@ func TestPackageImportNavigation(t *testing.T) {
 	if len(aliases) != 2 || aliases[0].Range.Start.Line != 0 || aliases[1].Range.Start.Line != 3 {
 		t.Fatalf("alias references included function: %+v", aliases)
 	}
+	for i, imp := range []string{`import "./values.anm"`, `import myproj.values`} {
+		text := imp + "\n\ndef values() -> int:\n    return values.value()\n"
+		uri := write("src/implicit"+string(rune('a'+i))+".anm", text)
+		tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, Version: 1, Text: text}})
+		tc.readDiagnostics()
+		p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: uri}, Position: Position{Line: 0, Character: strings.Index(imp, "values")}}
+		var refs []Location
+		decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: p.Position, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &refs)
+		if len(refs) != 2 || refs[0].Range.Start != p.Position || refs[1].Range.Start.Line != 3 {
+			t.Fatalf("implicit alias %q: %+v", imp, refs)
+		}
+		var highlights []DocumentHighlight
+		decodeResult(t, tc.call("textDocument/documentHighlight", p).Result, &highlights)
+		if len(highlights) != 2 || highlights[1].Range.Start.Line != 3 {
+			t.Fatalf("highlights %q: %+v", imp, highlights)
+		}
+	}
 }
