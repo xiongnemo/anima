@@ -896,3 +896,55 @@ def main() -> int:
 		t.Fatalf("expected balance completion item with field doc, got: %+v", compList.Items)
 	}
 }
+
+func TestPackageImportNavigation(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+	root := t.TempDir()
+	write := func(name, src string) string {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return PathToURI(p)
+	}
+	write("anima.toml", "[package]\nname = \"myproj\"\n")
+	lib := write("src/main.anm", "## Return the answer.\ndef answer() -> int:\n    return 42\n")
+	src := "import myproj.main as app\n\ndef test_answer():\n    assert(app.answer() == 42)\n"
+	caller := write("tests/main_test.anm", src)
+	closed := write("tests/other_test.anm", src+"\ndef shadow(app: int) -> int:\n    return app.answer()\n")
+	tc.call("initialize", map[string]any{"rootUri": PathToURI(root)})
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: caller, Version: 1, Text: src}})
+	tc.readDiagnostics()
+	p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: caller}, Position: Position{Line: 3, Character: 15}}
+	var def Location
+	decodeResult(t, tc.call("textDocument/definition", p).Result, &def)
+	if def.URI != lib || def.Range.Start.Line != 1 {
+		t.Fatalf("bad definition: %+v", def)
+	}
+	var items CompletionList
+	decodeResult(t, tc.call("textDocument/completion", p).Result, &items)
+	if len(items.Items) != 1 || items.Items[0].Label != "answer" || !strings.Contains(items.Items[0].Documentation, "Return the answer.") {
+		t.Fatalf("bad completion: %+v", items)
+	}
+	var hover Hover
+	decodeResult(t, tc.call("textDocument/hover", p).Result, &hover)
+	if !strings.Contains(hover.Contents.Value, "Return the answer.") {
+		t.Fatalf("bad hover: %+v", hover)
+	}
+	var refs []Location
+	decodeResult(t, tc.call("textDocument/references", ReferenceParams{TextDocument: p.TextDocument, Position: p.Position, Context: ReferenceContext{IncludeDeclaration: true}}).Result, &refs)
+	if len(refs) != 3 {
+		t.Fatalf("bad references: %+v", refs)
+	}
+	var edit WorkspaceEdit
+	decodeResult(t, tc.call("textDocument/rename", RenameParams{TextDocument: p.TextDocument, Position: p.Position, NewName: "result_value"}).Result, &edit)
+	for _, uri := range []string{lib, caller, closed} {
+		if len(edit.Changes[uri]) != 1 {
+			t.Fatalf("bad edits: %+v", edit)
+		}
+	}
+}

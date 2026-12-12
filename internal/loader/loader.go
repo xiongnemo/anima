@@ -118,13 +118,17 @@ func canonicalStdPath(path string) string {
 	return path
 }
 
-func resolveLocalImportPath(fromFile, impPath string) string {
+// ResolveImportPath resolves non-stdlib imports without fetching dependencies.
+func ResolveImportPath(fromFile, impPath string) (string, error) {
+	if target, handled, err := pkg.ResolveImport(fromFile, impPath); handled || err != nil {
+		return target, err
+	}
 	dir := filepath.Dir(fromFile)
 	if strings.HasSuffix(impPath, ".anm") {
-		return filepath.Join(dir, impPath)
+		return filepath.Join(dir, impPath), nil
 	}
 	rel := strings.ReplaceAll(impPath, ".", string(filepath.Separator)) + ".anm"
-	return filepath.Join(dir, rel)
+	return filepath.Join(dir, rel), nil
 }
 
 func collectTopLevelSymbols(prog *ast.Program) map[string]bool {
@@ -206,12 +210,9 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		if _, dup := localAliases[imp.Alias]; dup {
 			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
 		}
-		target, handled, err := pkg.ResolveImport(absPath, imp.Path)
+		target, err := ResolveImportPath(absPath, imp.Path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
-		}
-		if !handled {
-			target = resolveLocalImportPath(absPath, imp.Path)
 		}
 		absTarget, err := filepath.Abs(target)
 		if err != nil {

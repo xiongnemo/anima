@@ -13,7 +13,7 @@ import (
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lexer"
-	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/pkg"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 )
@@ -1697,7 +1697,7 @@ func stmtsMaxLine(stmts []ast.Stmt) int {
 }
 
 // advanceTripleQuote scans a single line for triple-quoted string transitions,
-// returning the active triple-quote byte (`'"'`, `'\''`, or `0`) at end of line.
+// returning the active triple-quote byte (`'"'`, `'\”`, or `0`) at end of line.
 func advanceTripleQuote(line string, inTriple byte) byte {
 	inStr := byte(0)
 	for i := 0; i < len(line); i++ {
@@ -2002,36 +2002,6 @@ func (s *Server) handleDocumentHighlight(params TextDocumentPositionParams) []Do
 	return out
 }
 
-func importAliasForTarget(imports map[string]importEntry, targetPath string) string {
-	for alias, imp := range imports {
-		if imp.IsLocal && imp.TargetFS != "" && sameFile(imp.TargetFS, targetPath) {
-			return alias
-		}
-	}
-	return ""
-}
-
-func importAliasInSource(filePath, src, targetPath string) string {
-	prog, _ := parser.Parse(filePath, src)
-	if prog == nil {
-		return ""
-	}
-	dir := filepath.Dir(filePath)
-	for _, d := range prog.Decls {
-		imp, ok := d.(*ast.ImportDecl)
-		if !ok || imp.Alias == "" {
-			continue
-		}
-		if strings.HasPrefix(imp.Path, "./") || strings.HasPrefix(imp.Path, "../") || strings.HasSuffix(imp.Path, ".anm") {
-			resolved := filepath.Clean(filepath.Join(dir, imp.Path))
-			if sameFile(resolved, targetPath) {
-				return imp.Alias
-			}
-		}
-	}
-	return ""
-}
-
 func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Location {
 	var locs []Location
 	ownRanges := findIdentRangesInSource(declSnap.Path, declSnap.Text, word, identSearchOpts{
@@ -2061,14 +2031,11 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 		declIsType = true
 	}
 
-	for _, doc := range openDocs {
-		if sameFile(doc.Path, declSnap.Path) {
-			continue
-		}
-		if abs, err := filepath.Abs(doc.Path); err == nil {
-			seenPath[abs] = true
-		}
-		if alias := importAliasForTarget(doc.Imports, declSnap.Path); alias != "" {
+	addCaller := func(doc *docSnapshot) {
+		for alias, imp := range doc.Imports {
+			if !imp.IsLocal || imp.TargetFS == "" || !sameFile(imp.TargetFS, declSnap.Path) {
+				continue
+			}
 			var typeSpans []posSpan
 			if declIsType {
 				typeSpans = collectQualifiedTypeSpans(doc.Program, doc.Path, alias, word)
@@ -2081,6 +2048,15 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 				locs = append(locs, Location{URI: doc.URI, Range: r})
 			}
 		}
+	}
+	for _, doc := range openDocs {
+		if sameFile(doc.Path, declSnap.Path) || inPackageCache(doc.Path) {
+			continue
+		}
+		if abs, err := filepath.Abs(doc.Path); err == nil {
+			seenPath[abs] = true
+		}
+		addCaller(doc)
 	}
 
 	// Also scan closed .anm files under workspace root (or declaring file's directory).
@@ -2097,7 +2073,7 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 			}
 			if d.IsDir() {
 				name := d.Name()
-				if name == ".git" || name == "node_modules" || name == "dist" || name == "build" {
+				if name == ".git" || name == pkg.CacheDirName || name == "node_modules" || name == "dist" || name == "build" {
 					return filepath.SkipDir
 				}
 				return nil
@@ -2109,21 +2085,31 @@ func (s *Server) findTopLevelReferences(declSnap *docSnapshot, word string) []Lo
 			if err == nil && seenPath[abs] {
 				return nil
 			}
-			data, err := os.ReadFile(p)
-			if err != nil {
-				return nil
-			}
-			src := string(data)
-			if alias := importAliasInSource(p, src, declSnap.Path); alias != "" {
-				uri := PathToURI(p)
-				for _, r := range findIdentRangesInSource(p, src, word, identSearchOpts{requireAlias: alias}) {
-					locs = append(locs, Location{URI: uri, Range: r})
-				}
+			if doc := loadImportedSymbols(p); doc != nil {
+				addCaller(doc)
 			}
 			return nil
 		})
 	}
 	return locs
+}
+
+func (s *Server) importedSymbol(snap *docSnapshot, pos Position, prefix, word string) *docSnapshot {
+	imp, ok := snap.Imports[prefix]
+	if !ok || !imp.IsLocal || imp.TargetFS == "" {
+		return nil
+	}
+	col1 := utf16ColToByte(snap.Lines[pos.Line], pos.Character) + 1
+	if posInShadowedRanges(pos.Line+1, col1, shadowedLineSpansForTopLevel(snap, prefix)) {
+		return nil
+	}
+	target := s.getImportedDoc(imp.TargetFS)
+	if target != nil {
+		if _, ok := target.Symbols[word]; ok {
+			return target
+		}
+	}
+	return nil
 }
 
 func (s *Server) handleReferences(params ReferenceParams) []Location {
@@ -2142,15 +2128,8 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	// declaring module and return all references across the declaring file and all callers,
 	// unless `alias` is shadowed by a local variable/parameter at the cursor line.
 	if onMember && prefix != "" {
-		if imp, ok := snap.Imports[prefix]; ok && imp.IsLocal && imp.TargetFS != "" {
-			col1 := utf16ColToByte(snap.Lines[params.Position.Line], params.Position.Character) + 1
-			if !posInShadowedRanges(params.Position.Line+1, col1, shadowedLineSpansForTopLevel(snap, prefix)) {
-				if targetSnap := s.getImportedDoc(imp.TargetFS); targetSnap != nil {
-					if _, isTop := targetSnap.Symbols[word]; isTop {
-						return s.findTopLevelReferences(targetSnap, word)
-					}
-				}
-			}
+		if target := s.importedSymbol(snap, params.Position, prefix, word); target != nil {
+			return s.findTopLevelReferences(target, word)
 		}
 	}
 
@@ -2189,9 +2168,27 @@ func (s *Server) handleReferences(params ReferenceParams) []Location {
 	return locs
 }
 
+func inPackageCache(path string) bool {
+	return strings.Contains("/"+filepath.ToSlash(path), "/"+pkg.CacheDirName+"/")
+}
+
 func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string) bool {
-	if snap == nil || word == "" || isKeyword(word) || isCursorOnMemberAccess(snap.Lines, pos) {
+	if snap == nil || word == "" || isKeyword(word) || inPackageCache(snap.Path) {
 		return false
+	}
+	if prefix, member := memberPrefixBeforeCursor(snap.Lines, pos); member {
+		target := s.importedSymbol(snap, pos, prefix, word)
+		if target == nil || inPackageCache(target.Path) {
+			return false
+		}
+		s.mu.Lock()
+		root := s.rootURI
+		s.mu.Unlock()
+		if root == "" {
+			return false
+		}
+		rel, err := filepath.Rel(URIToPath(root), target.Path)
+		return err == nil && filepath.IsLocal(rel)
 	}
 	if sc := findScopeAtLine(snap, pos.Line+1); sc != nil {
 		if _, isLocal := sc.Bindings[word]; isLocal {

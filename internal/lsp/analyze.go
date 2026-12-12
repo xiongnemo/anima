@@ -450,7 +450,6 @@ func collectDistDiagnostics(snap *docSnapshot, rep *dist.Report) {
 // --- AST Symbol Indexing ---
 
 func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath string) {
-	baseDir := filepath.Dir(filePath)
 	docIdx := docgen.Extract(snap.Text)
 	snap.ModuleDoc = docIdx.ModuleDoc
 	attachDoc := func(e *symbolEntry) {
@@ -485,11 +484,8 @@ func indexProgramSymbols(snap *docSnapshot, prog *ast.Program, uri, filePath str
 			isLocal := !strings.HasPrefix(decl.Path, "std.")
 			targetFS := ""
 			if isLocal {
-				relPath := decl.Path
-				if !strings.HasSuffix(relPath, ".anm") {
-					relPath = strings.ReplaceAll(relPath, ".", string(filepath.Separator)) + ".anm"
-				}
-				targetFS = filepath.Clean(filepath.Join(baseDir, relPath))
+				// LoadSource reports resolution errors; don't fabricate a fallback path.
+				targetFS, _ = loader.ResolveImportPath(filePath, decl.Path)
 			}
 			snap.Imports[decl.Alias] = importEntry{
 				Alias:    decl.Alias,
@@ -761,6 +757,8 @@ func loadImportedSymbols(targetFS string) *docSnapshot {
 		Imports: map[string]importEntry{},
 	}
 	if prog != nil {
+		snap.Program = prog
+		snap.Scopes = indexFuncScopes(prog, targetFS, nil, len(snap.Lines))
 		indexProgramSymbols(snap, prog, uri, targetFS)
 	}
 	return snap
