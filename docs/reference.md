@@ -473,6 +473,8 @@ Run `anima stdlib` or see [docs/stdlib.md](stdlib.md) for every function signatu
 ## 14. CLI, LSP & diagnostics
 
 ```text
+anima init    [dir]
+anima pkg     sync [--locked] [--offline] | update | list | add [options] <name>
 anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
 anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
 anima build   [-o out_bin] [--emit-c out.c] <file.anm>
@@ -492,3 +494,9 @@ anima version
 - **Backends**: `anima run` executes on the deterministic bytecode VM; `anima build` compiles via C11 (auto-detecting `gcc`, `clang`, or MSVC `cl.exe` on Windows; override with `ANIMA_CC`). See [docs/backends.md](backends.md).
 - **Structured JSON diagnostics**: `anima check --json <file.anm>` outputs `anima.diagnostics/v1` JSON with file/line/column spans, kernel name, and counterexample traces for AI/CI tooling.
 - **LSP & Editor**: `anima lsp` runs a stdio Language Server with live five-kernel diagnostics, hover, go-to-definition, completions, and document symbols. Install the universal `.vsix` from GitHub Releases into VS Code, VS Code Insiders, or Cursor (`code --install-extension anima-lang_*.vsix` or `code-insiders --install-extension anima-lang_*.vsix`).
+
+### Reproducible dependencies
+
+Run `anima pkg sync` and commit `anima.lock`. Sync restores pinned Git commits even if a branch or tag moves, adds new dependencies and checks SHA-256 over Anima sources and manifests (including path dependencies). Normal imports only read local files: missing Git pins, changed revisions and checksum mismatches stop the load. Restore the original files or run `anima pkg update` to deliberately refresh **all** pins and local checksums. Never edit the Git cache as a way to update a dependency.
+
+In CI run `anima pkg sync --locked` before `anima test` to populate the cache without changing the lock. Use `anima pkg sync --offline` for a read-only check of a pre-populated cache; it also requires an exact lock and fails if a checkout is missing or at the wrong commit.

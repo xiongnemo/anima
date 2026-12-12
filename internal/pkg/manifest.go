@@ -377,6 +377,15 @@ func parseDepSpec(val string) (DepSpec, error) {
 	if dep.Path != "" && dep.Git != "" {
 		return DepSpec{}, fmt.Errorf("dependency cannot specify both 'path' and 'git'")
 	}
+	refs := 0
+	for _, ref := range []string{dep.Tag, dep.Branch, dep.Rev} {
+		if ref != "" {
+			refs++
+		}
+	}
+	if refs > 1 || (dep.Path != "" && refs != 0) {
+		return DepSpec{}, fmt.Errorf("only git dependencies can specify a single tag, branch, or rev")
+	}
 	return dep, nil
 }
 

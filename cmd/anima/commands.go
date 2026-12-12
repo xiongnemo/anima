@@ -153,25 +153,36 @@ func cmdInit(args []string) int {
 
 func cmdPkg(args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: anima pkg <sync|list|add> [options]")
+		fmt.Fprintln(os.Stderr, "usage: anima pkg <sync|update|list|add> [options]")
 		return 1
 	}
 	sub := args[0]
 	subArgs := args[1:]
 
 	switch sub {
-	case "sync", "lock":
+	case "sync", "lock", "update":
+		flags := flag.NewFlagSet("pkg "+sub, flag.ContinueOnError)
+		opts := pkg.SyncOptions{Update: sub == "update"}
+		flags.BoolVar(&opts.Locked, "locked", false, "require exact lockfile, never rewrite it")
+		flags.BoolVar(&opts.Offline, "offline", false, "check locked dependencies without fetching or changing the cache")
+		if err := flags.Parse(subArgs); err != nil || flags.NArg() != 0 {
+			return 1
+		}
 		_, rootDir, found := pkg.FindManifest(".")
 		if !found {
 			fmt.Fprintln(os.Stderr, "pkg sync: no anima.toml found in current or parent directories")
 			return 1
 		}
-		deps, _, err := pkg.Sync(rootDir)
+		deps, _, err := pkg.SyncWithOptions(rootDir, opts)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "pkg sync: %v\n", err)
 			return 1
 		}
-		fmt.Printf("Synced %d dependency(s) and wrote %s\n", len(deps), filepath.Join(rootDir, pkg.LockFile))
+		if opts.Locked || opts.Offline {
+			fmt.Printf("Verified %d locked dependency(s)\n", len(deps))
+		} else {
+			fmt.Printf("Synced %d dependency(s) and wrote %s\n", len(deps), filepath.Join(rootDir, pkg.LockFile))
+		}
 		for _, d := range deps {
 			revInfo := ""
 			if d.Rev != "" && len(d.Rev) >= 12 {
@@ -270,7 +281,7 @@ func cmdPkg(args []string) int {
 		return 0
 
 	default:
-		fmt.Fprintf(os.Stderr, "pkg: unknown subcommand %q (expected sync, list, or add)\n", sub)
+		fmt.Fprintf(os.Stderr, "pkg: unknown subcommand %q (expected sync, update, list, or add)\n", sub)
 		return 1
 	}
 }

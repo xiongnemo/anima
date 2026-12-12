@@ -51,7 +51,8 @@ func LoadLockfile(path string) (*Lockfile, error) {
 
 // ParseLockfile parses anima.lock content.
 func ParseLockfile(data []byte) (*Lockfile, error) {
-	lf := &Lockfile{Version: 1}
+	lf := &Lockfile{}
+	keys := map[string]bool{}
 	var cur *LockedPackage
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 
@@ -63,6 +64,7 @@ func ParseLockfile(data []byte) (*Lockfile, error) {
 		}
 		if line == "[[package]]" {
 			lf.Packages = append(lf.Packages, LockedPackage{})
+			keys = map[string]bool{}
 			cur = &lf.Packages[len(lf.Packages)-1]
 			continue
 		}
@@ -71,6 +73,10 @@ func ParseLockfile(data []byte) (*Lockfile, error) {
 			return nil, fmt.Errorf("line %d: expected key = value", lineNo)
 		}
 		key := strings.TrimSpace(line[:eq])
+		if keys[key] {
+			return nil, fmt.Errorf("line %d: duplicate key %s", lineNo, key)
+		}
+		keys[key] = true
 		val := strings.TrimSpace(line[eq+1:])
 		if cur == nil {
 			if key == "version" {
@@ -101,6 +107,16 @@ func ParseLockfile(data []byte) (*Lockfile, error) {
 		default:
 			return nil, fmt.Errorf("line %d: unknown [[package]] key %q", lineNo, key)
 		}
+	}
+	if lf.Version != 1 {
+		return nil, fmt.Errorf("missing or unsupported lockfile version %d", lf.Version)
+	}
+	names := map[string]bool{}
+	for _, p := range lf.Packages {
+		if p.Name == "" || names[p.Name] || p.Source == "" || p.Checksum == "" {
+			return nil, fmt.Errorf("duplicate or incomplete lockfile entry %q", p.Name)
+		}
+		names[p.Name] = true
 	}
 	return lf, nil
 }

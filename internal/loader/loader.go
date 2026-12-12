@@ -18,6 +18,7 @@ type loadedModule struct {
 }
 
 type linker struct {
+	imports     pkg.ImportResolver
 	allowedRoot string // when non-empty, local imports must stay within this directory
 	visiting    map[string]bool
 	loaded      map[string]*loadedModule
@@ -120,7 +121,11 @@ func canonicalStdPath(path string) string {
 
 // ResolveImportPath resolves non-stdlib imports without fetching dependencies.
 func ResolveImportPath(fromFile, impPath string) (string, error) {
-	if target, handled, err := pkg.ResolveImport(fromFile, impPath); handled || err != nil {
+	return new(linker).resolveImportPath(fromFile, impPath)
+}
+
+func (l *linker) resolveImportPath(fromFile, impPath string) (string, error) {
+	if target, handled, err := l.imports.Resolve(fromFile, impPath); handled || err != nil {
 		return target, err
 	}
 	dir := filepath.Dir(fromFile)
@@ -210,7 +215,7 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		if _, dup := localAliases[imp.Alias]; dup {
 			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
 		}
-		target, err := ResolveImportPath(absPath, imp.Path)
+		target, err := l.resolveImportPath(absPath, imp.Path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
 		}
