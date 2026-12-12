@@ -1,5 +1,5 @@
 // Package diag produces the stable, machine-readable diagnostics protocol
-// (`anima.diagnostics/v1`) used by `anima check --json` and external
+// (`anima.diagnostics/v2`) used by `anima check --json` and external
 // AI verification/repair loops.
 package diag
 
@@ -21,7 +21,7 @@ import (
 	"github.com/xiongnemo/anima/internal/verify/spark"
 )
 
-const Schema = "anima.diagnostics/v1"
+const Schema = "anima.diagnostics/v2"
 
 // Kernel names are stable identifiers.
 const (

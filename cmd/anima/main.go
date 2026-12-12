@@ -152,7 +152,7 @@ func (p *pipelineResult) AllOK() bool {
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	explain := fs.Bool("explain", false, "print detailed proof steps and formulas")
-	jsonOut := fs.Bool("json", false, "output structured anima.diagnostics/v1 JSON report")
+	jsonOut := fs.Bool("json", false, "output structured "+diag.Schema+" JSON report")
 	jsonModel := fs.Bool("json-model", false, "output the full Studio model JSON (UML, LTS, Petri, reports)")
 	saveCex := fs.String("save-cex", "", "write first LTS counterexample SequenceTrace to JSON")
 	_ = fs.Parse(args)

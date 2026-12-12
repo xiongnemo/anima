@@ -740,7 +740,7 @@ anima uml --format mermaid examples/escrow_service.anm
 # 启动内置交互式 Web Studio（无需 Node.js）：
 anima studio --addr 127.0.0.1:7788 examples/escrow_service.anm
 
-# 结构化 JSON 诊断（anima.diagnostics/v1）与确定性反例重放：
+# 结构化 JSON 诊断（anima.diagnostics/v2）与确定性反例重放：
 anima check --json examples/escrow_service.anm
 anima check --save-cex trace.json broken.anm
 anima run --replay trace.json broken.anm</code></pre>

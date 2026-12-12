@@ -117,6 +117,18 @@ system S:
 }
 
 func TestKernelStatuses(t *testing.T) {
+	bounded := Check("bounded.anm", `entity Node:
+    rel next -> 0..1 Node
+
+model Chain:
+    scope Node = 2
+    fact no_cycles: acyclic(Node.next)
+    assert no_self: forall n: Node => n not in n.next
+`)
+	s := bounded.Summary[KernelRel]
+	if !bounded.OK || bounded.Schema != "anima.diagnostics/v2" || s.Status != Bounded || s.Checked == 0 || s.Proved != 0 {
+		t.Fatalf("expected v2 bounded counts: %+v", bounded)
+	}
 	src, err := os.ReadFile("../../examples/escrow_service.anm")
 	if err != nil {
 		t.Fatal(err)

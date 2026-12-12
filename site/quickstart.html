@@ -740,7 +740,7 @@ anima uml --format mermaid examples/escrow_service.anm
 # Launch embedded interactive Web Studio (no Node.js required):
 anima studio --addr 127.0.0.1:7788 examples/escrow_service.anm
 
-# Structured JSON diagnostics (anima.diagnostics/v1) &amp; deterministic counterexample replay:
+# Structured JSON diagnostics (anima.diagnostics/v2) &amp; deterministic counterexample replay:
 anima check --json examples/escrow_service.anm
 anima check --save-cex trace.json broken.anm
 anima run --replay trace.json broken.anm</code></pre>
