@@ -15,7 +15,7 @@
         <span class="brand-mark">A</span>
         <span>Anima</span>
       </a>
-      <button class="nav-toggle" type="button" aria-controls="site-nav">菜单</button>
+      <button class="nav-toggle" type="button" aria-controls="site-nav" hidden>菜单</button>
       <nav class="nav-links" id="site-nav" aria-label="主导航">
         <a href="./quickstart.html" aria-current="page">快速开始</a>
         <a href="./playground.html">在线试玩</a>
@@ -506,6 +506,7 @@ anima run tcp.anm
           <li><strong>FSP/LTS：</strong>把 <code>sync Conn.data</code> 挪到 <code>sync Conn.syn_ack</code> 之前 &rarr; <code>DEADLOCK at state 11 [xfer=exchange:1_3, conn=SynSent[open=0]]</code>，并附带失败轨迹的 Mermaid 时序图。</li>
           <li><strong>Petri：</strong>删掉 <code>release sockets</code> &rarr; <code>PETRI ERROR (Transfer): IMPROPER COMPLETION</code> 且 <code>sound=false</code>：socket 令牌被泄漏。</li>
         </ul>
+        <p><a href="./playground.html#preset=settlement">在线试玩：五核联合检查订单结算</a>。前三核验证资金守恒、记账顺序和审计资源归还；后两核在模型范围内检查订单归属和重复投递。把 <code>when self.credits == 0</code> 改成 <code>when self.credits &lt; 2</code>，再次验证并运行，查看导致重复入账的消息轨迹。</p>
       </section>
 
       <section id="interactive" class="section-block">

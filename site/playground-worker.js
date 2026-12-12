@@ -33,7 +33,7 @@ async function initWasm() {
       throw new Error('WASM runtime started but animaPlaygroundExec was not registered');
     }
     ready = true;
-    self.postMessage({ type: 'ready' });
+    self.postMessage({ type: 'ready', schema: self.animaDiagnosticsSchema });
   } catch (err) {
     initError = String(err && err.message ? err.message : err);
     self.postMessage({ type: 'init-error', error: initError });

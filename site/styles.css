@@ -177,6 +177,7 @@ code, pre {
 
 @media (max-width: 63rem) {
   .nav-links { font-size: 0.95rem; }
+  /* Override the HTML hidden fallback only when the menu script is ready. */
   .nav-toggle[aria-expanded] { display: inline-flex; }
   .nav-toggle[aria-expanded="false"] + .nav-links { display: none; }
   .nav-toggle[aria-expanded="true"] + .nav-links {

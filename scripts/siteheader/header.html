@@ -3,7 +3,7 @@
         <span class="brand-mark">A</span>
         <span>Anima</span>
       </a>
-      <button class="nav-toggle" type="button" aria-controls="site-nav">{{.Label "Menu" "菜单"}}</button>
+      <button class="nav-toggle" type="button" aria-controls="site-nav" hidden>{{.Label "Menu" "菜单"}}</button>
       <nav class="nav-links" id="site-nav" aria-label="{{.Label "Main" "主导航"}}">
         <a href="./quickstart.html"{{if eq .File "quickstart.html"}} aria-current="page"{{end}}>{{.Label "Quick Start" "快速开始"}}</a>
         <a href="./playground.html"{{if eq .File "playground.html"}} aria-current="page"{{end}}>{{.Label "Playground" "在线试玩"}}</a>

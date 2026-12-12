@@ -1,0 +1,65 @@
+// Exercise the staged worker and its actual WASM binary without a browser.
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+
+const root = process.argv[2];
+function asset(url) {
+  const [file, version] = url.split('?v=');
+  const path = resolve(root, file);
+  const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
+  assert.equal(version, hash.slice(0, 16), url);
+  return path;
+}
+
+const html = readFileSync(resolve(root, 'playground.html'), 'utf8');
+const controller = readFileSync(asset(html.match(/src="(\.\/playground\.js[^"]*)"/)[1]), 'utf8');
+const worker = asset(controller.match(/'(\.\/playground-worker\.js[^']*)'/)[1]);
+const source = controller.match(/settlement:\s*\{\s*code: `([^`]+)`/)[1];
+
+globalThis.importScripts = url => require(asset(url));
+globalThis.fetch = async url => new Response(readFileSync(asset(url)), {
+  headers: { 'Content-Type': 'application/wasm' }
+});
+const ready = new Promise(done => {
+  globalThis.self = globalThis;
+  self.postMessage = done;
+  require(worker);
+});
+
+async function run(code) {
+  return new Promise(done => {
+    self.postMessage = msg => done(msg.resp);
+    self.onmessage({ data: { type: 'exec', req: { action: 'run', source: code } } });
+  });
+}
+
+async function check() {
+  const msg = await ready;
+  assert.equal(msg.type, 'ready', msg.error);
+  assert.equal(msg.schema, 'anima.diagnostics/v2');
+  const expected = ['proved', 'proved', 'proved', 'bounded_pass', 'bounded_pass'];
+  const result = await run(source);
+  assert.equal(result.ok, true, result.stderr);
+  assert.deepEqual(result.kernels.map(k => k.status), expected);
+  assert.equal(result.stdout.trim(), '250: True, 900: False\nbalance=750 escrow=250 total=1000');
+
+  const mutations = [
+    ['acc.escrow + amt', 'acc.escrow + 1'],
+    [/sync Ledger.reserve(\s+)sync Ledger.post/, 'sync Ledger.post$1sync Ledger.reserve'],
+    [/\n +release audit_slot/, ''],
+    ['a != b', 'a == b'],
+    ['when self.credits == 0', 'when self.credits < 2']
+  ];
+  for (const [i, [before, after]] of mutations.entries()) {
+    const bad = await run(source.replace(before, after));
+    assert.equal(bad.stage, 'verify', bad.stderr);
+    assert.equal(bad.ok, false);
+    assert.ok(!bad.stdout);
+    assert.deepEqual(bad.kernels.map(k => k.status), expected.map((s, j) => i === j ? 'failed' : s));
+  }
+}
+
+const timeout = setTimeout(() => { throw new Error('Playground check timed out'); }, 30000);
+check().finally(() => clearTimeout(timeout));
