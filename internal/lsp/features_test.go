@@ -904,6 +904,20 @@ def main() -> int:
 	}
 }
 
+func TestQuantifierDomainIsNotLambdaParameter(t *testing.T) {
+	src := `entity Perm:
+    code: str
+model RBAC:
+    scope Perm = 4
+    fact EveryPermAssigned: forall p: Perm => p in Perm
+`
+	snap := analyzeDocument(PathToURI(filepath.Join(t.TempDir(), "model.anm")), src, nil)
+	got := nonAliasRanges(snap, "Perm", identSearchOpts{shadowedRanges: shadowedLineSpansForTopLevel(snap, "Perm")})
+	if len(got) != 4 {
+		t.Fatalf("missing entity references: %+v", got)
+	}
+}
+
 func TestGroupedModuleQualifier(t *testing.T) {
 	src := `import "./values.anm"
 def answer() -> int:
