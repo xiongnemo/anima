@@ -23,7 +23,7 @@ In `server` mode, the server prints `dns_server listening on <host>:<port>` and 
 
 ## What is proved
 
-All three verification kernels pass (`412` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`412` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
 
 - **Compression-pointer termination and memory safety.** `parse_dns_name` is statically proved to terminate (strict `decreases` bound on remaining label/pointer budget) and every `ByteView.read_u8`, `read_u16_be`, and `slice` is proved inside the UDP datagram. Self-loops, 2-node cycles, header pointers, and out-of-bounds pointers are rejected safely. See [contracts.md](../contracts.md#byte-views).
 - **Wire field ranges.** DNS header flags, record types, classes, TTLs, and IPv4/IPv6 byte lengths are proved within their RFC 1035 integer ranges before encoding.

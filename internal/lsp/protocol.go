@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/xiongnemo/anima/internal/diag"
 )
 
 // JSON-RPC 2.0 message envelope.
@@ -109,11 +111,12 @@ const (
 )
 
 type Diagnostic struct {
-	Range    Range  `json:"range"`
-	Severity int    `json:"severity,omitempty"`
-	Code     string `json:"code,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Message  string `json:"message"`
+	Data     *diag.Diagnostic `json:"data,omitempty"`
+	Range    Range            `json:"range"`
+	Severity int              `json:"severity,omitempty"`
+	Code     string           `json:"code,omitempty"`
+	Source   string           `json:"source,omitempty"`
+	Message  string           `json:"message"`
 }
 
 type TextEdit struct {

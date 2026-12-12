@@ -200,10 +200,11 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 	prog, err := parser.Parse(defaultFile, req.Source)
 	if err != nil {
 		return Response{
-			OK:     false,
-			Action: action,
-			Stage:  "parse",
-			Stderr: fmt.Sprintf("parse error: %v", err),
+			OK:          false,
+			Action:      action,
+			Stage:       "parse",
+			Diagnostics: []diag.Diagnostic{diag.FrontendDiagnostic(diag.KernelParser, "parse_error", err)},
+			Stderr:      fmt.Sprintf("parse error: %v", err),
 		}
 	}
 
@@ -221,10 +222,11 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 	info, err := sema.Check(prog)
 	if err != nil {
 		return Response{
-			OK:     false,
-			Action: action,
-			Stage:  "sema",
-			Stderr: fmt.Sprintf("semantic error: %v", err),
+			OK:          false,
+			Action:      action,
+			Stage:       "sema",
+			Diagnostics: []diag.Diagnostic{diag.FrontendDiagnostic(diag.KernelSema, "semantic_error", err)},
+			Stderr:      fmt.Sprintf("semantic error: %v", err),
 		}
 	}
 
@@ -235,15 +237,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 	dr := dist.Verify(info)
 
 	var vbuf, ebuf strings.Builder
-	rep := &diag.Report{
-		Schema:      diag.Schema,
-		File:        defaultFile,
-		Stage:       "verify",
-		Summary:     map[string]diag.KernelSummary{},
-		Diagnostics: []diag.Diagnostic{},
-	}
-	diag.FromReports(rep, sp, lr, pr, rr, dr)
-	diag.Finalize(rep)
+	rep := diag.Verification(defaultFile, req.Source, prog, sp, lr, pr, rr, dr)
 
 	kernels := diag.WriteVerification(&vbuf, &ebuf, req.Explain, rep, sp, lr, pr, rr, dr)
 	allOK := rep.OK && sp.OK() && lr.OK() && pr.OK() && rr.OK() && dr.OK()

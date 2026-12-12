@@ -105,6 +105,7 @@ func Verify(info *sema.ProgramInfo) *Report {
 		}
 		for _, chk := range sys.Checks {
 			sr.ChecksRun = append(sr.ChecksRun, chk.RawText)
+			before := len(sr.Failures)
 			switch chk.Kind {
 			case ast.CheckDeadlockFree:
 				if cex := CheckDeadlock(sysLTS); cex != nil {
@@ -126,6 +127,9 @@ func Verify(info *sema.ProgramInfo) *Report {
 				if cex := CheckLTL(sysLTS, chk); cex != nil {
 					sr.Failures = append(sr.Failures, *cex)
 				}
+			}
+			if len(sr.Failures) > before {
+				sr.Failures[before].Span = chk.Span
 			}
 		}
 		rep.Systems = append(rep.Systems, sr)

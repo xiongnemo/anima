@@ -989,6 +989,24 @@ func (s *Server) handleCodeAction(params CodeActionParams) []CodeAction {
 	}
 	var actions []CodeAction
 	for _, d := range params.Context.Diagnostics {
+		if d.Source == "anima-spark" {
+			// Use only an edit derived from this snapshot, never client-supplied data.
+			for _, current := range snap.Diagnostics {
+				if current.Data == nil || current.Data.Suggestion == nil || current.Range != d.Range || current.Code != d.Code || current.Message != d.Message {
+					continue
+				}
+				fix := current.Data.Suggestion
+				at := Position{Line: fix.Line - 1}
+				actions = append(actions, CodeAction{
+					Title: "Restrict callers: add " + strings.TrimSpace(fix.Insert),
+					Kind:  "quickfix", Diagnostics: []Diagnostic{current},
+					Edit: &WorkspaceEdit{Changes: map[string][]TextEdit{
+						snap.URI: {{Range: Range{Start: at, End: at}, NewText: fix.Insert}},
+					}},
+				})
+			}
+			continue
+		}
 		if d.Source != "anima-lint" {
 			continue
 		}
@@ -1697,7 +1715,7 @@ func stmtsMaxLine(stmts []ast.Stmt) int {
 }
 
 // advanceTripleQuote scans a single line for triple-quoted string transitions,
-// returning the active triple-quote byte (`'"'`, `'\''`, or `0`) at end of line.
+// returning the active triple-quote byte (`'"'`, `'\”`, or `0`) at end of line.
 func advanceTripleQuote(line string, inTriple byte) byte {
 	inStr := byte(0)
 	for i := 0; i < len(line); i++ {

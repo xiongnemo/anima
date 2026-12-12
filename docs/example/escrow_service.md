@@ -17,7 +17,7 @@ Expected output: `escrow ok1=True ok2=False balance=750 escrow=250`, exit code `
 
 ## What is proved
 
-All three verification kernels pass (`37` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`37` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
 
 - **Conservation and range invariants.** SPARK proves `Account`'s invariant and `lock_funds`'s `ensures` conservation postcondition without signed overflow. See [contracts.md](../contracts.md).
 - **Port typestate.** Every path through `risk_audit` opens, writes, and closes `AuditLog` in protocol order.

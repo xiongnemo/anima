@@ -44,6 +44,9 @@ type Location struct {
 type TraceStep struct {
 	Index  int    `json:"index"`
 	Actor  string `json:"actor,omitempty"`
+	Target string `json:"target,omitempty"`
+	FromID *int   `json:"from_id,omitempty"`
+	ToID   *int   `json:"to_id,omitempty"`
 	Action string `json:"action"`
 	Kind   string `json:"kind,omitempty"`
 	Detail string `json:"detail,omitempty"`
@@ -54,9 +57,17 @@ type TraceStep struct {
 type Counterexample struct {
 	Kind       string           `json:"kind"` // "assignment" | "trace" | "instance"
 	Assignment map[string]int64 `json:"assignment,omitempty"`
-	Trace      []TraceStep      `json:"trace,omitempty"`
-	CycleStart *int             `json:"cycle_start,omitempty"`
-	Instance   string           `json:"instance,omitempty"`
+	// JS numbers cannot represent all int64 witnesses.
+	Exact      map[string]string `json:"assignment_exact,omitempty"`
+	Trace      []TraceStep       `json:"trace,omitempty"`
+	CycleStart *int              `json:"cycle_start,omitempty"`
+	Instance   string            `json:"instance,omitempty"`
+	Graph      *rel.Instance     `json:"graph,omitempty"`
+}
+
+type Suggestion struct {
+	Line   int    `json:"line"`
+	Insert string `json:"insert"`
 }
 
 type Diagnostic struct {
@@ -70,6 +81,7 @@ type Diagnostic struct {
 	Location       *Location       `json:"location,omitempty"`
 	Formula        string          `json:"formula,omitempty"`
 	Counterexample *Counterexample `json:"counterexample,omitempty"`
+	Suggestion     *Suggestion     `json:"suggestion,omitempty"`
 }
 
 const (
@@ -106,7 +118,7 @@ func locFromSpan(sp ast.Span) *Location {
 	return &Location{File: sp.File, Line: sp.Line, Col: sp.Col}
 }
 
-func frontendDiag(kernel, code string, err error) Diagnostic {
+func FrontendDiagnostic(kernel, code string, err error) Diagnostic {
 	d := Diagnostic{Kernel: kernel, Severity: "error", Status: "error", Code: code, Message: err.Error()}
 	if m := errLocRe.FindStringSubmatch(err.Error()); m != nil {
 		line, _ := strconv.Atoi(m[2])
@@ -123,21 +135,74 @@ func Check(filePath, src string) *Report {
 	prog, err := loader.LoadSource(filePath, src)
 	if err != nil {
 		rep.Stage = "parse"
-		rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelParser, "parse_error", err))
+		rep.Diagnostics = append(rep.Diagnostics, FrontendDiagnostic(KernelParser, "parse_error", err))
 		Finalize(rep)
 		return rep
 	}
 	info, err := sema.Check(prog)
 	if err != nil {
 		rep.Stage = "sema"
-		rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelSema, "semantic_error", err))
+		rep.Diagnostics = append(rep.Diagnostics, FrontendDiagnostic(KernelSema, "semantic_error", err))
 		Finalize(rep)
 		return rep
 	}
-	rep.Stage = "verify"
-	FromReports(rep, spark.Verify(info), lts.Verify(info), petri.Verify(info), rel.Verify(info), dist.Verify(info))
+	return Verification(filePath, src, prog, spark.Verify(info), lts.Verify(info), petri.Verify(info), rel.Verify(info), dist.Verify(info))
+}
+
+func Verification(file, src string, prog *ast.Program, sp *spark.Report, lr *lts.Report, pr *petri.Report, rr *rel.Report, dr *dist.Report) *Report {
+	rep := &Report{Schema: Schema, File: file, Stage: "verify", Summary: map[string]KernelSummary{}, Diagnostics: []Diagnostic{}}
+	FromReports(rep, sp, lr, pr, rr, dr)
+	for i := range rep.Diagnostics {
+		d := &rep.Diagnostics[i]
+		if d.Code == "spark_div_nonzero" && d.Status == Failed && d.Location != nil {
+			d.Suggestion = nonzeroGuard(file, src, prog, d.Location)
+		}
+	}
 	Finalize(rep)
 	return rep
+}
+
+// Suggest an explicit domain change only for a direct parameter divisor
+// in a single-return function. Never silently weaken an existing contract.
+func nonzeroGuard(file, src string, prog *ast.Program, loc *Location) *Suggestion {
+	// The browser has no working directory for filepath.Abs.
+	if file != loc.File {
+		path, err := filepath.Abs(file)
+		origin, err2 := filepath.Abs(loc.File)
+		if err != nil || err2 != nil || path != origin {
+			return nil
+		}
+	}
+	for _, decl := range prog.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Span.File != loc.File || len(fn.Body) != 1 || len(fn.Requires)+len(fn.Ensures) > 0 || fn.Decreases != nil {
+			continue
+		}
+		ret, ok := fn.Body[0].(*ast.ReturnStmt)
+		if !ok || ret.Span.Line != fn.Span.Line+1 {
+			continue
+		}
+		op, ok := ret.Value.(*ast.BinaryExpr)
+		if !ok || op.Span.Line != loc.Line || op.Span.Col != loc.Col || (op.Op != "/" && op.Op != "%") {
+			continue
+		}
+		id, ok := op.Right.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		lines := strings.Split(src, "\n")
+		if ret.Span.Line > len(lines) {
+			return nil
+		}
+		line := lines[ret.Span.Line-1]
+		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		for _, param := range fn.Params {
+			if param.Name == id.Name {
+				return &Suggestion{Line: ret.Span.Line, Insert: indent + "requires: " + id.Name + " != 0\n"}
+			}
+		}
+	}
+	return nil
 }
 
 // FromReports appends diagnostics and summaries from kernel reports.
@@ -153,7 +218,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				Severity: "error",
 				Status:   "failed",
 				Code:     sparkCode(vc.Name),
-				Scope:    vc.Scope + "." + vc.Name,
+				Scope:    vc.Name,
 				Message:  vc.Explain,
 				Location: locFromSpan(vc.Span),
 				Formula:  vc.Formula,
@@ -166,7 +231,11 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				for k, v := range vc.Counterexample {
 					asg[k] = v
 				}
-				d.Counterexample = &Counterexample{Kind: "assignment", Assignment: asg}
+				exact := map[string]string{}
+				for k, v := range asg {
+					exact[k] = strconv.FormatInt(v, 10)
+				}
+				d.Counterexample = &Counterexample{Kind: "assignment", Assignment: asg, Exact: exact}
 			}
 			rep.Diagnostics = append(rep.Diagnostics, d)
 		}
@@ -174,7 +243,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 	if lr != nil {
 		var ls KernelSummary
 		for _, e := range lr.BuildErrors {
-			d := frontendDiag(KernelLTS, "lts_build_error", fmt.Errorf("%s", e))
+			d := FrontendDiagnostic(KernelLTS, "lts_build_error", fmt.Errorf("%s", e))
 			if strings.HasPrefix(e, "LTS state space exceeded") {
 				ls.Unknown++
 				d.Status = Unknown
@@ -202,7 +271,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				ls.Failed++
 				cex := &Counterexample{Kind: "trace"}
 				for i, st := range f.Steps {
-					cex.Trace = append(cex.Trace, TraceStep{Index: i, Action: st.Action})
+					cex.Trace = append(cex.Trace, TraceStep{Index: i, Action: st.Action, Actor: st.Actor, Target: st.Receiver, Detail: st.StateStr, FromID: &st.FromID, ToID: &st.ToID})
 				}
 				if f.CycleStartIdx >= 0 {
 					c := f.CycleStartIdx
@@ -210,7 +279,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				}
 				rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
 					Kernel: KernelLTS, Severity: "error", Status: "failed", Code: ltsCode(f.Violation),
-					Scope: s.SystemName, Message: f.Title + ": " + f.Violation, Counterexample: cex,
+					Scope: s.SystemName, Message: f.Title + ": " + f.Violation, Counterexample: cex, Location: locFromSpan(f.Span),
 				})
 			}
 		}
@@ -220,14 +289,16 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 		var ps KernelSummary
 		for _, e := range pr.CallErrors {
 			ps.Failed++
-			rep.Diagnostics = append(rep.Diagnostics, frontendDiag(KernelPetri, "petri_call_error", fmt.Errorf("%s", e)))
+			d := FrontendDiagnostic(KernelPetri, "petri_call_error", fmt.Errorf("%s", e))
+			d.Status = Failed
+			rep.Diagnostics = append(rep.Diagnostics, d)
 		}
 		for _, w := range pr.Workflows {
 			if len(w.Errors) == 0 {
 				ps.Proved++
 				continue
 			}
-			for _, e := range w.Errors {
+			for idx, e := range w.Errors {
 				status := Failed
 				if strings.HasPrefix(e, "reachability graph exceeded") {
 					ps.Unknown++
@@ -235,9 +306,16 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				} else {
 					ps.Failed++
 				}
+				var cex *Counterexample
+				if path, ok := w.Traces[idx]; ok {
+					cex = &Counterexample{Kind: "trace"}
+					for i, step := range path {
+						cex.Trace = append(cex.Trace, TraceStep{Index: i, Kind: "fire", Action: step.Transition, FromID: &step.From, ToID: &step.To, Detail: step.Marking})
+					}
+				}
 				rep.Diagnostics = append(rep.Diagnostics, Diagnostic{
 					Kernel: KernelPetri, Severity: "error", Status: status, Code: "workflow_unsound",
-					Scope: w.Name, Message: e,
+					Scope: w.Name, Message: e, Location: locFromSpan(w.Span), Counterexample: cex,
 				})
 			}
 		}
@@ -252,10 +330,10 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				}
 				d := Diagnostic{
 					Kernel: KernelRel, Severity: "error", Status: "failed", Code: "rel_" + c.Kind + "_failed",
-					Scope: m.Name + "." + c.Name, Message: c.Explain, Location: locFromSpan(c.Span),
+					Scope: c.Name, Message: c.Explain, Location: locFromSpan(c.Span),
 				}
 				if c.Witness != "" {
-					d.Counterexample = &Counterexample{Kind: "instance", Instance: c.Witness}
+					d.Counterexample = &Counterexample{Kind: "instance", Instance: c.Witness, Graph: c.Graph}
 				}
 				rep.Diagnostics = append(rep.Diagnostics, d)
 			}
@@ -278,11 +356,7 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				if c.Trace != nil {
 					cex := &Counterexample{Kind: "trace"}
 					for i, st := range c.Trace.Steps {
-						detail := st.Message
-						if st.Target != "" {
-							detail = strings.TrimSpace(st.Target + " " + detail)
-						}
-						cex.Trace = append(cex.Trace, TraceStep{Index: i, Actor: st.Actor, Action: st.Action, Kind: st.Kind, Detail: detail})
+						cex.Trace = append(cex.Trace, TraceStep{Index: i, Actor: st.Actor, Target: st.Target, Action: st.Action, Kind: st.Kind, Detail: st.Message})
 					}
 					d.Counterexample = cex
 				}
@@ -366,6 +440,8 @@ func sparkCode(vcName string) string {
 	}
 	n := strings.ToLower(vcName)
 	switch {
+	case n == "div_nonzero":
+		return "spark_div_nonzero"
 	case n == "int64_overflow" || strings.HasSuffix(n, "_overflow"):
 		return "spark_overflow"
 	case n == "requires_satisfiable" || n == "invariant_satisfiable":

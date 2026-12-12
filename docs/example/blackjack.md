@@ -42,7 +42,7 @@ The shoe is shuffled from a fixed seed, so a session replays card for card on th
 
 ## What is proved
 
-All three kernels pass (`463` SPARK VCs, `0` failed, `0` unknown; system `Casino` with `435` states; workflow `Round` with `18` markings):
+All applicable checks pass (`463` SPARK VCs, `0` failed, `0` unknown; system `Casino` with `435` states; workflow `Round` with `18` markings):
 
 - **SPARK**: the 2000 chips are conserved by every function, the house never goes below zero (a blackjack is only paid while `2 * house >= 3 * pot`), every card read is inside the shoe, hands never exceed 11 cards, and every loop terminates.
 - **FSP/LTS**: `Casino` is `deadlock_free`, `satisfies HandOrder` (the dealer never draws before the player stands, no second bet, no settlement before the deal) and `ltl: always (bet -> eventually settle)`.

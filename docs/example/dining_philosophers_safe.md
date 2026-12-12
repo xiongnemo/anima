@@ -17,7 +17,7 @@ Expected output: `SafeDiners verified: asymmetric lock ordering eliminates circu
 
 ## What is proved
 
-All three verification kernels pass (`0` SPARK VCs; `1` LTS system with `9` states and `12` edges, `0` typestate errors):
+All applicable checks pass (`0` SPARK VCs; `1` LTS system with `9` states and `12` edges, `0` typestate errors):
 
 - **Deadlock freedom**: `SafeDiners` has no terminal/deadlock state (`deadlock_free`).
 - **Fair progress**: both `progress P0Eats = {p0.get}` and `progress P1Eats = {p1.get}` hold in every terminal SCC of the composed LTS. See [concurrency.md](../concurrency.md).

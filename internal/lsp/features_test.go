@@ -19,6 +19,38 @@ func decodeResult(t *testing.T, res any, dst any) {
 	}
 }
 
+func TestVerificationFixRechecksEditedBuffer(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+	uri := PathToURI(filepath.Join(t.TempDir(), "divide.anm"))
+	src := "def divide(x: int) -> int:\n    return 10 / x\n"
+	tc.call("initialize", map[string]any{})
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, Version: 1, Text: src}})
+	issues := tc.readDiagnostics().Diagnostics
+	if len(issues) != 1 || issues[0].Data == nil || issues[0].Data.Status != "failed" || issues[0].Range.Start.Line != 1 {
+		t.Fatalf("bad diagnostics: %+v", issues)
+	}
+	params := CodeActionParams{TextDocument: TextDocumentIdentifier{URI: uri}, Range: issues[0].Range, Context: CodeActionContext{Diagnostics: issues}}
+	var actions []CodeAction
+	decodeResult(t, tc.call("textDocument/codeAction", params).Result, &actions)
+	if len(actions) != 1 || actions[0].IsPreferred {
+		t.Fatalf("expected explicit contract edit: %+v, %+v", actions, issues[0].Data)
+	}
+	edit := actions[0].Edit.Changes[uri][0]
+	if edit.Range.Start != (Position{Line: 1}) || edit.NewText != "    requires: x != 0\n" {
+		t.Fatal(edit)
+	}
+	edited := strings.Replace(src, "\n", "\n"+edit.NewText, 1)
+	tc.notify("textDocument/didChange", DidChangeTextDocumentParams{TextDocument: VersionedTextDocumentIdentifier{URI: uri, Version: 2}, ContentChanges: []TextDocumentContentChangeEvent{{Text: edited}}})
+	if got := tc.readDiagnostics().Diagnostics; len(got) != 0 {
+		t.Fatalf("after repair: %+v", got)
+	}
+	decodeResult(t, tc.call("textDocument/codeAction", params).Result, &actions)
+	if len(actions) != 0 {
+		t.Fatal("stale edit offered")
+	}
+}
+
 func TestLSPFullCapabilities(t *testing.T) {
 	tc, cleanup := newTestServer(t)
 	defer cleanup()

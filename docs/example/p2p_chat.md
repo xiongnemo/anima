@@ -38,7 +38,7 @@ Open `http://127.0.0.1:8081/`, `http://127.0.0.1:8082/`, and `http://127.0.0.1:8
 
 ## Formal models and what is proved
 
-All three verification kernels pass (`660` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`660` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net):
 
 - **Causal delivery safety & liveness (`system CausalDeliveryModel`).** Composes `monitor CausalBuffer` with an out-of-order network (`CausalNet`) where `m2` (causally depending on `m1`) may arrive before `m1`. Proves `deadlock_free`, `satisfies CausalOrder` (`deliver_m2` can never occur before `deliver_m1`), `progress BothDelivered`, and `ltl: always (recv_m2 -> eventually deliver_m2)`. The negative counterpart `tests/bugs/lts_p2p_causal_violation.anm` omits the `del_m1 == 1` guard and is rejected by `CausalOrder`.
 - **State exclusion & liveness (`system NodeStateModel`).** Composes two `workflow P2pEventFlow` workers with `monitor StateGate` and proves `deadlock_free`, `satisfies StateExclusion`, `progress MustReleaseState`, and `ltl: always (worker_a.acquire -> eventually worker_a.release)`.

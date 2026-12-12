@@ -207,9 +207,7 @@ func cmdCheck(args []string) int {
 		}
 	}
 
-	rep := &diag.Report{Schema: diag.Schema, File: file, Stage: "verify", Summary: map[string]diag.KernelSummary{}, Diagnostics: []diag.Diagnostic{}}
-	diag.FromReports(rep, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
-	diag.Finalize(rep)
+	rep := diag.Verification(file, res.src, res.info.Program, res.sparkRep, res.ltsRep, res.petriRep, res.relRep, res.distRep)
 	if *jsonOut {
 		writeJSON(rep)
 		if !rep.OK {

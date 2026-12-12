@@ -38,7 +38,7 @@ A full column is refused with `that column is full`, and the game ends with `You
 
 ## What is proved
 
-All three kernels pass (`251` SPARK VCs, `0` failed, `0` unknown; system `Match` with `65` states; workflow `Move` with `14` markings):
+All applicable checks pass (`251` SPARK VCs, `0` failed, `0` unknown; system `Match` with `65` states; workflow `Move` with `14` markings):
 
 - **SPARK**: every cell read or written is inside the 6 x 7 board, a disc never goes into a full column, only the player who just moved can win, and every loop terminates.
 - **FSP/LTS**: `Match` is `deadlock_free`, `satisfies Alternate` and `satisfies Ends`: every game reaches a win or a draw within 42 moves.

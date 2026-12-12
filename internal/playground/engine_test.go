@@ -57,6 +57,26 @@ def main() -> int:
 	}
 }
 
+func TestGuardSuggestionStillChecksCallers(t *testing.T) {
+	src := "def divide(x: int) -> int:\n    return 10 / x\n\ndef main() -> int:\n    return divide(0)\n"
+	resp := Execute(Request{Action: "check", Source: src})
+	if len(resp.Diagnostics) == 0 || resp.Diagnostics[0].Suggestion == nil {
+		t.Fatal(resp)
+	}
+	fix := resp.Diagnostics[0].Suggestion
+	lines := strings.Split(src, "\n")
+	lines[fix.Line-1] = fix.Insert + lines[fix.Line-1]
+	edited := strings.Join(lines, "\n")
+	bad := Execute(Request{Action: "run", Source: edited})
+	if bad.OK || bad.Stdout != "" || len(bad.Diagnostics) == 0 || bad.Diagnostics[0].Code != "spark_precondition" {
+		t.Fatal(bad)
+	}
+	good := Execute(Request{Action: "check", Source: strings.Replace(edited, "divide(0)", "divide(2)", 1)})
+	if !good.OK {
+		t.Fatal(good)
+	}
+}
+
 func TestExecuteStdinInteractive(t *testing.T) {
 	src := `import std.io as io
 

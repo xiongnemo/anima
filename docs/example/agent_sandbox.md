@@ -16,7 +16,7 @@ Expected output: `agent ran=True left=8500 spent=1500`, exit code `0`.
 
 ## What is proved
 
-All three verification kernels pass (`39` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`39` SPARK VCs, `0` failed, `0` unknown; `1` LTS system, `0` typestate errors; `1` WF-net):
 
 - **Budget conservation.** SPARK proves `charge_tool_call` never underflows `budget_left`, never exceeds `100_000`, and conserves `budget_left + budget_spent`. See [contracts.md](../contracts.md).
 - **No unapproved shell execution (`system AgentSecurityCell`).** Composes `AgentPlan` with `ToolGate` and proves `deadlock_free`, `satisfies NoUnapprovedShell` (`exec_shell` is unreachable without a preceding `policy_allow`), and `ltl: always (exec_shell -> eventually log_audit)`. See [concurrency.md](../concurrency.md).

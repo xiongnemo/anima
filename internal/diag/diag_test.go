@@ -137,3 +137,53 @@ func TestKernelStatuses(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredWitnesses(t *testing.T) {
+	read := func(name string) *Counterexample {
+		t.Helper()
+		path := "../../tests/bugs/" + name + ".anm"
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(Check(path, string(src)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report Report
+		if err := json.Unmarshal(raw, &report); err != nil || report.OK || len(report.Diagnostics) == 0 {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		d := report.Diagnostics[0]
+		if d.Counterexample == nil || d.Location == nil || d.Location.Line < 1 || d.Status != Failed {
+			t.Fatalf("missing witness/location: %s", raw)
+		}
+		return d.Counterexample
+	}
+	lts := read("lts_livelock_progress")
+	if lts.CycleStart == nil || *lts.CycleStart != 0 || len(lts.Trace) == 0 || lts.Trace[0].Action != "spin" || lts.Trace[0].FromID == nil {
+		t.Fatal(lts)
+	}
+	path := read("petri_pool_leak").Trace
+	if len(path) == 0 || *path[0].FromID != 0 || path[len(path)-1].Detail != "done=1, pool:arm=1" {
+		t.Fatal(path)
+	}
+	for i, step := range path {
+		if step.Action == "" || (i > 0 && *path[i-1].ToID != *step.FromID) {
+			t.Fatal(path)
+		}
+	}
+	graph := read("rel_filesystem_cycle").Graph
+	if graph == nil || len(graph.Entities["Dir"]) == 0 || len(graph.Relations["Dir.subdirs"]) == 0 {
+		t.Fatal(graph)
+	}
+	steps := read("dist_2pc_unilateral_commit").Trace
+	if len(steps) < 2 || steps[0].Actor == "" || steps[0].Target == "" || steps[0].Detail == "" || steps[1].Kind != "recv" {
+		t.Fatal(steps)
+	}
+	for i, st := range steps {
+		if st.Index != i {
+			t.Fatal(steps)
+		}
+	}
+}

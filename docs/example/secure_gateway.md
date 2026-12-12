@@ -16,7 +16,7 @@ Expected output: `gateway badge=fresh:90 magic=51966 tcp=ACK:PING`, exit code `0
 
 ## What is proved
 
-All three verification kernels pass (`19` SPARK VCs, `0` failed, `0` unknown; `0` typestate errors):
+All applicable checks pass (`19` SPARK VCs, `0` failed, `0` unknown; `0` typestate errors):
 
 - **Division safety and exhaustive ADT matching.** `total / n` is proved non-zero (`n >= 1`) and `match state` covers all variants of `FetchState`. See [contracts.md](../contracts.md).
 - **ByteView bounds.** `hdr.read_u16_be(0)` is proved inside the 4-byte `ByteView`.

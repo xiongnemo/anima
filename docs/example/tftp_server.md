@@ -21,7 +21,7 @@ In `server` mode, the server prints `tftp_server listening on <host>:<port>` and
 
 ## Formal models and what is proved
 
-All three verification kernels pass (`487` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net):
+All applicable checks pass (`487` SPARK VCs, `0` failed, `0` unknown; `2` LTS systems, `0` typestate errors; `1` WF-net):
 
 - **Sorcerer's Apprentice prevention (`system SorcererApprenticeModel`).** Composes `monitor RrqSender` with the peer acknowledgement model and proves `deadlock_free` and `satisfies NoSorcererApprentice`: receiving a duplicate `ACK` can never trigger a `retransmit_data` transition; only a timeout can. The negative counterpart `tests/bugs/lts_tftp_sorcerers_apprentice.anm` models the classic RFC 1350 bug and is rejected by `NoSorcererApprentice`.
 - **Store exclusion and liveness (`system TftpServerModel`).** Composes two `TftpTransferFlow` workers with `monitor StoreGate` and proves `deadlock_free`, `satisfies StoreExclusion`, `progress MustReleaseStore`, and `ltl: always (worker_a.acquire -> eventually worker_a.release)`.
