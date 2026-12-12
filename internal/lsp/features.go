@@ -1217,7 +1217,7 @@ func tokenMatchesIdentFilter(toks []lexer.Token, idx int, ident string, parenDep
 		return false
 	}
 	if opts.requireAlias != "" {
-		if idx < 2 || toks[idx-1].Kind != lexer.TokDot || toks[idx-2].Kind != lexer.TokIdent || toks[idx-2].Text != opts.requireAlias {
+		if idx < 2 || (idx >= 3 && toks[idx-3].Kind == lexer.TokDot) || toks[idx-1].Kind != lexer.TokDot || toks[idx-2].Kind != lexer.TokIdent || toks[idx-2].Text != opts.requireAlias {
 			return false
 		}
 		return true
@@ -1572,7 +1572,14 @@ func findIdentRangesInSource(filePath, src, ident string, opts identSearchOpts) 
 	lines := strings.Split(src, "\n")
 	var out []Range
 	parenDepth := 0
+	importLine := 0
 	for i, tok := range toks {
+		if tok.Kind == lexer.TokImport {
+			importLine = tok.Span.Line
+		}
+		if tok.Span.Line == importLine {
+			continue
+		}
 		switch tok.Kind {
 		case lexer.TokLParen:
 			parenDepth++
@@ -2175,6 +2182,11 @@ func inPackageCache(path string) bool {
 func (s *Server) isSafeRenameTarget(snap *docSnapshot, pos Position, word string) bool {
 	if snap == nil || word == "" || isKeyword(word) || inPackageCache(snap.Path) {
 		return false
+	}
+	for _, imp := range snap.Imports {
+		if imp.Span.Line == pos.Line+1 {
+			return false
+		}
 	}
 	if prefix, member := memberPrefixBeforeCursor(snap.Lines, pos); member {
 		target := s.importedSymbol(snap, pos, prefix, word)

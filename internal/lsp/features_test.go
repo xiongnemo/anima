@@ -915,7 +915,7 @@ func TestPackageImportNavigation(t *testing.T) {
 	lib := write("src/main.anm", "## Return the answer.\ndef answer() -> int:\n    return 42\n")
 	src := "import myproj.main as app\n\ndef test_answer():\n    assert(app.answer() == 42)\n"
 	caller := write("tests/main_test.anm", src)
-	closed := write("tests/other_test.anm", src+"\ndef shadow(app: int) -> int:\n    return app.answer()\n")
+	closed := write("tests/other_test.anm", "import app.answer as other\n"+src+"\ndef shadow(app: int) -> int:\n    return app.answer()\n")
 	tc.call("initialize", map[string]any{"rootUri": PathToURI(root)})
 	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: caller, Version: 1, Text: src}})
 	tc.readDiagnostics()
