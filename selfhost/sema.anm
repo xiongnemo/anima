@@ -754,8 +754,12 @@ def check_expr(
                 decreases: ln - i
                 if st + i >= 0 and st + i < len(a.expr_ids):
                     et = check_expr(a, mut info, env, a.expr_ids[st + i], fuel - 1)
-                    if elem_ty == "any" and et != "any":
+                    if i == 0:
                         elem_ty = et
+                    elif not types_compatible(elem_ty, et):
+                        _ = add_err(mut info, ex.line, f"mixed list elements: {elem_ty} and {et}")
+                    elif et == "any":
+                        elem_ty = "any"
                 i = i + 1
         ty = f"list[{elem_ty}]"
         _s = set_expr_type(mut info, eid, ty)
@@ -775,10 +779,16 @@ def check_expr(
                     me = a.map_entries[st + i]
                     kt = check_expr(a, mut info, env, me.key, fuel - 1)
                     vt = check_expr(a, mut info, env, me.val, fuel - 1)
-                    if kty == "any" and kt != "any":
+                    if i == 0:
                         kty = kt
-                    if vty == "any" and vt != "any":
                         vty = vt
+                    elif not types_compatible(kty, kt) or not types_compatible(vty, vt):
+                        _ = add_err(mut info, ex.line, "mixed map entries")
+                    else:
+                        if kt == "any":
+                            kty = "any"
+                        if vt == "any":
+                            vty = "any"
                 i = i + 1
         ty = f"map[{kty},{vty}]"
         _s = set_expr_type(mut info, eid, ty)

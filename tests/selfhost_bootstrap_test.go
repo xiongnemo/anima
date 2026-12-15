@@ -190,12 +190,23 @@ def main() -> int:
 		})
 	}
 	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	for _, expr := range []string{`s.strings(["a", 1])`, `s.ints([1, "a"])`} {
+		path := filepath.Join(tmpDir, "sort.anm")
+		src := "import std.sort as s\ndef main() -> int:\n    print(" + expr + ")\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("mixed list")) {
+			t.Errorf("%s: %v\n%s", expr, err, out)
+		}
+	}
 	for _, tc := range []struct{ args, reason string }{
 		{`{}, "file", 10, timeout_ms=100`, pass},
 		{`{}, "file", 0, timeout_ms=100`, "max_bytes_bounds"},
 		{`{}, "file", 1, timeout_ms=300001`, "timeout_ms_bounds"},
 		{`{}, "file", 1`, "expects 5 arguments"},
 		{`{"x": 1}, "file", 1, timeout_ms=100`, "map[str,str]"},
+		{`{"x": "a", "y": 1}, "file", 1, timeout_ms=100`, "mixed map"},
 	} {
 		path := filepath.Join(tmpDir, "download.anm")
 		src := "import std.requests as r\ndef main() -> int:\n    print(r.download(\"url\", " + tc.args + "))\n    return 0\n"
