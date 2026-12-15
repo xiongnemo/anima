@@ -1067,9 +1067,11 @@ def check_pipe_expr(
     rid = ex.right
     if rid >= 0 and rid < len(a.exprs):
         re = a.exprs[rid]
-        if re.kind == "ident" and re.op in env:
-            ret = local_result(a, mut info, env[re.op], [lt], fuel - 1)
-            _ = set_expr_type(mut info, rid, env[re.op].ty)
+        name = re.op
+        if re.kind == "ident" and name in env:
+            slot = env[name]
+            ret = local_result(a, mut info, slot, [lt], fuel - 1)
+            _ = set_expr_type(mut info, rid, slot.ty)
             _ = set_expr_type(mut info, eid, ret)
             return ret
         if re.kind == "ident" and (re.op in info.funcs):
