@@ -94,6 +94,22 @@ def main() -> int:
 	}
 }
 
+func TestCallbackReturnRangeAssignment(t *testing.T) {
+	for _, ret := range []string{"int", "int[1..3]", "int[2..3]"} {
+		p, err := parser.Parse("range.anm", `def call(f: fn() -> `+ret+`) -> int:
+    return f()
+def main() -> int:
+    return call(() => 1)
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (ret != "int[2..3]") {
+			t.Errorf("return %s: %v", ret, err)
+		}
+	}
+}
+
 func TestLambdaCallbackDefaultInference(t *testing.T) {
 	for _, arg := range []string{"(x) => 2", "(x, y) => 2"} {
 		p, err := parser.Parse("default.anm", `def main() -> int:

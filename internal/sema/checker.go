@@ -4048,7 +4048,8 @@ func isAssignable(expected, actual Type) bool {
 		return true // exact range checks are verified by AnimaSMT / SPARK WP!
 	}
 	if expected.Kind() == KindFunc {
-		return sameWhole(expected, actual)
+		joined, ok := callbackResult(expected, actual)
+		return ok && sameWhole(expected, joined)
 	}
 	if expected.Kind() == KindList && actual.Kind() == KindList {
 		el := expected.(*ListType)
@@ -4156,6 +4157,9 @@ func sameParams(x, y *FuncType) bool {
 // by one name and as a list of int by another, a write through the second
 // breaks what the first relies on, so the two ranges have to be the same.
 func sameElemRange(expected, actual Type) bool {
+	if _, callback := expected.(*FuncType); callback {
+		return sameWhole(expected, actual)
+	}
 	e, ok := expected.(*IntType)
 	a, ok2 := actual.(*IntType)
 	if _, unknown := actual.(UnknownType); unknown && ok && e.IsBounded {
