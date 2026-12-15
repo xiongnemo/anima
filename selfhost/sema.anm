@@ -1341,7 +1341,7 @@ def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot
         if start >= 0 and start <= len(a.str_pool) and i < len(a.str_pool) - start and i < len(args):
             local[a.str_pool[start + i]] = binding(args[i])
         i = i + 1
-    result = check_expr(a, mut info, local, fn.right, fuel - 1)
+    result = stored_type(a, mut info, local, fn.right, fuel - 1)
     for operand in ast.try_operands(a, fn.right):
         inner = "any"
         if operand >= 0 and operand < len(info.expr_types):
