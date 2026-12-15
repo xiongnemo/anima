@@ -4,6 +4,7 @@
 # standard library validation on a flattened ast.ProgramArena.
 
 import std.bytes as bytes
+import std.strings as sema_strings
 import "./ast.anm" as ast
 
 type SemaFuel = int[0..128]
@@ -1739,7 +1740,7 @@ def check_stmt(
                     existing_ty = cur[sname].ty
                     if not types_compatible(existing_ty, vt):
                         _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
-                    elif existing_ty != vt and (str_starts_with(existing_ty, "Option[") or str_starts_with(existing_ty, "Result[")):
+                    elif existing_ty != vt and sema_strings.contains(existing_ty, "<empty>"):
                         # An inferred binding cannot acquire a payload type after earlier reads.
                         if join_callback_parts(existing_ty, vt, 128) != existing_ty:
                             _ = add_err(mut info, st.line, f"declare the type of {sname} at its first assignment")
