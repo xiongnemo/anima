@@ -619,7 +619,9 @@ def stored_type(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot],
     while i < fn.items_len:
         invariant: i >= 0 and i <= fn.items_len
         decreases: fn.items_len - i
-        params = params.append("any")
+        # A stored parameter has no caller to specialize it. Do not let
+        # it stand in for a known integer (or any other concrete type).
+        params = params.append("<unknown>")
         sig = f"{sig}any,"
         i = i + 1
     result = lambda_result(a, mut info, env, fn, params, fuel - 1)

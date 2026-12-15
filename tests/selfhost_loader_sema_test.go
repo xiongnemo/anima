@@ -251,6 +251,7 @@ def main() -> int:
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"stored_callback_return", "def main() -> int:\n    fs = [() => \"s\"]\n    f = fs[0]\n    return f()\n"},
+		{"stored_callback_subtract", "def main() -> int:\n    fs = [x => x - 1]\n    f = fs[0]\n    return f(\"a\")\n"},
 		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
 		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
 		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
