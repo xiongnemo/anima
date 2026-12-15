@@ -245,6 +245,15 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		return sockBindUDP(args[0].Str, args[1].Int), nil
 
 	// ─── std.requests ───
+	case "std.requests.get_headers":
+		return vm.httpRequest("GET", args[0].Str, "", int(args[2].Int), nil, args[1].Map, "", 0), nil
+	case "std.requests.post_headers":
+		return vm.httpRequest("POST", args[0].Str, args[1].Str, int(args[3].Int), nil, args[2].Map, "", 0), nil
+	case "std.requests.download":
+		if args[3].Int < 1 || args[3].Int > 1<<30 {
+			return VErr("invalid download limit"), nil
+		}
+		return vm.httpRequest("GET", args[0].Str, "", int(args[4].Int), nil, args[1].Map, args[2].Str, args[3].Int), nil
 	case "std.requests.get":
 		url := args[0].Str
 		ms := extractTimeoutMs(cm, args, 1, 5000)
@@ -1089,6 +1098,80 @@ func hostRefused(host string) string {
 }
 
 func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.Client) Value {
+	return vm.httpRequest(method, url, body, timeoutMs, baseClient, nil, "", 0)
+}
+
+func setHeaders(req *http.Request, headers map[string]Value) bool {
+	if len(headers) > 100 {
+		return false
+	}
+	size := 0
+	seen := make(map[string]bool)
+	for k, v := range headers {
+		size += len(k) + len(v.Str) + 4
+		if size > 65536 || k == "" || v.Kind != ValStr {
+			return false
+		}
+		for _, c := range k {
+			if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+				return false
+			}
+		}
+		for i := 0; i < len(v.Str); i++ {
+			if c := v.Str[i]; c < 32 && c != '\t' || c == 127 {
+				return false
+			}
+		}
+		name := http.CanonicalHeaderKey(k)
+		switch name {
+		case "Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer", "Upgrade", "Expect", "Te", "Proxy-Connection", "User-Agent":
+			return false
+		case "Authorization":
+			if req.URL.User != nil {
+				return false
+			}
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		req.Header.Set(name, strings.Trim(v.Str, " \t"))
+	}
+	return true
+}
+
+func downloadResponse(resp *http.Response, path string, limit int64, late func() bool) Value {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return VErr(fmt.Sprintf("HTTP status %d", resp.StatusCode))
+	}
+	if resp.ContentLength > limit {
+		return VErr("download limit exceeded")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".anima-tmp-*")
+	if err != nil {
+		return VErr("download write failed")
+	}
+	name := tmp.Name()
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	closeErr := tmp.Close()
+	message := "download write failed"
+	switch {
+	case late():
+		message = "context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+	case n > limit:
+		message = "download limit exceeded"
+	case err != nil:
+		if !errors.Is(err, os.ErrClosed) && !errors.As(err, new(*os.PathError)) {
+			message = strings.ReplaceAll(err.Error(), "\x00", `\x00`)
+		}
+	case closeErr == nil && os.Rename(name, path) == nil:
+		return VOk(VInt(n))
+	}
+	_ = os.Remove(name)
+	return VErr(message)
+}
+
+func (vm *VM) httpRequest(method, url, body string, timeoutMs int, baseClient *http.Client, headers map[string]Value, path string, limit int64) Value {
 	var bodyReader io.Reader
 	if body != "" {
 		bodyReader = strings.NewReader(body)
@@ -1128,6 +1211,9 @@ func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.C
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if !setHeaders(req, headers) {
+		return VErr("invalid request headers")
+	}
 	var tr http.RoundTripper = plainTransport
 	if baseClient != nil {
 		tr = baseClient.Transport
@@ -1157,6 +1243,9 @@ func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.C
 		return VErr(strings.ReplaceAll(msg, "\x00", `\x00`))
 	}
 	defer resp.Body.Close()
+	if limit > 0 {
+		return downloadResponse(resp, path, limit, late)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if late() {

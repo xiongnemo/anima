@@ -1596,6 +1596,12 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		return fmt.Sprintf("sock_bind_udp((%s).u.s, (%s).u.i)", args[0], args[1])
 	case "std.requests.get":
 		return fmt.Sprintf("http_do(\"GET\", (%s).u.s, \"\", (%s).u.i)", args[0], timeoutArg)
+	case "std.requests.get_headers":
+		return fmt.Sprintf(`http_custom("GET", %s, v_str(""), %s, NULL, 0, %s)`, args[0], args[1], timeoutArg)
+	case "std.requests.post_headers":
+		return fmt.Sprintf(`http_custom("POST", %s, %s, %s, NULL, 0, %s)`, args[0], args[1], args[2], timeoutArg)
+	case "std.requests.download":
+		return fmt.Sprintf(`http_custom("GET", %s, v_str(""), %s, (%s).u.s, (%s).u.i, %s)`, args[0], args[1], args[2], args[3], timeoutArg)
 	case "std.requests.post":
 		return fmt.Sprintf("http_do(\"POST\", (%s).u.s, (%s).u.s, (%s).u.i)", args[0], args[1], timeoutArg)
 	case "std.requests.Session":

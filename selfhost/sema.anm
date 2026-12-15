@@ -495,7 +495,9 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "Result[handle:sock.UdpSocket,str]"
         return "any"
     if mod_path == "std.requests":
-        if fn_name == "get" or fn_name == "post":
+        if fn_name == "download":
+            return "Result[int,str]"
+        if fn_name == "get" or fn_name == "post" or fn_name == "get_headers" or fn_name == "post_headers":
             return "Result[Response,str]"
         if fn_name == "Session":
             return "handle:requests.Session"

@@ -1452,7 +1452,17 @@ static void http_vals_free(HttpVals *vs) {
 }
 
 enum { HTTP_MORE, HTTP_DONE, HTTP_BAD, HTTP_FIELD, HTTP_END, HTTP_EOF };
-enum { HTTP_FIRST_LINE, HTTP_FIELDS, HTTP_CHUNK, HTTP_TRAILER, HTTP_LENGTH, HTTP_TO_CLOSE };
+enum { HTTP_FIRST_LINE, HTTP_FIELDS, HTTP_CHUNK, HTTP_TRAILER, HTTP_LENGTH, HTTP_TO_CLOSE, HTTP_DATA, HTTP_CRLF };
+
+typedef struct { int fd; char *name; } AtomicFile;
+static AnimaVal fs_atomic_begin(const char *path, AtomicFile *file);
+static AnimaVal fs_atomic_finish(AtomicFile *file, const char *path, bool ok, size_t len);
+static bool fs_write_all(int fd, const char *text, size_t len);
+typedef struct {
+    const char *path;
+    size_t left, written;
+    AtomicFile file;
+} HttpSink;
 // The size of the buffer Go reads a connection through: no line of a
 // chunked body is longer.
 #define HTTP_GO_BUF 4096
@@ -1465,6 +1475,7 @@ typedef struct {
     bool after_1xx;                     // a 1xx answer came first and was passed over
     bool in_body;                       // the head is read: what fails now is the body
     int status, major, minor;
+    HttpSink *sink;
     HttpVals lengths, encodings, trailers, connections;
     bool upgrade;                       // the first Upgrade field has a value
     bool seen_upgrade;
@@ -1765,6 +1776,17 @@ static int http_head_end(HttpAnswer *a) {
         return HTTP_MORE;
     }
     a->in_body = true;
+    if (a->sink) {
+        if (a->status < 200 || a->status >= 300) {
+            char reason[40];
+            snprintf(reason, sizeof(reason), "HTTP status %d", a->status);
+            return http_fail(a, strdup(reason));
+        }
+        if (a->status != 204 && !chunked && has_length && length > a->sink->left)
+            return http_fail(a, strdup("download limit exceeded"));
+        if (v_is_variant(fs_atomic_begin(a->sink->path, &a->sink->file), "Err"))
+            return http_fail(a, strdup("download write failed"));
+    }
     a->body = a->p + a->at;
     a->body_len = 0;
     bool switched = false;
@@ -1821,6 +1843,13 @@ static int http_chunk(HttpAnswer *a) {
         return HTTP_MORE;
     }
     if (excess > 16 * 1024) return http_fail(a, strdup("chunked encoding contains too much non-data"));
+    if (a->sink) {
+        a->at = data;
+        a->excess = excess;
+        a->want = size;
+        a->stage = HTTP_DATA;
+        return HTTP_MORE;
+    }
     uint64_t have = a->n - data;
     if (have < size || have - size < 2) {
         if (a->eof) return http_fail(a, strdup("unexpected EOF"));
@@ -1911,15 +1940,39 @@ static int http_answer(HttpAnswer *a, const char *p, size_t n, bool eof) {
             r = http_trailer(a, &kv);
             if (r == HTTP_DONE) { a->body = a->chunks.p; a->body_len = a->chunks.len; }
             break;
-        case HTTP_LENGTH:
-            a->body = a->p + a->at;
-            if (a->n - a->at >= a->want) { a->body_len = (size_t)a->want; r = HTTP_DONE; }
-            else r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+        case HTTP_CRLF:
+            if (a->n - a->at < 2) {
+                r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+            } else if (memcmp(a->p + a->at, "\r\n", 2)) {
+                r = http_fail(a, strdup("malformed chunked encoding"));
+            } else {
+                a->at += 2;
+                a->stage = HTTP_CHUNK;
+                r = HTTP_MORE;
+            }
             break;
+        case HTTP_DATA:
+        case HTTP_LENGTH:
         case HTTP_TO_CLOSE:
             a->body = a->p + a->at;
             a->body_len = a->n - a->at;
-            r = a->eof ? HTTP_DONE : HTTP_MORE;
+            if (stage != HTTP_TO_CLOSE && a->body_len > a->want) a->body_len = (size_t)a->want;
+            if (a->sink) {
+                HttpSink *s = a->sink;
+                if (a->body_len > s->left) { r = http_fail(a, strdup("download limit exceeded")); break; }
+                if (!fs_write_all(s->file.fd, a->body, a->body_len)) { r = http_fail(a, strdup("download write failed")); break; }
+                s->left -= a->body_len;
+                s->written += a->body_len;
+                a->at += a->body_len;
+            }
+            if (stage == HTTP_TO_CLOSE) r = a->eof ? HTTP_DONE : HTTP_MORE;
+            else if (a->body_len == a->want) {
+                if (stage == HTTP_DATA) { a->stage = HTTP_CRLF; r = HTTP_MORE; }
+                else r = HTTP_DONE;
+            } else {
+                if (a->sink) a->want -= a->body_len;
+                r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+            }
             break;
         }
         // On it goes while something was read.
@@ -3371,7 +3424,7 @@ static int tls_refused(int ok, X509_STORE_CTX *sc) {
 
 // The request is sent to the server the URL names, at the address and port
 // Go would dial, and fails with Go's words where Go's would.
-static AnimaVal http_ask(const char *method, const Url *u, const char *who, const char *body, int64_t deadline) {
+static AnimaVal http_ask(const char *method, const Url *u, const char *who, const char *body, int64_t deadline, AnimaMap *headers, HttpSink *sink) {
     bool is_https = strcmp(u->scheme.p ? u->scheme.p : "", "https") == 0;
     if (!is_https && strcmp(u->scheme.p ? u->scheme.p : "", "http") != 0) {
         char *why = url_why("unsupported protocol scheme ", (Span){u->scheme.p ? u->scheme.p : "", u->scheme.len}, "");
@@ -3573,7 +3626,15 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         buf_put(&req, "\r\n");
         free(pair.p);
     }
-    if (body_len > 0) buf_put(&req, "Content-Type: application/json\r\n");
+    bool default_type = body_len > 0;
+    for (size_t i = 0; headers && i < headers->len; i++) {
+        const char *name = headers->entries[i].key, *value = headers->entries[i].val.u.s;
+        if (!strcasecmp(name, "Content-Type")) default_type = false;
+        size_t len = strlen(value);
+        http_trim(&value, &len);
+        buf_put(&req, name); buf_put(&req, ": "); buf_putn(&req, value, len); buf_put(&req, "\r\n");
+    }
+    if (default_type) buf_put(&req, "Content-Type: application/json\r\n");
     buf_put(&req, "Connection: close\r\n\r\n");
     if (body_len > 0) buf_put(&req, body);
     free(hostport);
@@ -3608,6 +3669,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
     size_t cap = 8192, total = 0;
     char *raw = an_bytes(cap);
     HttpAnswer ans = {0};
+    ans.sink = sink;
     int got = HTTP_MORE;
     while (!timed_out) {
         if (total + 2048 > cap) { cap *= 2; raw = realloc(raw, cap); }
@@ -3633,6 +3695,15 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         // may keep the connection open after it.
         got = http_answer(&ans, raw, total, false);
         if (got != HTTP_MORE) break;
+        if (sink && ans.in_body && ans.at) {
+            total -= ans.at;
+            memmove(raw, raw + ans.at, total);
+            ans.at = 0;
+        }
+        if (sink && !ans.in_body && total > 10 * 1024 * 1024) {
+            got = http_fail(&ans, strdup("response headers too large"));
+            break;
+        }
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
     an_sock_close(fd);
@@ -3641,10 +3712,10 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
     // What goes wrong once the head is read is the error of reading the
     // body, which the VM gives without the request in front.
     AnimaVal answer;
-    if (timed_out) {
+    if (timed_out || (sink && ans.in_body && mono_ms() >= deadline)) {
         if (ans.in_body) answer = v_err("context deadline exceeded (Client.Timeout or context cancellation while reading body)");
         else answer = http_err(who, HTTP_LATE, NULL);
-    } else if (total == 0) {
+    } else if (total == 0 && !ans.in_body) {
         answer = http_err(who, "EOF", NULL);
     } else if (got == HTTP_BAD && !ans.in_body) {
         AnimaBuf why = {0};
@@ -3654,6 +3725,8 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         free(why.p);
     } else if (got == HTTP_BAD) {
         answer = v_err(ans.bad);
+    } else if (sink) {
+        answer = v_ok(v_int((int64_t)sink->written));
     } else {
         // The body is ans.body[0..ans.body_len): a NUL in it does not end
         // it, and makes it no str.
@@ -3668,12 +3741,37 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
             answer = v_ok(ent);
         }
     }
+    if (sink && sink->file.name) {
+        bool success = v_is_variant(answer, "Ok");
+        AnimaVal saved = fs_atomic_finish(&sink->file, sink->path, success, sink->written);
+        if (success && v_is_variant(saved, "Err")) answer = v_err("download write failed");
+    }
     http_answer_free(&ans);
     free(raw);
     return answer;
 }
 
-static AnimaVal http_do(const char *method, const char *url, const char *body, int64_t timeout_ms) {
+static bool http_headers_valid(AnimaMap *headers, bool has_user) {
+    static const char *reserved[] = {"Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer",
+        "Upgrade", "Expect", "TE", "Proxy-Connection", "User-Agent"};
+    if (headers->len > 100) return false;
+    size_t size = 0;
+    for (size_t i = 0; i < headers->len; i++) {
+        const char *name = headers->entries[i].key;
+        if (!*name || headers->entries[i].val.kind != VAL_STR) return false;
+        const char *value = headers->entries[i].val.u.s;
+        size += strlen(name) + strlen(value) + 4;
+        if (size > 65536) return false;
+        for (const char *p = name; *p; p++) if (!http_name_byte((unsigned char)*p)) return false;
+        for (const char *p = value; *p; p++) if (!http_value_byte((unsigned char)*p)) return false;
+        for (size_t j = 0; j < i; j++) if (!strcasecmp(name, headers->entries[j].key)) return false;
+        for (size_t j = 0; j < sizeof(reserved)/sizeof(*reserved); j++) if (!strcasecmp(name, reserved[j])) return false;
+        if (has_user && !strcasecmp(name, "Authorization")) return false;
+    }
+    return true;
+}
+
+static AnimaVal http_request(const char *method, const char *url, const char *body, int64_t timeout_ms, AnimaMap *headers, HttpSink *sink) {
     // One time limit for the whole request, as http.Client.Timeout is.
     int64_t deadline = mono_ms() + (timeout_ms > 0 ? timeout_ms : 5000);
     Url u = {0};
@@ -3698,13 +3796,31 @@ static AnimaVal http_do(const char *method, const char *url, const char *body, i
         free(b.p); free(bad); url_free(&u);
         return r;
     }
+    if (headers && !http_headers_valid(headers, u.has_user)) {
+        url_free(&u);
+        return v_err("invalid request headers");
+    }
     AnimaBuf shown = {0}, who = {0};
     url_shown(&u, &shown);
     buf_put(&who, method[0] == 'P' ? "Post " : "Get ");
     go_quote(&who, shown.p, shown.len);
-    AnimaVal answer = http_ask(method, &u, who.p, body, deadline);
+    AnimaVal answer = http_ask(method, &u, who.p, body, deadline, headers, sink);
     free(shown.p); free(who.p); url_free(&u);
     return answer;
+}
+
+static AnimaVal http_custom(const char *method, AnimaVal url, AnimaVal body, AnimaVal headers,
+                            const char *path, int64_t limit, AnimaVal timeout) {
+    if (headers.kind != VAL_MAP || !headers.u.map) return v_err("invalid request headers");
+    if (path && (limit < 1 || limit > 1073741824)) return v_err("invalid download limit");
+    HttpSink sink = {0};
+    sink.path = path;
+    sink.left = (size_t)limit;
+    return http_request(method, url.u.s, body.u.s, timeout.u.i, headers.u.map, path ? &sink : NULL);
+}
+
+static AnimaVal http_do(const char *method, const char *url, const char *body, int64_t timeout_ms) {
+    return http_request(method, url, body, timeout_ms, NULL, NULL);
 }
 
 typedef struct {
@@ -4144,7 +4260,7 @@ static AnimaVal fs_file_write_text(AnimaVal hv, const char *text) {
 
 // The text goes to a new file beside path, which then takes its name: a
 // reader sees the old text or the new, never a part of it.
-static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len) {
+static AnimaVal fs_atomic_begin(const char *path, AtomicFile *file) {
     const char *slash = strrchr(path, '/');
 #ifdef _WIN32
     const char *bslash = strrchr(path, '\\');
@@ -4156,7 +4272,6 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     else buf_putn(&t, path, (size_t)(slash - path));
 #ifdef _WIN32
     int fd = -1;
-    wchar_t *wt = NULL;
     char suffix[64];
     for (int attempt = 0; attempt < 64; attempt++) {
         unsigned int rnd = 0;
@@ -4168,12 +4283,26 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
         wchar_t *wcand = an_utf8_to_wide(cand.p);
         if (!wcand) { free(cand.p); errno = EINVAL; break; }
         fd = _wopen(wcand, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-        if (fd >= 0) { free(t.p); t = cand; wt = wcand; break; }
+        if (fd >= 0) { free(t.p); t = cand; break; }
         free(cand.p);
         if (errno != EEXIST) break;
     }
+#else
+    buf_put(&t, "/.anima-tmp-XXXXXX");
+    int fd = mkstemp(t.p);
+#endif
     if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    bool ok = fs_write_all(fd, text, len);
+    file->fd = fd;
+    file->name = t.p;
+    return v_ok(v_int(0));
+}
+
+static AnimaVal fs_atomic_finish(AtomicFile *file, const char *path, bool ok, size_t len) {
+    int fd = file->fd;
+    AnimaBuf t = {0};
+    t.p = file->name;
+#ifdef _WIN32
+    wchar_t *wt = an_utf8_to_wide(t.p);
     if (_close(fd) != 0) ok = false;
     if (!ok) { _wunlink(wt); free(t.p); return v_err("write failed"); }
     wchar_t *wpath = an_utf8_to_wide(path);
@@ -4188,10 +4317,6 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     free(t.p);
     return v_ok(v_int((int64_t)len));
 #else
-    buf_put(&t, "/.anima-tmp-XXXXXX");
-    int fd = mkstemp(t.p);
-    if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    bool ok = fs_write_all(fd, text, len);
     if (close(fd) != 0) ok = false;
     if (!ok) { unlink(t.p); free(t.p); return v_err("write failed"); }
     if (rename(t.p, path) != 0) {
@@ -4209,6 +4334,13 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     free(t.p);
     return v_ok(v_int((int64_t)len));
 #endif
+}
+
+static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len) {
+    AtomicFile file = {0};
+    AnimaVal r = fs_atomic_begin(path, &file);
+    if (v_is_variant(r, "Err")) return r;
+    return fs_atomic_finish(&file, path, fs_write_all(file.fd, text, len), len);
 }
 
 static AnimaVal fs_write_atomic(const char *path, const char *text) {

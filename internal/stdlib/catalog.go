@@ -100,7 +100,7 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.requests",
-		Description:           "Synchronous & async pooled HTTP/HTTPS client (get, post, Session, get_async, gather)",
+		Description:           "HTTP/HTTPS client (get, post, get_headers, post_headers, bounded streaming download, Session, get_async, gather)",
 		VerificationGuarantee: "Mandatory bounded timeout_ms: int[1..300_000] liveness contract + Petri Future consumption checks",
 	},
 	{

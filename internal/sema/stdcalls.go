@@ -25,6 +25,7 @@ const (
 	argList        // a list
 	argStrings
 	argInts
+	argHeaders
 	argFn0  // a function of no argument
 	argFn1  // a function of one argument
 	argElem // what the handle keeps: the T of a Channel[T] or of a Mutex
@@ -106,10 +107,13 @@ var stdSigs = map[string]stdSig{
 	"std.socket.connect_tcp":  sig(strP("host"), portP()),
 	"std.socket.bind_udp":     sig(strP("host"), portP()),
 
-	"std.requests.get":     sig(strP("url")).withTimeout(),
-	"std.requests.post":    sig(strP("url"), strP("body")).withTimeout(),
-	"std.requests.Session": sig(intP("pool_size").within(1, MaxWorkers).maybe()),
-	"std.requests.gather":  sig(stdParam{name: "futures", kind: argList}),
+	"std.requests.get_headers":  sig(strP("url"), stdParam{name: "headers", kind: argHeaders}).withTimeout(),
+	"std.requests.post_headers": sig(strP("url"), strP("body"), stdParam{name: "headers", kind: argHeaders}).withTimeout(),
+	"std.requests.download":     sig(strP("url"), stdParam{name: "headers", kind: argHeaders}, strP("path"), intP("max_bytes").within(1, 1<<30)).withTimeout(),
+	"std.requests.get":          sig(strP("url")).withTimeout(),
+	"std.requests.post":         sig(strP("url"), strP("body")).withTimeout(),
+	"std.requests.Session":      sig(intP("pool_size").within(1, MaxWorkers).maybe()),
+	"std.requests.gather":       sig(stdParam{name: "futures", kind: argList}),
 
 	"std.concurrent.ThreadPool":   sig(intP("workers").within(1, MaxWorkers), intP("queue_cap").within(1, MaxQueueCap)),
 	"std.concurrent.Channel":      sig(intP("cap").within(1, MaxQueueCap).maybe()),
@@ -353,6 +357,10 @@ func (c *checker) checkStdArg(a ast.CallArg, at Type, p stdParam, what string, n
 	case argList:
 		if at.Kind() != KindList && !unknown {
 			return bad("a list")
+		}
+	case argHeaders:
+		if !c.assignable(&MapType{Key: StrType{}, Val: StrType{}}, at, a.Value) {
+			return bad("a map[str, str]")
 		}
 	case argStrings, argInts:
 		lt, ok := at.(*ListType)

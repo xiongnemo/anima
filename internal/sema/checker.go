@@ -2582,7 +2582,7 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 		}
 		// Enforce std.requests explicit bounded timeout_ms contract!
 		if mt, ok := objTy.(*ModuleType); ok && mt.Path == "std.requests" {
-			if fe.Field == "get" || fe.Field == "post" {
+			if stdSigs["std.requests."+fe.Field].timeout {
 				if err := c.checkRequestsTimeout(e, fe.Field, sc); err != nil {
 					return nil, err
 				}
@@ -3845,7 +3845,9 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		}
 	case "std.requests":
 		switch member {
-		case "get", "post":
+		case "download":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{NewUnboundedInt(), StrType{}})}, nil
+		case "get", "post", "get_headers", "post_headers":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Entities["HttpResponse"], StrType{}})}, nil
 		case "Session":
 			return &FuncType{Return: &HandleType{Name: "req.Session", Protocol: c.info.StdHandles["req.Session"]}}, nil

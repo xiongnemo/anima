@@ -13,6 +13,9 @@ func TestLibraryBoundaryRefusals(t *testing.T) {
 	cli := buildCLI(t, dir)
 	path := filepath.Join(dir, "invalid.anm")
 	for _, tc := range []struct{ src, reason string }{
+		{"import std.requests as r\ndef main() -> int:\n    print(r.download(\"url\", {}, \"file\", 0, timeout_ms=100))\n    return 0\n", "max_bytes_bounds"},
+		{"import std.requests as r\ndef main() -> int:\n    print(r.get_headers(\"url\", {\"n\":1}, timeout_ms=100))\n    return 0\n", "map[str, str]"},
+		{"import std.requests as r\ndef main() -> int:\n    print(r.download(\"url\", {}, \"file\", 10))\n    return 0\n", "timeout_ms"},
 		{"import std.fs as fs\ndef main() -> int:\n    print(fs.read_bytes(\"empty\", 0))\n    return 0\n", "max_bytes_bounds"},
 		{"import std.fs as fs\ndef main() -> int:\n    match fs.open(\"empty\"):\n        Ok(f) ->\n            f.close()\n            print(f.read_bytes(1))\n        Err(e) -> print(e)\n    return 0\n", "use-after-close"},
 		{"import std.strings as s\ndef main() -> int:\n    print(s.join([1], \"\"))\n    return 0\n", "list[str]"},
