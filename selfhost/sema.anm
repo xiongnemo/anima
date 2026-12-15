@@ -21,6 +21,12 @@ def binding(ty: str) -> EnvSlot:
     return EnvSlot(ty=ty, source=-1, captured={})
 
 def local_binding(a: ast.ProgramArena, env: map[str, EnvSlot], ty: str, eid: int) -> EnvSlot:
+    if eid >= 0 and eid < len(a.exprs) and a.exprs[eid].kind == "ident" and ty == "fn->any":
+        name = a.exprs[eid].op
+        if name in env:
+            src = env[name].source
+            if src >= 0 and src < len(a.exprs) and a.exprs[src].items_len == 0:
+                return env[name]
     if eid >= 0 and eid < len(a.exprs) and a.exprs[eid].kind == "lambda":
         captured: map[str, EnvSlot] = {}
         _ = copy_env_into(env, mut captured)
@@ -291,9 +297,11 @@ def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaF
         if nm in info.type_aliases:
             return info.type_aliases[nm]
         return nm
-    if tn.kind == "generic":
+    if tn.kind == "generic" or tn.kind == "func":
         nm = tn.name
-        if tn.args_len == 0:
+        if tn.kind == "func":
+            nm = "fn->"
+        elif tn.args_len == 0:
             return nm
         st = tn.args_start
         ln = tn.args_len
@@ -311,10 +319,12 @@ def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaF
                 else:
                     acc = f"{acc}{arg_ty}"
             i = i + 1
+        if tn.kind == "func":
+            rty = resolve_type_node(a, info, tn.ret, fuel - 1)
+            if ln > 0:
+                acc = f"{acc},"
+            acc = f"{acc}{rty}"
         return f"{acc}]"
-    if tn.kind == "func":
-        rty = resolve_type_node(a, info, tn.ret, fuel - 1)
-        return f"fn->{rty}"
     return "any"
 
 def norm_handle_name(t: str) -> str:
@@ -404,7 +414,7 @@ def types_compatible(expected: str, actual: str) -> bool:
     if expected == "Result" and str_starts_with(actual, "Result["):
         return True
     if str_starts_with(expected, "fn->") and str_starts_with(actual, "fn->"):
-        return True
+        return not (str_starts_with(expected, "fn->[") and str_starts_with(actual, "fn->["))
     eb = norm_handle_name(expected)
     ab = norm_handle_name(actual)
     if eb == ab and is_handle_base(eb):
@@ -1080,7 +1090,7 @@ def check_pipe_expr(
         name = re.op
         if re.kind == "ident" and name in env:
             slot = env[name]
-            ret = local_result(a, mut info, slot, [lt], fuel - 1)
+            ret = local_result(a, mut info, slot, [lt], ex.line, fuel - 1)
             _ = set_expr_type(mut info, rid, slot.ty)
             _ = set_expr_type(mut info, eid, ret)
             return ret
@@ -1242,21 +1252,36 @@ def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot
             _ = add_err(mut info, fn.line, "cannot determine the propagated lambda type")
     return result
 
-def callback_result(ty: str) -> str:
-    if str_starts_with(ty, "fn->"):
-        sig = bytes.from_str(ty)
-        if sig.len() > 4:
-            match sig.slice(4, sig.len()).to_str():
-                Ok(ret) -> return ret
-                Err(_) -> return "any"
-    return "any"
+def callback_result(mut info: SemaInfo, ty: str, args: list[str], line: int) -> str:
+    # A declared fn->[A,B,R] has one more component than arguments.
+    if not str_starts_with(ty, "fn->["):
+        _ = add_err(mut info, line, f"expected a callback signature, got {ty}")
+        return "any"
+    rest = strip_generic_inner(ty, 5)
+    for arg in args:
+        parts = split_top_comma(rest)
+        if len(parts) != 2:
+            _ = add_err(mut info, line, "too many callback arguments")
+            return "any"
+        if not types_compatible(parts[0], arg):
+            _ = add_err(mut info, line, f"callback expects {parts[0]}, got {arg}")
+        rest = parts[1]
+    if len(split_top_comma(rest)) != 1:
+        _ = add_err(mut info, line, "too few callback arguments")
+        return "any"
+    return rest
 
-def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: list[str], fuel: SemaFuel) -> str:
+def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: list[str], line: int, fuel: SemaFuel) -> str:
     decreases: fuel
     src = slot.source
     if fuel > 0 and src >= 0 and src < len(a.exprs):
-        return lambda_result(a, mut info, slot.captured, a.exprs[src], args, fuel - 1)
-    return callback_result(slot.ty)
+        inferred = lambda_result(a, mut info, slot.captured, a.exprs[src], args, fuel - 1)
+        if str_starts_with(slot.ty, "fn->["):
+            declared = callback_result(mut info, slot.ty, args, line)
+            if not types_compatible(declared, inferred):
+                _ = add_err(mut info, line, f"callback returns {inferred}, expected {declared}")
+        return inferred
+    return callback_result(mut info, slot.ty, args, line)
 
 def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
     decreases: fuel
@@ -1294,9 +1319,9 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
                 if ref.kind == "lambda":
                     result = lambda_result(a, mut info, env, ref, [list_elem_type(items)], fuel - 1)
                 elif ref.kind == "ident" and key in env and str_starts_with(args[1], "fn->"):
-                    result = local_result(a, mut info, env[key], [list_elem_type(items)], fuel - 1)
+                    result = local_result(a, mut info, env[key], [list_elem_type(items)], ex.line, fuel - 1)
                 elif ref.kind != "ident" and str_starts_with(args[1], "fn->"):
-                    result = callback_result(args[1])
+                    result = callback_result(mut info, args[1], [list_elem_type(items)], ex.line)
                 else:
                     _ = add_err(mut info, ex.line, f"{name} expects a unary function")
     if name == "filter":
@@ -1391,7 +1416,7 @@ def check_call_expr(
             _s = set_expr_type(mut info, eid, vty)
             return vty
         if nm in env:
-            ret = local_result(a, mut info, env[nm], arg_tys, fuel - 1)
+            ret = local_result(a, mut info, env[nm], arg_tys, ex.line, fuel - 1)
             _s = set_expr_type(mut info, eid, ret)
             return ret
         if nm in info.funcs:

@@ -2746,6 +2746,12 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 			if len(e.Args) != len(ft.Params) {
 				return nil, fmt.Errorf("%s: this function takes %s, got %d", e.Span, plural(len(ft.Params), "argument"), len(e.Args))
 			}
+			for i, arg := range e.Args {
+				want, got := ft.Params[i].Type, c.info.ExprTypes[arg.Value]
+				if !c.assignable(want, got, arg.Value) || !withinRange(want, got) {
+					return nil, fmt.Errorf("%s: callback argument %d expects %s, got %s", arg.Span, i+1, want, got)
+				}
+			}
 		} else if err := c.checkStdCall(e, e.Callee.(*ast.FieldExpr)); err != nil {
 			return nil, err
 		} else if mt, ok := c.info.ExprTypes[e.Callee.(*ast.FieldExpr).Object].(*ModuleType); ok && mt.Path == "std.requests" && e.Callee.(*ast.FieldExpr).Field == "gather" {
@@ -3647,9 +3653,7 @@ func (c *checker) foldType(fn ast.Expr, sc *scope, acc, elem Type) (Type, error)
 	return nil, fmt.Errorf("%s: fold callback has no stable return type", fn.GetSpan())
 }
 
-// stageFn checks the function a stage or a standard call is given, a lambda
-// or the name of one, with the types it is called with. ok is false for
-// anything else.
+// stageFn checks a lambda or a typed callback against the stage's inputs.
 func (c *checker) stageFn(fn ast.Expr, sc *scope, params ...Type) (Type, bool, error) {
 	if lam, ok := fn.(*ast.LambdaExpr); ok {
 		if len(lam.Params) != len(params) {
@@ -3671,6 +3675,15 @@ func (c *checker) stageFn(fn ast.Expr, sc *scope, params ...Type) (Type, bool, e
 		}
 		c.info.ExprTypes[fn] = &FuncType{Return: ret}
 		return ret, true, nil
+	}
+	if ft, ok := c.info.ExprTypes[fn].(*FuncType); ok && len(ft.Params) == len(params) {
+		for i, got := range params {
+			want := ft.Params[i].Type
+			if !isAssignable(want, got) || !withinRange(want, got) {
+				return nil, true, fmt.Errorf("%s: callback argument %d expects %s, got %s", fn.GetSpan(), i+1, want, got)
+			}
+		}
+		return ft.Return, true, nil
 	}
 	return nil, false, nil
 }

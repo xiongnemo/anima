@@ -175,6 +175,10 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
 		{"map_callback_try", "def use(f: fn(int) -> Result[int, str]) -> list[Result[int, str]]:\n    return [Ok(1)] |> map(x => f(x?))\n"},
+		{"typed_pipe_extra", "def use(f: fn(int, str) -> int) -> int:\n    return 1 |> f(\"a\")\n"},
+		{"typed_pipe_nested", "def use(f: fn(Result[int, str]) -> int, n: Result[int, str]) -> int:\n    return n |> f\n"},
+		{"typed_map", "def use(f: fn(int) -> str) -> list[str]:\n    return [1] |> map(f)\n"},
+		{"callback_alias", "def main() -> int:\n    f = () => 7\n    g = f\n    return g()\n"},
 		{"map_workflow_try", `workflow W(n: int) -> Result[int, str]:
     start -> Finish
     step Finish -> done:
@@ -241,6 +245,12 @@ def main() -> int:
 		src  string
 	}{
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
+		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
+		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
+		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
+		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
+		{"typed_map_type", "def use(f: fn(str) -> int) -> list[int]:\n    return [1] |> map(f)\n"},
+		{"annotated_pipe_type", "def main() -> int:\n    f: fn(str) -> str = x => x\n    print(1 |> f)\n    return 0\n"},
 		{"reassigned_mapper", "def main() -> int:\n    mapper = x => x\n    mapper = x => \"a\"\n    return [1] |> map(mapper) |> sum()\n"},
 		{"shadowed_capture_sum", "def main() -> int:\n    x = \"s\"\n    get = () => x\n    return [1] |> map(x => get()) |> sum()\n"},
 		{"non_value_callback", "def pair(x: int, y: int) -> int:\n    return x\ndef main() -> int:\n    return [1] |> map(pair) |> sum()\n"},
