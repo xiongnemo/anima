@@ -35,6 +35,20 @@ func verifySrc(t *testing.T, src string) *Report {
 	return Verify(info)
 }
 
+func TestCallbackArgumentBounds(t *testing.T) {
+	for _, call := range []string{"f(n)", "n |> f", "n |> f()"} {
+		src := `def use(f: fn(int[0..10]) -> int) -> int:
+    n = 3
+    return ` + call + "\n"
+		if !verifySrc(t, src).OK() {
+			t.Errorf("%s: expected proof for n = 3", call)
+		}
+		if verifySrc(t, strings.Replace(src, "n = 3", "n = 11", 1)).OK() {
+			t.Errorf("%s: accepted n = 11", call)
+		}
+	}
+}
+
 func TestFoldCallbackAccumulator(t *testing.T) {
 	const src = `def main() -> int:
     f = [1, 2] |> fold(() => 1, (acc, x) => () => (0 / acc()))

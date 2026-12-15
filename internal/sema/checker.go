@@ -2746,11 +2746,18 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 			if len(e.Args) != len(ft.Params) {
 				return nil, fmt.Errorf("%s: this function takes %s, got %d", e.Span, plural(len(ft.Params), "argument"), len(e.Args))
 			}
+			var ranges []ArgRange
 			for i, arg := range e.Args {
 				want, got := ft.Params[i].Type, c.info.ExprTypes[arg.Value]
-				if !c.assignable(want, got, arg.Value) || !withinRange(want, got) {
+				if !c.assignable(want, got, arg.Value) {
 					return nil, fmt.Errorf("%s: callback argument %d expects %s, got %s", arg.Span, i+1, want, got)
 				}
+				if it, ok := want.(*IntType); ok && it.IsBounded {
+					ranges = append(ranges, ArgRange{Expr: arg.Value, Name: fmt.Sprintf("callback_arg_%d", i+1), Range: it})
+				}
+			}
+			if len(ranges) > 0 {
+				c.info.ArgRanges[e] = ranges
 			}
 		} else if err := c.checkStdCall(e, e.Callee.(*ast.FieldExpr)); err != nil {
 			return nil, err
