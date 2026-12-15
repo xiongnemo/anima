@@ -778,9 +778,7 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.json":       true,
 		"std.regex":      true,
 		"std.bytes":      true,
-
-		"std.compress": true,
-
+		"std.compress":   true,
 		"std.crypto":     true,
 		"std.fs":         true,
 		"std.cli":        true,
@@ -2565,7 +2563,8 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				if len(args) != 0 {
 					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(args))
 				}
-				ret := &ListType{Elem: mt.Key}
+				// Map writes enforce key kind, not integer key refinements.
+				ret := &ListType{Elem: widenInt(mt.Key)}
 				c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
 				return ret, nil
 			}

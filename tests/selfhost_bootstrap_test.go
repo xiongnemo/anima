@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/xiongnemo/anima/internal/native"
@@ -144,6 +145,62 @@ def main() -> int:
 				t.Fatalf("stage2 verify %s missing PASS banner:\n%s", vc.name, string(out))
 			}
 		})
+	}
+
+	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
+	for _, name := range []string{"csv", "datetime", "decimal", "toml", "regex", "compress"} {
+		doc, err := os.ReadFile(filepath.Join("..", "docs", "stdlib", name+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, _ := strings.Cut(string(doc), "```anima\n")
+		src, _, ok := strings.Cut(rest, "```")
+		if !ok {
+			t.Fatalf("missing %s example", name)
+		}
+		samples[name] = src
+	}
+	for name, src := range samples {
+		t.Run("stage2_stdlib/"+name, func(t *testing.T) {
+			path := filepath.Join(tmpDir, name+".anm")
+			if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cFile := path + ".c"
+			out, err := exec.Command(stage2Bin, "verify-and-emit-c", path, cFile, runtimeHdr).CombinedOutput()
+			if err != nil || !bytes.Contains(out, []byte("ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")) {
+				t.Fatalf("verification failed: %v\n%s", err, out)
+			}
+			bin := path + ".native" + ext
+			if err := native.CompileCFile(cFile, bin); err != nil {
+				t.Fatal(err)
+			}
+			want, err := exec.Command(animaBin, "run", path).CombinedOutput()
+			if err != nil {
+				t.Fatalf("VM: %v\n%s", err, want)
+			}
+			if got, err := exec.Command(bin).CombinedOutput(); err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("native: %v\n%s\nwant: %s", err, got, want)
+			}
+		})
+	}
+	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	for _, tc := range []struct{ args, reason string }{
+		{`{}, "file", 10, timeout_ms=100`, pass},
+		{`{}, "file", 0, timeout_ms=100`, "max_bytes_bounds"},
+		{`{}, "file", 1, timeout_ms=300001`, "timeout_ms_bounds"},
+		{`{}, "file", 1`, "expects 5 arguments"},
+		{`{"x": 1}, "file", 1, timeout_ms=100`, "map[str,str]"},
+	} {
+		path := filepath.Join(tmpDir, "download.anm")
+		src := "import std.requests as r\ndef main() -> int:\n    print(r.download(\"url\", " + tc.args + "))\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput()
+		if (err == nil) != (tc.reason == pass) || !bytes.Contains(out, []byte(tc.reason)) {
+			t.Errorf("download(%s): %v\n%s", tc.args, err, out)
+		}
 	}
 
 	// Compile & run every example with Stage 2 and verify exact runtime parity with Go VM.

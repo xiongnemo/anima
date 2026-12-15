@@ -452,6 +452,8 @@ func formatStdParam(p stdParam) string {
 		ty = "list[str]"
 	case argInts:
 		ty = "list[int]"
+	case argHeaders:
+		ty = "map[str, str]"
 	case argFn0:
 		ty = "fn()"
 	case argFn1:

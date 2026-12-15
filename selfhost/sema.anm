@@ -1083,6 +1083,73 @@ def check_pipe_expr(
     _s = set_expr_type(mut info, eid, rt)
     return rt
 
+def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, path: str, member: str, actual: list[str]) -> int:
+    names: list[str] = []
+    types: list[str] = []
+    if path == "std.requests" and member == "get_headers":
+        names = ["url", "headers", "timeout_ms"]
+        types = ["str", "map[str,str]", "int"]
+    elif path == "std.requests" and member == "post_headers":
+        names = ["url", "body", "headers", "timeout_ms"]
+        types = ["str", "str", "map[str,str]", "int"]
+    elif path == "std.requests" and member == "download":
+        names = ["url", "headers", "path", "max_bytes", "timeout_ms"]
+        types = ["str", "map[str,str]", "str", "int", "int"]
+    elif path == "std.regex" and member == "find_all":
+        names = ["pattern", "text", "limit"]
+        types = ["str", "str", "int"]
+    elif path == "std.regex" and (member == "fullmatch" or member == "is_match" or member == "search"):
+        names = ["pattern", "text"]
+        types = ["str", "str"]
+    elif path == "std.compress" and member == "lz4_decompress":
+        names = ["data", "max_bytes"]
+        types = ["ByteView", "int"]
+    elif path == "std.compress" and member == "lz4_compress":
+        names = ["data"]
+        types = ["ByteView"]
+    elif path == "std.sort" and member == "strings":
+        names = ["items"]
+        types = ["list[str]"]
+    elif path == "std.sort" and member == "ints":
+        names = ["items"]
+        types = ["list[int]"]
+    elif path == "std.io" and member == "write_err":
+        names = ["text"]
+        types = ["str"]
+    elif path == "std.time" and member == "monotonic_ms":
+        names = []
+    elif path == "std.sort" or path == "std.regex" or path == "std.compress":
+        return add_err(mut info, ex.line, f"unknown member {path}.{member}")
+    else:
+        return 0
+    if len(names) != len(actual) or len(names) != len(types) or len(names) > 5:
+        return add_err(mut info, ex.line, f"{path}.{member} expects {len(names)} arguments")
+    start = ex.items_start
+    if start < 0 or start > len(a.call_args) or len(names) > len(a.call_args) - start:
+        return add_err(mut info, ex.line, f"invalid argument list for {member}")
+    i: int[0..5] = 0
+    while i < len(names):
+        invariant: i >= 0 and i <= len(names)
+        decreases: len(names) - i
+        if i < len(names) and i < len(types) and i < len(actual):
+            j = start + i
+            if j >= 0 and j < len(a.call_args):
+                ca = a.call_args[j]
+                want = types[i]
+                got = actual[i]
+                name = names[i]
+                if ca.is_mut or ca.is_own or (ca.name != name and (ca.name != "" or name == "timeout_ms")):
+                    return add_err(mut info, ex.line, f"{member} expects {name}")
+                ok = got == want or (want == "ByteView" and norm_handle_name(got) == "ByteView")
+                if ca.val >= 0 and ca.val < len(a.exprs):
+                    arg = a.exprs[ca.val]
+                    if arg.items_len == 0 and ((arg.kind == "map" and name == "headers") or (arg.kind == "list" and name == "items")):
+                        ok = True
+                if not ok:
+                    return add_err(mut info, ex.line, f"{member} expects {name}: {want}, got {got}")
+        i = i + 1
+    return 0
+
 def check_call_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -1188,6 +1255,7 @@ def check_call_expr(
         mod_al = lhs.op
         if lhs.kind == "ident" and (mod_al in info.imports):
             mod_path = info.imports[mod_al]
+            _std = check_std_args(a, mut info, ex, mod_path, ce.op, arg_tys)
             targ_s = ""
             if ex.targs_len > 0 and ex.targs_start >= 0 and ex.targs_start < len(a.type_ids):
                 targ_s = resolve_type_node(a, info, a.type_ids[ex.targs_start], fuel - 1)

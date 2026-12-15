@@ -23,7 +23,8 @@ def remaining_ms(ctx: Context) -> Budget:
         return 0
     now = _ctx_time.monotonic_ms()
     start = ctx.started
-    if start < 0 or now < start:
+    # Both clocks must fit a nonnegative signed nanosecond duration.
+    if start < 0 or start > 9223372036854 or now < 0 or now > 9223372036854 or now < start:
         return 0
     elapsed = now - start
     if elapsed >= ctx.budget:

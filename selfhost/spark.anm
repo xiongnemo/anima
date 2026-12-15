@@ -85,6 +85,7 @@ entity SparkCtx:
     type_aliases: map[str, DeclIdx]
     entities: map[str, DeclIdx]
     funcs: map[str, DeclIdx]
+    imports: map[str, str]
     cur_func: str
     cur_decl_idx: int
     cur_ret_type: int
@@ -892,6 +893,16 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
             _ = prove_goal(mut ctx, cenv, g_lt, "rec_decreases_step", e.line, e.col)
     return 0
 
+def check_std_bound(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, nargs: int[0..256], name: str, pos: int, lo: int, hi: int, fuel: SparkFuel) -> int:
+    decreases: fuel
+    arg = find_call_arg(prog, e.items_start, nargs, name, pos)
+    if arg < 0 or fuel == 0:
+        return record_vc(mut ctx, name + "_bounds", "UNKNOWN", e.line, e.col, "missing bounded argument")
+    tr = eval_int_term(prog, mut ctx, env, arg, False, False, fuel - 1)
+    if not tr.ok:
+        return record_vc(mut ctx, name + "_bounds", "UNKNOWN", e.line, e.col, "unknown argument range")
+    return prove_range(mut ctx, env, tr.term, lo, hi, name + "_bounds", e.line, e.col)
+
 def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
@@ -914,6 +925,19 @@ def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
     if e.left < 0 or e.left >= len(prog.exprs):
         return 0
     cal = prog.exprs[e.left]
+    if cal.kind == "field":
+        mod_alias = expr_ident_name(prog, cal.left)
+        if mod_alias in ctx.imports:
+            path = ctx.imports[mod_alias]
+            if path == "std.requests" or path == "std.http":
+                if cal.op == "download":
+                    _ = check_std_bound(prog, mut ctx, env, e, nargs, "max_bytes", 3, 1, 1073741824, fuel - 1)
+                if cal.op == "get_headers" or cal.op == "post_headers" or cal.op == "download":
+                    _ = check_std_bound(prog, mut ctx, env, e, nargs, "timeout_ms", -1, 1, 300000, fuel - 1)
+            if path == "std.regex" and cal.op == "find_all":
+                _ = check_std_bound(prog, mut ctx, env, e, nargs, "limit", 2, 1, 4096, fuel - 1)
+            if path == "std.compress" and cal.op == "lz4_decompress":
+                _ = check_std_bound(prog, mut ctx, env, e, nargs, "max_bytes", 1, 0, 16777216, fuel - 1)
     if cal.kind != "ident":
         return 0
     fname = cal.op
@@ -940,6 +964,8 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
         _ = check_expr_vcs(prog, mut ctx, env, e.right, fuel - 1)
         return 0
+    if e.kind == "try":
+        return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "unary":
         if e.op == "-":
             _ = eval_int_term(prog, mut ctx, env, eid, False, True, fuel - 1)
@@ -1868,6 +1894,7 @@ def verify_program(prog: ast.ProgramArena) -> SparkReport:
         type_aliases={},
         entities={},
         funcs={},
+        imports={},
         cur_func="",
         cur_decl_idx=-1,
         cur_ret_type=-1,
@@ -1891,6 +1918,8 @@ def verify_program(prog: ast.ProgramArena) -> SparkReport:
             d = prog.decls[i]
             if d.kind == "type_alias":
                 ctx.type_aliases[d.name] = DeclIdx(idx=i)
+            elif d.kind == "import":
+                ctx.imports[d.extra] = d.name
             elif d.kind == "entity":
                 ctx.entities[d.name] = DeclIdx(idx=i)
             elif d.kind == "def":
