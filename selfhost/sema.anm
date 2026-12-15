@@ -1067,6 +1067,13 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
+            if ce.kind == "ident" and ce.op == "sum" and not (ce.op in info.funcs) and not (ce.op in env):
+                empty = ex.left >= 0 and ex.left < len(a.exprs) and a.exprs[ex.left].kind == "list" and a.exprs[ex.left].items_len == 0
+                if re.items_len != 0 or (lt != "list[int]" and not empty):
+                    _ = add_err(mut info, ex.line, "sum expects list[int] and no arguments")
+                _ = set_expr_type(mut info, rid, "int")
+                _ = set_expr_type(mut info, eid, "int")
+                return "int"
             if ce.kind == "field" and ce.left >= 0 and ce.left < len(a.exprs):
                 obj = a.exprs[ce.left]
                 if obj.kind == "ident" and obj.op in info.imports:

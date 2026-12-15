@@ -157,6 +157,8 @@ def unpack() -> Result[b.ByteView, str]:
     return data |> z.lz4_decompress(4)
 def main() -> int:
     print([2, 1] |> s.ints())
+    xs = [1, 2]
+    print(s.ints([1, xs |> sum()]))
     print("a" |> re.find_all("abb", 2))
     match unpack():
         Ok(raw) -> print(raw.to_hex())
