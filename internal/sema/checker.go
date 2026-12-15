@@ -4494,6 +4494,11 @@ func unifyTypes(a, b Type) Type {
 		return UnknownType{}
 	}
 	switch x := a.(type) {
+	case *FuncType:
+		if joined, ok := callbackResult(x, b); ok {
+			return joined
+		}
+		return UnknownType{}
 	case *IntType:
 		// The smallest range that holds the values of both.
 		y, ok := b.(*IntType)

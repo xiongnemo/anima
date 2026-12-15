@@ -378,6 +378,47 @@ def norm_handle_name(t: str) -> str:
 def is_handle_base(name: str) -> bool:
     return (name == "ByteView" or name == "File" or name == "TcpListener" or name == "TcpStream" or name == "UdpSocket" or name == "Session" or name == "Response" or name == "Channel" or name == "Future" or name == "Mutex" or name == "Semaphore" or name == "ThreadPool")
 
+def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if left == right:
+        return left
+    if fuel == 0:
+        return ""
+    a = split_top_comma(left)
+    b = split_top_comma(right)
+    if len(a) == 2 and len(b) == 2:
+        if a[0] != b[0]:
+            return ""
+        tail = join_callback_parts(a[1], b[1], fuel - 1)
+        if tail != "":
+            return f"{a[0]},{tail}"
+        return ""
+    if len(a) != 1 or len(b) != 1:
+        return ""
+    if left == "any":
+        return right
+    if right == "any":
+        return left
+    if str_starts_with(left, "Option[") and str_starts_with(right, "Option["):
+        elem = join_callback_parts(strip_generic_inner(left, 7), strip_generic_inner(right, 7), fuel - 1)
+        if elem != "":
+            return f"Option[{elem}]"
+    if str_starts_with(left, "Result[") and str_starts_with(right, "Result["):
+        lhs = split_top_comma(strip_generic_inner(left, 7))
+        rhs = split_top_comma(strip_generic_inner(right, 7))
+        if len(lhs) == 2 and len(rhs) == 2:
+            val = join_callback_parts(lhs[0], rhs[0], fuel - 1)
+            err = join_callback_parts(lhs[1], rhs[1], fuel - 1)
+            if val != "" and err != "":
+                return f"Result[{val},{err}]"
+    return ""
+
+def join_callbacks(left: str, right: str) -> str:
+    sig = join_callback_parts(strip_generic_inner(left, 5), strip_generic_inner(right, 5), 128)
+    if sig == "":
+        return ""
+    return f"fn->[{sig}]"
+
 def types_compatible(expected: str, actual: str) -> bool:
     if expected == "any" or actual == "any" or expected == "" or actual == "":
         return True
@@ -415,8 +456,10 @@ def types_compatible(expected: str, actual: str) -> bool:
         return False
     if expected == "Result" and str_starts_with(actual, "Result["):
         return True
+    if str_starts_with(expected, "fn->[") and str_starts_with(actual, "fn->["):
+        return join_callbacks(expected, actual) != ""
     if str_starts_with(expected, "fn->") and str_starts_with(actual, "fn->"):
-        return not (str_starts_with(expected, "fn->[") and str_starts_with(actual, "fn->["))
+        return True
     eb = norm_handle_name(expected)
     ab = norm_handle_name(actual)
     if eb == ab and is_handle_base(eb):
@@ -812,6 +855,8 @@ def check_expr(
                         elem_ty = et
                     elif not types_compatible(elem_ty, et):
                         _ = add_err(mut info, ex.line, f"mixed list elements: {elem_ty} and {et}")
+                    elif str_starts_with(elem_ty, "fn->[") and str_starts_with(et, "fn->["):
+                        elem_ty = join_callbacks(elem_ty, et)
                     elif et == "any":
                         elem_ty = "any"
                 i = i + 1
@@ -843,6 +888,8 @@ def check_expr(
                             kty = "any"
                         if vt == "any":
                             vty = "any"
+                        elif str_starts_with(vty, "fn->[") and str_starts_with(vt, "fn->["):
+                            vty = join_callbacks(vty, vt)
                 i = i + 1
         ty = f"map[{kty},{vty}]"
         _s = set_expr_type(mut info, eid, ty)

@@ -181,6 +181,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"callback_alias", "def main() -> int:\n    f = () => 7\n    g = f\n    return g()\n"},
 		{"stored_callback", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f()\n"},
 		{"stored_unary", "def main() -> int:\n    fs = [x => 7]\n    f = fs[0]\n    return f(1)\n"},
+		{"stored_options", "def main() -> int:\n    fs = [() => Some(7), () => None]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
 		{"void_callback", "def use(f: fn(int)):\n    f(1)\ndef apply(g: fn(int) -> void):\n    use(g)\n"},
 		{"map_workflow_try", `workflow W(n: int) -> Result[int, str]:
     start -> Finish
@@ -252,6 +254,7 @@ def main() -> int:
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"stored_callback_return", "def main() -> int:\n    fs = [() => \"s\"]\n    f = fs[0]\n    return f()\n"},
 		{"stored_callback_subtract", "def main() -> int:\n    fs = [x => x - 1]\n    f = fs[0]\n    return f(\"a\")\n"},
+		{"stored_mixed_options", "def use() -> Option[int]:\n    fs = [() => None, () => Some(1), () => Some(\"x\")]\n    f = fs[2]\n    return f()\n"},
 		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
 		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
 		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
