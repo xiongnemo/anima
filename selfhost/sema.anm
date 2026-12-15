@@ -1486,6 +1486,10 @@ def check_stmt(
     if sk == "let":
         vt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
         sname = st.name
+        if sname in cur:
+            prev = cur[sname].source
+            if prev >= 0 and prev < len(a.exprs) and a.exprs[prev].items_len > 0:
+                return add_err(mut info, st.line, f"{sname} names a lambda and is not assigned again")
         if st.type_id >= 0:
             ann = resolve_type_node(a, info, st.type_id, fuel - 1)
             if not types_compatible(ann, vt):
@@ -1498,6 +1502,8 @@ def check_stmt(
                     existing_ty = cur[sname].ty
                     if not types_compatible(existing_ty, vt):
                         _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
+                    if str_starts_with(existing_ty, "fn->"):
+                        cur[sname] = local_binding(a, cur, vt, st.expr1)
                 else:
                     cur[sname] = local_binding(a, cur, vt, st.expr1)
         return 0

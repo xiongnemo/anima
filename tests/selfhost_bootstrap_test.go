@@ -178,6 +178,9 @@ def main() -> int:
     prefix = "b"
     label = n => prefix + prefix
     print([1] |> map(prefix => label(prefix)))
+    value = () => 1
+    value = () => "s"
+    print(value() + value())
     match Some(xs):
         Some(values) -> print(values |> filter(x => x > 1))
         None -> print(0)
