@@ -116,8 +116,9 @@ var stdSigs = map[string]stdSig{
 	"std.fs.read_text":    sig(strP("path")),
 	"std.fs.write_atomic": sig(strP("path"), strP("text")),
 
-	"std.cli.args":    sig(),
-	"std.cli.env_get": sig(strP("name")),
+	"std.cli.args":      sig(),
+	"std.cli.env_get":   sig(strP("name")),
+	"std.cli.parse_int": sig(strP("text")),
 
 	"std.io.read_line": sig(),
 	"std.io.prompt":    sig(strP("text")),

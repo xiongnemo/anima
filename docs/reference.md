@@ -463,7 +463,7 @@ See [docs/protocols.md](protocols.md).
 | `std.bytes` | Immutable `ByteView` (`from_str`, `u16_be`, `u32_be`, `concat`, `slice`, `read_u8`, `read_u16_be`, `read_u32_be`, `to_hex`, `to_base64`) |
 | `std.crypto` | `sha1`, `sha256`, `hmac_sha256`, `random_bytes` |
 | `std.fs` | `read_text`, `write_text`, `exists`, `open` (`File`) |
-| `std.cli` | `args()`, `env_get(name)` |
+| `std.cli` | `args()`, `env_get(name)`, `parse_int(text)` |
 | [`std.argparse`](stdlib.md#stdargparse) | `parse`, `parse_args`, `usage`, flags, string and integer options, positional arguments |
 | `std.io` | `read_line()`, `prompt(text)`, `write(text)` |
 | `std.time` | `now_ms()`, `sleep_ms(ms)` |

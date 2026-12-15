@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -463,6 +464,25 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 			out[i] = VStr(a)
 		}
 		return VList(out), nil
+
+	case "std.cli.parse_int":
+		text := args[0].Str
+		for i, b := range text {
+			if i == 0 && (b == '+' || b == '-') {
+				continue
+			}
+			if b < '0' || b > '9' {
+				return VErr("expected an integer"), nil
+			}
+		}
+		n, err := strconv.ParseInt(text, 10, 64)
+		if errors.Is(err, strconv.ErrRange) {
+			return VErr("integer out of range"), nil
+		}
+		if err != nil {
+			return VErr("expected an integer"), nil
+		}
+		return VOk(VInt(n)), nil
 
 	case "std.cli.env_get":
 		v, ok := os.LookupEnv(args[0].Str)

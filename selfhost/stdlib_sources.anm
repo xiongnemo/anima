@@ -74,38 +74,6 @@ def _valid_name(s: str, short: bool) -> bool:
             return False
     return True
 
-def _decimal(s: str) -> Result[int, str]:
-    v = _ap_bytes.from_str(s)
-    n = v.len()
-    if n == 0:
-        return Err("expected an integer")
-    neg = v.read_u8(0) == 45
-    i = 0
-    if neg or v.read_u8(0) == 43:
-        if n == 1:
-            return Err("expected an integer")
-        i = 1
-    # Accumulate negatively so INT64_MIN is representable.
-    acc = 0
-    while i < n:
-        invariant: i >= 0 and i <= n and acc <= 0
-        decreases: n - i
-        b = v.read_u8(i)
-        if b < 48 or b > 57:
-            return Err("expected an integer")
-        digit = b - 48
-        if acc < -922337203685477580:
-            return Err("integer out of range")
-        if acc == -922337203685477580 and digit > 8:
-            return Err("integer out of range")
-        acc = acc * 10 - digit
-        i += 1
-    if neg:
-        return Ok(acc)
-    if acc < -9223372036854775807:
-        return Err("integer out of range")
-    return Ok(-acc)
-
 ## Render usage and descriptions without reading the command line.
 def usage(program: str, specs: list[Spec]) -> str:
     synopsis = f"Usage: {program} [options]"
@@ -129,7 +97,7 @@ def usage(program: str, specs: list[Spec]) -> str:
                 if spec.fallback != "":
                     label = f"{label} (default: {spec.fallback})"
         lines = f"{lines}\\n  {label}  {spec.desc}"
-    return synopsis + lines
+    return f"{synopsis}{lines}"
 
 def _is_option(s: str) -> bool:
     v = _ap_bytes.from_str(s)
@@ -172,26 +140,25 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
                     return Err(f"invalid, reserved or duplicate alias: {alias}")
                 options[alias] = spec
             if spec.kind == "integer":
-                args.numbers[name] = _decimal(spec.fallback)?
+                args.numbers[name] = _ap_cli.parse_int(spec.fallback)?
             elif spec.kind == "option":
                 args.strings[name] = spec.fallback
             elif spec.kind != "flag" and spec.kind != "required":
                 return Err(f"unknown argument kind: {spec.kind}")
     literal = False
     pos = 0
-    i = 0
-    while i < len(argv):
-        invariant: i >= 0 and i <= len(argv) and pos >= 0 and pos <= len(positions)
-        decreases: len(argv) - i
+    consumed = False
+    for i in 0..len(argv):
         word = argv[i]
-        i += 1
-        if not literal and word == "--":
+        if consumed:
+            consumed = False
+        elif not literal and word == "--":
             literal = True
         elif not literal and (word == "--help" or word == "-h"):
             args.help = usage(program, specs)
             return Ok(args)
         elif not literal and _is_option(word):
-            parts = _option_parts(word)?
+            parts: list[str] = _option_parts(word)?
             if len(parts) == 0:
                 return Err("empty option")
             key = parts[0]
@@ -209,19 +176,19 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
                 if len(parts) > 1:
                     val = parts[1]
                 else:
-                    if i >= len(argv):
+                    if i + 1 >= len(argv):
                         return Err(f"missing value for {key}")
-                    val = argv[i]
+                    val = argv[i + 1]
                     if _is_option(val) and (opt.kind != "integer" or val == "--" or val in options or val == "--help" or val == "-h"):
                         return Err(f"missing value for {key}")
-                    i += 1
+                    consumed = True
                 if opt.kind == "integer":
-                    match _decimal(val):
+                    match _ap_cli.parse_int(val):
                         Ok(num) -> args.numbers[opt.name] = num
                         Err(msg) -> return Err(f"{key}: {msg}")
                 else:
                     args.strings[opt.name] = val
-        elif pos < len(positions):
+        elif pos >= 0 and pos < len(positions) and pos < 9223372036854775807:
             pname = positions[pos]
             args.strings[pname] = word
             args.seen[pname] = True
@@ -231,7 +198,7 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
             args.seen[tail] = True
         else:
             return Err(f"unexpected argument: {word}")
-    if pos < len(positions):
+    if pos >= 0 and pos < len(positions):
         return Err(f"missing argument: {positions[pos]}")
     for spec in specs:
         if spec.kind == "required" and not (spec.name in args.seen):
@@ -240,7 +207,7 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
 
 ## Parse the current process's arguments, skipping the program name.
 def parse(program: str, specs: list[Spec]) -> Result[Args, str]:
-    raw = _ap_cli.args()
+    raw: list[str] = _ap_cli.args()
     argv: list[str] = []
     for i in 1..len(raw):
         argv = argv.append(raw[i])

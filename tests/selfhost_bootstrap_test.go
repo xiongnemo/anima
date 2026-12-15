@@ -128,6 +128,7 @@ def main() -> int:
 		{"examples/escrow_service.anm", filepath.Join("..", "examples", "escrow_service.anm"), true},
 		{"examples/single_lane_bridge.anm", filepath.Join("..", "examples", "single_lane_bridge.anm"), true},
 		{"examples/alloy_filesystem.anm", filepath.Join("..", "examples", "alloy_filesystem.anm"), true},
+		{"examples/orders_check.anm", filepath.Join("..", "examples", "orders_check.anm"), true},
 		{"stage2_pos_2pc.anm", pos2PC, true},
 		{"tests/bugs/rel_filesystem_cycle.anm", filepath.Join("..", "tests", "bugs", "rel_filesystem_cycle.anm"), false},
 		{"tests/bugs/dist_2pc_unilateral_commit.anm", filepath.Join("..", "tests", "bugs", "dist_2pc_unilateral_commit.anm"), false},
@@ -176,6 +177,16 @@ def main() -> int:
 			}
 			if !bytes.Equal(shOut, vmOut) {
 				t.Fatalf("parity mismatch on %s:\n--- selfhost ---\n%s\n--- go vm ---\n%s", base, string(shOut), string(vmOut))
+			}
+			if base == "orders_check.anm" {
+				batch := filepath.Join(tmpDir, "orders.json")
+				if err := os.WriteFile(batch, []byte(`{"orders":[{"id":"A","cents":250}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+				out, err := exec.Command(binOut, "-v", "--expected=250", batch).CombinedOutput()
+				if err != nil || string(bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n"))) != "A: 250\ntotal: 250, expected: 250\n" {
+					t.Fatalf("selfhost orders-check: %v\n%s", err, out)
+				}
 			}
 		})
 	}

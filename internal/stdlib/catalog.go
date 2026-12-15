@@ -63,13 +63,13 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.cli",
-		Description:           "Process arguments (args) and environment (env_get)",
-		VerificationGuarantee: "Missing variables are represented by Option[str]",
+		Description:           "Process arguments (args), decimal integers (parse_int) and environment (env_get)",
+		VerificationGuarantee: "Missing variables use Option[str]; invalid or out-of-range integers return Err",
 	},
 	{
 		Path:                  "std.argparse",
 		Description:           "Declarative command-line flags, string and integer options, positionals and automatic help",
-		VerificationGuarantee: "Anima source verified with the caller; checked indexing and signed decimal arithmetic; errors returned as Result",
+		VerificationGuarantee: "Anima source verified with the caller; checked indexing; parse errors returned as Result",
 	},
 	{
 		Path:                  "std.time",

@@ -411,6 +411,8 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "list[str]"
         if fn_name == "env_get":
             return "Option[str]"
+        if fn_name == "parse_int":
+            return "Result[int,str]"
         return "any"
     if mod_path == "std.io":
         if fn_name == "read_line" or fn_name == "prompt":

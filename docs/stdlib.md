@@ -266,6 +266,7 @@ The module is written in Anima, linked from bundled source and verified with the
 | `file.write_text` | `text` |
 | `cli.args` | |
 | `cli.env_get` | `name` |
+| `cli.parse_int` | `text` → `Result[int, str]`: optional `+` or `-`, then ASCII decimal digits (leading zeros allowed); rejects whitespace and signed 64-bit overflow |
 | `time.now_ms` | |
 | `time.sleep_ms` | `ms` |
 

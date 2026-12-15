@@ -38,7 +38,7 @@ def main() -> int:
 	for _, src := range []string{
 		"import std.cli as ap\nimport std.argparse as ap\n",
 		"import std.argparse as ap\nimport std.cli as ap\n",
-		"import std.argparse as ap\ndef main() -> int:\n    print(ap._decimal(\"0\"))\n    return 0\n",
+		"import std.argparse as ap\ndef main() -> int:\n    print(ap._is_option(\"-v\"))\n    return 0\n",
 	} {
 		if _, err := LoadSource(file, src); err == nil {
 			t.Fatalf("unexpectedly linked: %s", src)

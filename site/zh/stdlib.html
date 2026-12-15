@@ -272,6 +272,7 @@ def main():
           <tbody>
             <tr><td><code>cli.args</code></td><td>—</td><td>返回 <code>list[str]</code>：首元素为程序路径，其后为命令行参数（<code>anima run f.anm -- a -b</code> 与原生 <code>./f a -b</code> 一致）。</td></tr>
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>返回 <code>Option[str]</code>（存在返回 <code>Some(val)</code>，否则 <code>None</code>）。</td></tr>
+            <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>将带可选正负号的 ASCII 十进制数字转为 <code>Result[int, str]</code>，拒绝空白和 64 位有符号整数溢出。</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>当前 Unix 毫秒时间戳（<code>int</code>）。</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code>（最长 24 小时，由 <code>ms_bounds</code> 静态证明）。</td></tr>
           </tbody>

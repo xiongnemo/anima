@@ -18,4 +18,4 @@ The first `--` separates Anima's arguments from the program's. To check a file n
 | 1 | File or JSON error, empty or repeated ID, sum too large, or totals differ |
 | 2 | Invalid command line |
 
-The verifier checks arithmetic and indexing in the program and [argument parser](../stdlib.md#stdargparse). At runtime the JSON decoder requires `orders` to be a list of records with a string `id` and integer `cents` in `0..1_000_000_000`. The program checks uniqueness and compares totals; these are not static claims about an external file. It reads one whole JSON object, not a stream of JSON lines.
+The verifier checks the sum and indexing in the program and [argument parser](../stdlib.md#stdargparse). At runtime the JSON decoder requires `orders` to be a list of records with a string `id` and integer `cents` in `0..1_000_000_000`. The program checks uniqueness, caps each batch at `1_000_000_000_000_000` cents and compares totals; these are not static claims about an external file. It reads one whole JSON object, not a stream of JSON lines.

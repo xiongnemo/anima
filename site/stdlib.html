@@ -272,6 +272,7 @@ def main():
           <tbody>
             <tr><td><code>cli.args</code></td><td>—</td><td>Returns <code>list[str]</code>: program path followed by arguments (identical under <code>anima run f.anm -- a -b</code> and <code>./f a -b</code>).</td></tr>
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>Returns <code>Option[str]</code> (<code>Some(val)</code> if set, <code>None</code> otherwise).</td></tr>
+            <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>Signed decimal to <code>Result[int, str]</code>. Optional sign, ASCII digits only; rejects whitespace and 64-bit overflow.</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>Current Unix timestamp in milliseconds (<code>int</code>).</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code> (at most 24 hours, proved by <code>ms_bounds</code>).</td></tr>
           </tbody>
