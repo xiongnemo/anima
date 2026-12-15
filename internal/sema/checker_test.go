@@ -110,6 +110,21 @@ def main() -> int:
 	}
 }
 
+func TestMutableVariantCallbackRange(t *testing.T) {
+	for _, container := range []string{"list[Option[fn() -> int]]", "map[int, Result[Option[fn() -> int], str]]"} {
+		narrow := strings.Replace(container, "-> int", "-> int[1..3]", 1)
+		p, err := parser.Parse("alias.anm", `def widen(items: `+narrow+`) -> `+container+`:
+    return items
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err == nil {
+			t.Errorf("accepted wider alias of %s", narrow)
+		}
+	}
+}
+
 func TestFoldCallbackInference(t *testing.T) {
 	for _, step := range []string{"step", "(acc, x) => (Some(() => -acc()) |> unwrap_or(() => 2))"} {
 		p, err := parser.Parse("fold.anm", `def main() -> int:

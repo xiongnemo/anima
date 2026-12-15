@@ -4178,6 +4178,16 @@ func sameParams(x, y *FuncType) bool {
 // by one name and as a list of int by another, a write through the second
 // breaks what the first relies on, so the two ranges have to be the same.
 func sameElemRange(expected, actual Type) bool {
+	// A mutable slot can replace the entire variant, including its payload.
+	if e, ok := expected.(*ADTType); ok {
+		if a, ok := actual.(*ADTType); ok {
+			for i, arg := range e.TypeArgs {
+				if i < len(a.TypeArgs) && !vacuous(a.TypeArgs[i]) && !sameElemRange(arg, a.TypeArgs[i]) {
+					return false
+				}
+			}
+		}
+	}
 	if _, callback := expected.(*FuncType); callback {
 		return sameWhole(expected, actual)
 	}
