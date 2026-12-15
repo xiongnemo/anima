@@ -1824,6 +1824,20 @@ func TestSPARKWriteThroughAnAliasForgetsFacts(t *testing.T) {
 	}
 }
 
+func TestUserMapMayReturnReadonlyInput(t *testing.T) {
+	src := `def map(xs: list[int], arg: int) -> list[int]:
+    return xs
+def change(xs: list[int]) -> int:
+    ys = xs |> map(1)
+    if len(ys) > 0:
+        ys[0] = 2
+    return 0
+`
+	if failed := strings.Join(failedVCs(verifySrc(t, src)), "\n"); !strings.Contains(failed, "readonly_ys") {
+		t.Fatalf("expected readonly_ys, got %s", failed)
+	}
+}
+
 // What a function received without mut cannot be written through another name.
 func TestSPARKReadonlyParameterThroughAnotherName(t *testing.T) {
 	bodies := map[string]string{
