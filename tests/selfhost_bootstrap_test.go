@@ -148,6 +148,7 @@ def main() -> int:
 	}
 
 	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
+	samples["csv_stages"] = csvShadowSource
 	samples["piped"] = `import std.sort as s
 import std.regex as re
 import std.compress as z

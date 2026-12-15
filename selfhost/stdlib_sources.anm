@@ -282,6 +282,7 @@ def csv_source() -> str:
     return '''
 ##! Comma-separated records with doubled quotes and CRLF or LF line endings.
 import std.bytes as _csv_bytes
+import std.fp as _csv_fp
 import std.strings as _csv_strings
 
 def _width(expected: int, actual: int, number: int) -> Result[int, str]:
@@ -296,7 +297,7 @@ def read(text: str) -> Result[list[list[str]], str]:
     data = _csv_bytes.from_str(text)
     n = len(text)
     # Physical lines bound the number of records, even with quoted newlines.
-    rows: list[list[str]] = _csv_strings.split(text, "\\n") |> map(x => [""])
+    rows: list[list[str]] = _csv_strings.split(text, "\\n") |> _csv_fp.map(x => [""])
     count = 0
     row: list[str] = []
     width = 0
@@ -353,7 +354,7 @@ def read(text: str) -> Result[list[list[str]], str]:
     # One record per byte means only LFs (or empty input). Otherwise
     # the one-based number of the pending record still fits in n.
     if count == n:
-        return Ok(rows |> take(count))
+        return Ok(rows |> _csv_fp.take(count))
     if quoted:
         return Err(f"csv row {count + 1}: unterminated quoted field")
     if start < n or closed or len(row) > 0:
@@ -364,7 +365,7 @@ def read(text: str) -> Result[list[list[str]], str]:
         width = _width(width, len(row), count + 1)?
         rows[count] = row
         count = count + 1
-    return Ok(rows |> take(count))
+    return Ok(rows |> _csv_fp.take(count))
 
 def _encode(field: str) -> Result[str, str]:
     data = _csv_bytes.from_str(field)
@@ -390,26 +391,30 @@ def _encode(field: str) -> Result[str, str]:
     tail = data.slice(start, n).to_str()?
     return Ok(f"\\"{out}{tail}\\"")
 
+def _encode_row(row: list[str]) -> Result[str, str]:
+    fields: list[str] = row |> _csv_fp.map(x => "")
+    for j in 0..len(row):
+        if j >= len(fields):
+            return Err("invalid CSV position")
+        value = _encode(row[j])?
+        fields[j] = value
+    line = _csv_strings.join(fields, ",")
+    # Some readers skip entirely blank lines.
+    if line == "":
+        line = "\\"\\""
+    return Ok(f"{line}\\r\\n")
+
 ## Encode each row with a trailing CRLF. Empty input gives the empty string.
 def write(rows: list[list[str]]) -> Result[str, str]:
     width = 0
-    lines: list[str] = rows |> map(x => "")
+    lines: list[str] = rows |> _csv_fp.map(x => "")
     for i in 0..len(rows):
         row: list[str] = rows[i]
         width = _width(width, len(row), i + 1)?
-        fields: list[str] = row |> map(x => "")
-        for j in 0..len(row):
-            if j >= len(fields):
-                return Err("invalid CSV position")
-            value = _encode(row[j])?
-            fields[j] = value
-        line = _csv_strings.join(fields, ",")
-        # Some readers skip entirely blank lines.
-        if line == "":
-            line = "\\"\\""
+        line = _encode_row(row)?
         if i >= len(lines):
             return Err("invalid CSV position")
-        lines[i] = f"{line}\\r\\n"
+        lines[i] = line
     return Ok(_csv_strings.join(lines, ""))
 '''
 

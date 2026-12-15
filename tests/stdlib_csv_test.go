@@ -61,6 +61,22 @@ def main() -> int:
 	checkCSVOutput(t, vm, native, inputs, want.String())
 }
 
+const csvShadowSource = `import std.csv as csv
+def map(n: int) -> int:
+    return n
+def take(n: int) -> int:
+    return n
+def main() -> int:
+    print(7 |> map() |> take())
+    print(csv.read("abc"))
+    return 0
+`
+
+func TestCSVStageNames(t *testing.T) {
+	vm, native := bothBackends(t, "csv_stages", csvShadowSource)
+	checkCSVOutput(t, vm, native, nil, "7\nOk([[abc]])\n")
+}
+
 func TestCSVManyRecords(t *testing.T) {
 	vm, native := bothBackends(t, "csv_many", `import std.csv as csv
 import std.cli as cli
