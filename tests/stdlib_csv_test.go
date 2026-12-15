@@ -61,6 +61,25 @@ def main() -> int:
 	checkCSVOutput(t, vm, native, inputs, want.String())
 }
 
+func TestCSVManyRecords(t *testing.T) {
+	vm, native := bothBackends(t, "csv_many", `import std.csv as csv
+import std.cli as cli
+
+def convert(text: str) -> Result[str, str]:
+    rows = csv.read(text)?
+    return csv.write(rows)
+
+def main() -> int:
+    args: list[str] = cli.args()
+    if len(args) > 1:
+        match convert(args[1]):
+            Ok(wire) -> print(len(wire))
+            Err(msg) -> print(msg)
+    return 0
+`)
+	checkCSVOutput(t, vm, native, []string{strings.Repeat("x,y\n", 5000)}, "25000\n")
+}
+
 func TestCSVInvalidRows(t *testing.T) {
 	vm, native := bothBackends(t, "csv_errors", `import std.csv as csv
 

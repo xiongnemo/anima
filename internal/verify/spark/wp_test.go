@@ -1830,6 +1830,7 @@ func TestSPARKReadonlyParameterThroughAnotherName(t *testing.T) {
 		"second name":     "readonly_c\x00    c = a\n    c.x = 0\n    return 0",
 		"loop variable":   "readonly_r\x00    for r in rows:\n        r.x = 0\n    return 0",
 		"element":         "readonly_r\x00    if len(rows) > 0:\n        r = rows[0]\n        r.x = 0\n    return 0",
+		"mapped element":  "readonly_r\x00    copy = rows |> map(p => p)\n    for r in copy:\n        r.x = 0\n    return 0",
 		"matched payload": "readonly_v\x00    match o:\n        Some(v) ->\n            v.x = 0\n            return 0\n        None -> return 0",
 		"mut argument":    "readonly_c\x00    c = a\n    return zero(mut c)",
 		"through a field": "readonly_c\x00    c = h.inner\n    c.x = 0\n    return 0",
