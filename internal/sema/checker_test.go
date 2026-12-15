@@ -34,6 +34,30 @@ def outer() -> Result[int, str]:
 	}
 }
 
+func TestLambdaErrorCallbackJoin(t *testing.T) {
+	for _, callback := range []string{"(x, y) => 2", `(x) => "wrong"`, "(y) => 1"} {
+		p, err := parser.Parse("callbacks.anm", `def main() -> int:
+    a = () => Err(`+callback+`)
+    run = () => Err([(x) => 1, a()?][0])
+    match run():
+        Err(cb) -> print(cb(1))
+        Ok(xs) -> print(xs)
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if callback == "(y) => 1" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "incompatible") {
+			t.Errorf("%s: expected incompatible callbacks, got %v", callback, err)
+		}
+	}
+}
+
 func TestLambdaErrorJoin(t *testing.T) {
 	for _, body := range []string{"small()? + large()?", "large()? + small()?", "items()? + Ok(1)?"} {
 		p, err := parser.Parse("ranges.anm", `def small() -> Result[int, int[1..2]]:

@@ -2964,6 +2964,9 @@ func eitherOf(a, b Type) (Type, bool) {
 	case untyped(a) || untyped(b):
 		return UnknownType{}, true
 	}
+	if a.Kind() == KindFunc || b.Kind() == KindFunc {
+		return a, sameWhole(a, b)
+	}
 	if keepsType(a) || keepsType(b) {
 		if !knownType(a) || !knownType(b) {
 			return UnknownType{}, true
@@ -4061,6 +4064,18 @@ func sameWhole(a, b Type) bool {
 	case *HandleType:
 		y, ok := b.(*HandleType)
 		return ok && x.Name == y.Name && sameWhole(x.Elem, y.Elem)
+	case *FuncType:
+		y, ok := b.(*FuncType)
+		if !ok || len(x.Params) != len(y.Params) || !sameWhole(x.Return, y.Return) {
+			return false
+		}
+		for i, p := range x.Params {
+			q := y.Params[i]
+			if p.Mut != q.Mut || p.Own != q.Own || !sameWhole(p.Type, q.Type) {
+				return false
+			}
+		}
+		return true
 	case *ADTType:
 		y, ok := b.(*ADTType)
 		if !ok || x.Name != y.Name || len(x.TypeArgs) != len(y.TypeArgs) {
