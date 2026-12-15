@@ -236,9 +236,17 @@ def main() -> int:
 		})
 	}
 	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
-	for _, body := range []string{`text.parse_int(x)?`, `abs(text.parse_int(x)?)`} {
+	for _, body := range []string{`text.parse_int(x)?`, `abs(text.parse_int(x)?)`, `abs(run_workflow W(text.parse_int(x)?))`} {
 		path := filepath.Join(tmpDir, "lambda_try.anm")
-		src := "import std.strings as text\ndef main() -> int:\n    print([\"bad\"] |> map(x => " + body + ") |> sum())\n    return 0\n"
+		src := `import std.strings as text
+workflow W(n: int) -> int:
+    start -> Finish
+    step Finish -> done:
+        return n
+def main() -> int:
+    print(["bad"] |> map(x => ` + body + `) |> sum())
+    return 0
+`
 		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
 			t.Fatal(err)
 		}

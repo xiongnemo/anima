@@ -347,7 +347,7 @@ def expr_has_try(prog: ProgramArena, eid: int, fuel: int[0..128]) -> bool:
             invariant: i >= 0 and i <= n
             decreases: n - i
             idx = e.items_start + i
-            if e.kind == "call":
+            if e.kind == "call" or e.kind == "run_workflow":
                 if idx >= 0 and idx < len(prog.call_args):
                     if expr_has_try(prog, prog.call_args[idx].val, fuel - 1):
                         return True
