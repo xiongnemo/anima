@@ -4301,6 +4301,9 @@ func unifyTypes(a, b Type) Type {
 	if b == nil || b.Kind() == KindUnknown {
 		return a
 	}
+	if a.Kind() != b.Kind() {
+		return UnknownType{}
+	}
 	switch x := a.(type) {
 	case *IntType:
 		// The smallest range that holds the values of both.

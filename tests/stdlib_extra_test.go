@@ -16,6 +16,7 @@ func TestLibraryBoundaryRefusals(t *testing.T) {
 		{"import std.fs as fs\ndef main() -> int:\n    print(fs.read_bytes(\"empty\", 0))\n    return 0\n", "max_bytes_bounds"},
 		{"import std.fs as fs\ndef main() -> int:\n    match fs.open(\"empty\"):\n        Ok(f) ->\n            f.close()\n            print(f.read_bytes(1))\n        Err(e) -> print(e)\n    return 0\n", "use-after-close"},
 		{"import std.strings as s\ndef main() -> int:\n    print(s.join([1], \"\"))\n    return 0\n", "list[str]"},
+		{"import std.strings as s\ndef main() -> int:\n    xs = [\"a\", 1, \"b\"]\n    print(s.join(xs, \"\"))\n    return 0\n", "list[str]"},
 		{"import std.fs as fs\ndef f() -> Result[int, str]:\n    data = fs.read_bytes(\"empty\", 32)?\n    return Ok(data.len())\ndef main() -> int:\n    return 0\n", "propagates an error"},
 	} {
 		if err := os.WriteFile(path, []byte(tc.src), 0600); err != nil {
