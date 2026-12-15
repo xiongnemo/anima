@@ -37,6 +37,11 @@ var Modules = []ModuleSpec{
 		VerificationGuarantee: "Ownership and typestate checking: every socket has one owner that closes it on every path; no use after close or move, no sharing of a stream or a UDP socket between threads; ports, receive sizes and waits proved in range",
 	},
 	{
+		Path:                  "std.csv",
+		Description:           "Read and write rectangular CSV tables with escaped quotes and multiline fields",
+		VerificationGuarantee: "Anima source verified with the caller; checked byte and list access; malformed records return Err",
+	},
+	{
 		Path:                  "std.requests",
 		Description:           "Synchronous & async pooled HTTP/HTTPS client (get, post, Session, get_async, gather)",
 		VerificationGuarantee: "Mandatory bounded timeout_ms: int[1..300_000] liveness contract + Petri Future consumption checks",
