@@ -174,6 +174,9 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 	}{
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
+		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
+		{"then_default", "def main() -> int:\n    return Some(1) |> and_then(x => Some(x)) |> unwrap_or(0)\n"},
+		{"then_result", "import std.fp as fp\ndef use(r: Result[int, str]) -> Result[str, str]:\n    return fp.and_then(r, x => Ok(str(x)))\n"},
 		{"map_callback_try", "def use(f: fn(int) -> Result[int, str]) -> list[Result[int, str]]:\n    return [Ok(1)] |> map(x => f(x?))\n"},
 		{"typed_pipe_extra", "def use(f: fn(int, str) -> int) -> int:\n    return 1 |> f(\"a\")\n"},
 		{"typed_pipe_nested", "def use(f: fn(Result[int, str]) -> int, n: Result[int, str]) -> int:\n    return n |> f\n"},
@@ -276,6 +279,8 @@ def main() -> int:
 	}{
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
+		{"then_mixed_errors", "def use(r: Result[int, str]) -> int:\n    return r |> and_then(x => Err(1)) |> unwrap_or(0)\n"},
+		{"flat_find_type", "def main() -> int:\n    return [1] |> flat_map(x => [\"a\"]) |> find(y => True) |> unwrap_or(0)\n"},
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"wrong_default_callback", `import std.fp as fp
 def use(f: fn() -> int, h: fn() -> str) -> int:

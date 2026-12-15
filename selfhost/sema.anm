@@ -594,7 +594,7 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "int"
         if fn_name == "any" or fn_name == "all":
             return "bool"
-        if fn_name == "fold" or fn_name == "and_then":
+        if fn_name == "fold":
             return "any"
         return "list[any]"
     return "any"
@@ -1308,7 +1308,7 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
     return 0
 
 def is_checked_stage(name: str) -> bool:
-    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or"
+    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then"
 
 def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
     decreases: fuel
@@ -1372,6 +1372,29 @@ def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: l
         return inferred
     return callback_result(mut info, slot.ty, args, line)
 
+def fp_second_arg(a: ast.ProgramArena, ex: ast.ExprNode, piped: int) -> int:
+    start = ex.items_start
+    if start < 0 or start >= len(a.call_args):
+        return -1
+    if piped < 0:
+        start = start + 1
+    if start >= 0 and start < len(a.call_args):
+        return a.call_args[start].val
+    return -1
+
+def and_then_result(mut info: SemaInfo, source: str, result: str, line: int) -> str:
+    if str_starts_with(source, "Option[") and str_starts_with(result, "Option["):
+        return result
+    if str_starts_with(source, "Result[") and str_starts_with(result, "Result["):
+        before = split_top_comma(strip_generic_inner(source, 7))
+        after = split_top_comma(strip_generic_inner(result, 7))
+        if len(before) == 2 and len(after) == 2:
+            err = join_callback_parts(before[1], after[1], 128)
+            if err != "":
+                return f"Result[{after[0]},{err}]"
+    _ = add_err(mut info, line, f"and_then cannot propagate {source} through {result}")
+    return "any"
+
 def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
     decreases: fuel
     if fuel == 0:
@@ -1389,7 +1412,7 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
             _ = add_err(mut info, ex.line, f"unwrap_or cannot combine {held} with {fallback}")
             return "any"
         return joined
-    if len(args) == 0 or not str_starts_with(args[0], "list["):
+    if len(args) == 0 or (name != "and_then" and not str_starts_with(args[0], "list[")):
         _ = add_err(mut info, ex.line, f"{name} expects a list")
         return "any"
     items = args[0]
@@ -1403,29 +1426,32 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
             _ = add_err(mut info, ex.line, "sum expects list[int]")
         return "int"
     if len(args) != 2:
-        _ = add_err(mut info, ex.line, f"{name} expects a list and one argument")
+        _ = add_err(mut info, ex.line, f"{name} expects two arguments")
         return "any"
     if name == "take" or name == "drop":
         if args[1] != "int":
             _ = add_err(mut info, ex.line, f"{name} expects an integer count")
         return items
+    elem = list_elem_type(items)
+    if name == "and_then":
+        elem = result_ok_type(items)
     result = "any"
-    if start >= 0 and start < len(a.call_args):
-        if piped < 0:
-            start = start + 1
-        if start >= 0 and start < len(a.call_args):
-            cb = a.call_args[start].val
-            if cb >= 0 and cb < len(a.exprs):
-                ref = a.exprs[cb]
-                key = ref.op
-                if ref.kind == "lambda":
-                    result = lambda_result(a, mut info, env, ref, [list_elem_type(items)], fuel - 1)
-                elif ref.kind == "ident" and key in env and str_starts_with(args[1], "fn->"):
-                    result = local_result(a, mut info, env[key], [list_elem_type(items)], ex.line, fuel - 1)
-                elif ref.kind != "ident" and str_starts_with(args[1], "fn->"):
-                    result = callback_result(mut info, args[1], [list_elem_type(items)], ex.line)
-                else:
-                    _ = add_err(mut info, ex.line, f"{name} expects a unary function")
+    cb = fp_second_arg(a, ex, piped)
+    if cb >= 0 and cb < len(a.exprs):
+        ref = a.exprs[cb]
+        key = ref.op
+        if ref.kind == "lambda":
+            result = lambda_result(a, mut info, env, ref, [elem], fuel - 1)
+        elif ref.kind == "ident" and key in env and str_starts_with(args[1], "fn->"):
+            result = local_result(a, mut info, env[key], [elem], ex.line, fuel - 1)
+        elif ref.kind != "ident" and str_starts_with(args[1], "fn->"):
+            result = callback_result(mut info, args[1], [elem], ex.line)
+        else:
+            _ = add_err(mut info, ex.line, f"{name} expects a unary function")
+    if name == "and_then":
+        return and_then_result(mut info, items, result, ex.line)
+    if name == "flat_map" and str_starts_with(result, "list["):
+        return result
     if name == "filter" or name == "find":
         if not types_compatible("bool", result):
             _ = add_err(mut info, ex.line, f"{name} expects a boolean predicate")
@@ -1537,7 +1563,7 @@ def check_call_expr(
             ty = check_fp_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
             return ty
-        if nm == "fold" or nm == "zip" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "and_then" or nm == "range":
+        if nm == "fold" or nm == "zip" or nm == "any" or nm == "all" or nm == "filter_ok" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
