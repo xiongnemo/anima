@@ -149,6 +149,14 @@ def main() -> int:
 
 	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
 	samples["csv_stages"] = csvShadowSource
+	samples["string_order"] = `import std.sort as s
+def main() -> int:
+    xs: list[str] = s.strings(["z", "a", "a"])
+    if len(xs) == 3:
+        print(xs[0] < xs[2], xs[2] > xs[0])
+        print(xs[0] <= xs[1], xs[0] >= xs[1])
+    return 0
+`
 	samples["piped"] = `import std.sort as s
 import std.regex as re
 import std.compress as z

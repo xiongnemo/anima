@@ -1375,12 +1375,8 @@ def emit_call_with_extra(
 # Expression Kind Helpers
 # ---------------------------------------------------------------------------
 
-def emit_binary_op_pure(op: str, lc: str, rc: str, is_str: bool, line: int) -> str:
-    if op == "+":
-        if is_str:
-            return f"v_str_cat({lc}, {rc})"
-        return f"v_int(({lc}).u.i + ({rc}).u.i)"
-    elif op == "-":
+def emit_binary_op_pure(op: str, lc: str, rc: str, line: int) -> str:
+    if op == "-":
         return f"v_int(({lc}).u.i - ({rc}).u.i)"
     elif op == "*":
         return f"v_int(({lc}).u.i * ({rc}).u.i)"
@@ -1392,22 +1388,8 @@ def emit_binary_op_pure(op: str, lc: str, rc: str, is_str: bool, line: int) -> s
         return f"v_bool(v_eq({lc}, {rc}))"
     elif op == "!=":
         return f"v_bool(!v_eq({lc}, {rc}))"
-    elif op == "<":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) < 0)"
-        return f"v_bool(({lc}).u.i < ({rc}).u.i)"
-    elif op == "<=":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) <= 0)"
-        return f"v_bool(({lc}).u.i <= ({rc}).u.i)"
-    elif op == ">":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) > 0)"
-        return f"v_bool(({lc}).u.i > ({rc}).u.i)"
-    elif op == ">=":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) >= 0)"
-        return f"v_bool(({lc}).u.i >= ({rc}).u.i)"
+    elif op == "<" or op == "<=" or op == ">" or op == ">=":
+        return f"v_bool(v_order({lc}, {rc}) {op} 0)"
     elif op == "in":
         return f"v_bool(v_in({lc}, {rc}))"
     elif op == "not in":
@@ -1475,7 +1457,7 @@ def emit_binary_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid:
         _l1 = cg_line(mut g, f"AnimaVal {tmp}_l = {lc}; AnimaVal {tmp}_r = {rc};")
         _l2 = cg_line(mut g, f"AnimaVal {tmp} = ({tmp}_l.kind == VAL_STR) ? v_str_cat({tmp}_l, {tmp}_r) : v_int({tmp}_l.u.i + {tmp}_r.u.i);")
         return tmp
-    return emit_binary_op_pure(op, lc, rc, False, ex.line)
+    return emit_binary_op_pure(op, lc, rc, ex.line)
 
 def emit_fstr_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
     if fuel <= 0:
