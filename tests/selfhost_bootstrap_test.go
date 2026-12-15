@@ -158,6 +158,7 @@ def main() -> int:
     return 0
 `
 	samples["piped"] = `import std.sort as s
+import std.fp as fp
 import std.regex as re
 import std.compress as z
 import std.bytes as b
@@ -168,6 +169,8 @@ def main() -> int:
     print([2, 1] |> s.ints())
     xs = [1, 2]
     print(s.ints([1, xs |> sum()]))
+    print(s.ints([1, xs |> filter(x => x > 1) |> sum()]))
+    print(s.ints(fp.filter(xs, x => x > 0) |> drop(1) |> take(1) |> map(x => x)))
     print("a" |> re.find_all("abb", 2))
     match unpack():
         Ok(raw) -> print(raw.to_hex())
@@ -216,6 +219,16 @@ def main() -> int:
 		})
 	}
 	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	for _, expr := range []string{`["a"] |> filter(x => True) |> sum()`, `[1] |> map(x => "a") |> sum()`} {
+		path := filepath.Join(tmpDir, "sum.anm")
+		src := "def main() -> int:\n    print(" + expr + ")\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("sum expects list[int]")) {
+			t.Errorf("%s: %v\n%s", expr, err, out)
+		}
+	}
 	for _, expr := range []string{`s.strings(["a", 1])`, `s.ints([1, "a"])`} {
 		path := filepath.Join(tmpDir, "sort.anm")
 		src := "import std.sort as s\ndef main() -> int:\n    print(" + expr + ")\n    return 0\n"

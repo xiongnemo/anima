@@ -1067,13 +1067,10 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
-            if ce.kind == "ident" and ce.op == "sum" and not (ce.op in info.funcs) and not (ce.op in env):
-                empty = ex.left >= 0 and ex.left < len(a.exprs) and a.exprs[ex.left].kind == "list" and a.exprs[ex.left].items_len == 0
-                if re.items_len != 0 or (lt != "list[int]" and not empty):
-                    _ = add_err(mut info, ex.line, "sum expects list[int] and no arguments")
-                _ = set_expr_type(mut info, rid, "int")
-                _ = set_expr_type(mut info, eid, "int")
-                return "int"
+            if ce.kind == "ident" and is_list_stage(ce.op) and not (ce.op in info.funcs) and not (ce.op in env):
+                result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
+                _ = set_expr_type(mut info, eid, result_ty)
+                return result_ty
             if ce.kind == "field" and ce.left >= 0 and ce.left < len(a.exprs):
                 obj = a.exprs[ce.left]
                 if obj.kind == "ident" and obj.op in info.imports:
@@ -1182,6 +1179,62 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
         i = i + 1
     return 0
 
+def is_list_stage(name: str) -> bool:
+    return name == "filter" or name == "take" or name == "drop" or name == "map" or name == "sum"
+
+def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if fuel == 0:
+        return "any"
+    if len(args) == 0 or not str_starts_with(args[0], "list["):
+        _ = add_err(mut info, ex.line, f"{name} expects a list")
+        return "any"
+    items = args[0]
+    start = ex.items_start
+    if name == "sum":
+        source = piped
+        if piped < 0 and start >= 0 and start < len(a.call_args):
+            source = a.call_args[start].val
+        empty = source >= 0 and source < len(a.exprs) and a.exprs[source].kind == "list" and a.exprs[source].items_len == 0
+        if len(args) != 1 or (items != "list[int]" and not empty):
+            _ = add_err(mut info, ex.line, "sum expects list[int]")
+        return "int"
+    if len(args) != 2:
+        _ = add_err(mut info, ex.line, f"{name} expects a list and one argument")
+        return "any"
+    if name == "take" or name == "drop":
+        if args[1] != "int":
+            _ = add_err(mut info, ex.line, f"{name} expects an integer count")
+        return items
+    result = "any"
+    if start >= 0 and start < len(a.call_args):
+        if piped < 0:
+            start = start + 1
+        if start >= 0 and start < len(a.call_args):
+            cb = a.call_args[start].val
+            if cb >= 0 and cb < len(a.exprs):
+                fn = a.exprs[cb]
+                param = fn.items_start
+                if fn.kind == "lambda" and fn.items_len == 1 and param >= 0 and param < len(a.str_pool):
+                    pname = a.str_pool[param]
+                    local: map[str, EnvSlot] = {}
+                    _ = copy_env_into(env, mut local)
+                    local[pname] = EnvSlot(ty=list_elem_type(items))
+                    result = check_expr(a, mut info, local, fn.right, fuel - 1)
+                elif str_starts_with(args[1], "fn->") and fn.kind != "lambda":
+                    sig = bytes.from_str(args[1])
+                    if sig.len() > 4:
+                        match sig.slice(4, sig.len()).to_str():
+                            Ok(ret) -> result = ret
+                            Err(_) -> result = "any"
+                else:
+                    _ = add_err(mut info, ex.line, f"{name} expects a unary function")
+    if name == "filter":
+        if not types_compatible("bool", result):
+            _ = add_err(mut info, ex.line, "filter expects a boolean predicate")
+        return items
+    return f"list[{result}]"
+
 def check_call_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -1277,7 +1330,11 @@ def check_call_expr(
         if nm in env:
             _s = set_expr_type(mut info, eid, "any")
             return "any"
-        if nm == "map" or nm == "filter" or nm == "fold" or nm == "sum" or nm == "zip" or nm == "take" or nm == "drop" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
+        if is_list_stage(nm):
+            ty = check_list_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
+            _ = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm == "fold" or nm == "zip" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
@@ -1290,6 +1347,10 @@ def check_call_expr(
         mod_al = lhs.op
         if lhs.kind == "ident" and (mod_al in info.imports):
             mod_path = info.imports[mod_al]
+            if mod_path == "std.fp" and is_list_stage(ce.op):
+                ty = check_list_stage(a, mut info, env, ex, ce.op, arg_tys, piped, fuel - 1)
+                _ = set_expr_type(mut info, eid, ty)
+                return ty
             _std = check_std_args(a, mut info, ex, mod_path, ce.op, arg_tys, piped)
             targ_s = ""
             if ex.targs_len > 0 and ex.targs_start >= 0 and ex.targs_start < len(a.type_ids):
