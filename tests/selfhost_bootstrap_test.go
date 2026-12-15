@@ -209,7 +209,7 @@ def main() -> int:
 		{`{"x": "a", "y": 1}, "file", 1, timeout_ms=100`, "mixed map"},
 	} {
 		path := filepath.Join(tmpDir, "download.anm")
-		src := "import std.requests as r\ndef main() -> int:\n    print(r.download(\"url\", " + tc.args + "))\n    return 0\n"
+		src := "import std.requests as r\ndef main() -> int:\n    print({\"result\": r.download(\"url\", " + tc.args + ")})\n    return 0\n"
 		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
 			t.Fatal(err)
 		}
