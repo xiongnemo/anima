@@ -34,6 +34,28 @@ def outer() -> Result[int, str]:
 	}
 }
 
+func TestLambdaErrorJoin(t *testing.T) {
+	for _, body := range []string{"small()? + large()?", "large()? + small()?", "items()? + Ok(1)?"} {
+		p, err := parser.Parse("ranges.anm", `def small() -> Result[int, int[1..2]]:
+    return Ok(1)
+def large() -> Result[int, int[1..3]]:
+    return Ok(2)
+def items() -> Result[int, list[int[1..3]]]:
+    return Ok(3)
+def main() -> int:
+    run = () => Ok(`+body+`)
+    print(run())
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Check(p); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
 func TestSemaValidPipelineAndFrameInference(t *testing.T) {
 	src := `
 import std.socket as sock

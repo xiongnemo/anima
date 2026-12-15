@@ -2002,9 +2002,14 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		if adt, ok := innerTy.(*ADTType); ok {
 			if adt.Name == "Result" && len(adt.TypeArgs) >= 1 {
 				if ret, ok := c.curReturn.(*ADTType); ok && ret.Name == "Result" && len(ret.TypeArgs) == 2 && len(adt.TypeArgs) == 2 {
-					if vacuous(ret.TypeArgs[0]) && vacuous(ret.TypeArgs[1]) {
-						ret.TypeArgs[1] = adt.TypeArgs[1]
-					} else if !c.assignable(ret.TypeArgs[1], adt.TypeArgs[1], nil) {
+					want, got := ret.TypeArgs[1], adt.TypeArgs[1]
+					if vacuous(ret.TypeArgs[0]) {
+						joined, compatible := eitherOf(want, got)
+						if !compatible {
+							return nil, fmt.Errorf("%s: incompatible propagated errors %s and %s", e.Span, want, got)
+						}
+						ret.TypeArgs[1] = joined
+					} else if !vacuous(got) && (!c.assignable(want, got, nil) || !withinRange(want, got)) {
 						return nil, fmt.Errorf("%s: ? propagates an error of type %s, expected %s", e.Span, adt.TypeArgs[1], ret.TypeArgs[1])
 					}
 				}
@@ -3384,10 +3389,10 @@ func (c *checker) checkLambdaWith(lam *ast.LambdaExpr, sc *scope, types []Type) 
 		if !ok || result.Name != "Result" || len(result.TypeArgs) != 2 {
 			// Both the bare success value and Err are possible.
 			rt = UnknownType{}
-		} else if !isAssignable(result.TypeArgs[1], propagated) {
+		} else if joined, compatible := eitherOf(result.TypeArgs[1], propagated); !compatible {
 			return nil, fmt.Errorf("%s: lambda propagates an error of type %s, incompatible with %s", lam.Span, propagated, rt)
-		} else if vacuous(result.TypeArgs[1]) {
-			rt = c.instantiateADT("Result", []Type{result.TypeArgs[0], propagated})
+		} else {
+			rt = c.instantiateADT("Result", []Type{result.TypeArgs[0], joined})
 		}
 	}
 	ft := &FuncType{Params: ps, Return: rt}
