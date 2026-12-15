@@ -108,6 +108,7 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 
 	// 5. Loader differential parity against Go internal/loader on all multi-file selfhost modules.
 	multiFiles := []string{
+		"examples/orders_check.anm",
 		"selfhost/parser.anm",
 		"selfhost/parser_ast.anm",
 		"selfhost/loader.anm",

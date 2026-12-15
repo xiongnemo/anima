@@ -8,6 +8,7 @@ import std.cli as cli
 import std.bytes as bytes
 import "./ast.anm" as ast
 import "./parser_ast.anm" as par
+import "./stdlib_sources.anm" as bundled
 
 type StrPos = int[0..1_000_000]
 type ModFuel = int[0..64]
@@ -153,7 +154,7 @@ def dirname(raw: str) -> str:
         Err(_) -> return "."
 
 def is_std_import(imp_path: str) -> bool:
-    return starts_with(imp_path, "std.")
+    return starts_with(imp_path, "std.") and imp_path != "std.argparse"
 
 def canonical_std_path(imp_path: str) -> str:
     if imp_path == "std.http":
@@ -161,6 +162,8 @@ def canonical_std_path(imp_path: str) -> str:
     return imp_path
 
 def resolve_local_import_path(from_file: str, imp_path: str) -> str:
+    if imp_path == "std.argparse":
+        return imp_path
     d = dirname(from_file)
     if ends_with(imp_path, ".anm"):
         if d == ".":
@@ -180,6 +183,12 @@ def resolve_local_import_path(from_file: str, imp_path: str) -> str:
     if d == ".":
         return clean_path(rel)
     return clean_path(f"{d}/{rel}")
+
+## The linker and model collectors must inspect the same module text.
+def read_module(path: str) -> Result[str, str]:
+    if path == "std.argparse":
+        return Ok(bundled.argparse_source())
+    return fs.read_text(path)
 
 def split_dot_once(s: str) -> list[str]:
     # Returns [lhs, rhs] if s contains '.', else [s]
@@ -936,9 +945,13 @@ def link_program(
 
     local_alias_path: map[str, str] = {}
     std_alias_rewrite: map[str, str] = {}
+    aliases: map[str, bool] = {}
 
     for d in prog.decls:
         if d.kind == "import":
+            if d.extra in aliases:
+                return Err(f"line {d.line}: duplicate import alias \"{d.extra}\"")
+            aliases[d.extra] = True
             if is_std_import(d.name):
                 canon = canonical_std_path(d.name)
                 al = d.extra
@@ -965,15 +978,13 @@ def link_program(
                     st.std_decls = st.std_decls.append(d)
             else:
                 al = d.extra
-                if al in local_alias_path:
-                    return Err(f"line {d.line}: duplicate import alias \"{al}\"")
                 target = resolve_local_import_path(mod_path, d.name)
                 if target in st.visiting:
                     return Err(f"line {d.line}: circular import involving \"{d.name}\"")
                 if target in st.loaded_prefix:
                     local_alias_path[al] = target
                 else:
-                    raw = fs.read_text(target)?
+                    raw = read_module(target)?
                     sub_prog = par.parse_source(raw)?
                     st.visiting[target] = True
                     sub_pref = link_program(mut st, target, sub_prog, False, fuel - 1)?
@@ -984,7 +995,8 @@ def link_program(
     own_syms = collect_exports(prog)
     for d in prog.decls:
         if d.kind != "import" and d.name != "":
-            st.loaded_exports[f"{mod_path}|{d.name}"] = True
+            if mod_path != "std.argparse" or not starts_with(d.name, "_"):
+                st.loaded_exports[f"{mod_path}|{d.name}"] = True
             if d.kind == "type_adt" and d.extra != "":
                 vnames = split_str(d.extra, 44)
                 for vn in vnames:

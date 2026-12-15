@@ -26,6 +26,9 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+      - name: Check self-hosted standard library sources
+        run: python3 scripts/embed_stdlib.py --check
+
       - name: Build single static anima binary
         run: CGO_ENABLED=0 go build -o ./anima ./cmd/anima
 

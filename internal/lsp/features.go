@@ -350,17 +350,21 @@ func (s *Server) buildCompletions(snap *docSnapshot, pos Position) []CompletionI
 
 		// 1b. Imported module alias (stdlib or local .anm).
 		if imp, ok := snap.Imports[prefix]; ok {
-			if imp.IsLocal && imp.TargetFS != "" {
-				if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
-					for _, name := range modSnap.SymbolOrder {
-						sym := modSnap.Symbols[name]
-						items = append(items, CompletionItem{
-							Label:         sym.Name,
-							Kind:          sym.CompKind,
-							Detail:        sym.Detail,
-							Documentation: sym.Doc,
-						})
+			if modSnap := s.importedSymbols(imp); modSnap != nil {
+				for _, name := range modSnap.SymbolOrder {
+					sym := modSnap.Symbols[name]
+					item := CompletionItem{Label: sym.Name, Kind: sym.CompKind, Detail: sym.Detail, Documentation: sym.Doc}
+					if !imp.IsLocal && sym.CompKind == CompletionKindFunction {
+						if sig := funcSignatureFromSnapshot(modSnap, name); sig != nil {
+							var params []string
+							for _, p := range sig.Parameters {
+								params = append(params, p.Label)
+							}
+							item.InsertText = snippetForCall(name, params)
+							item.InsertTextFormat = InsertTextFormatSnippet
+						}
 					}
+					items = append(items, item)
 				}
 				return items
 			}
@@ -733,8 +737,8 @@ func (s *Server) handleSignatureHelp(params TextDocumentPositionParams) *Signatu
 		recv := callee[:dot]
 		member := callee[dot+1:]
 		if imp, ok := snap.Imports[recv]; ok {
-			if imp.IsLocal && imp.TargetFS != "" {
-				if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
+			if modSnap := s.importedSymbols(imp); modSnap != nil {
+				if _, ok := modSnap.Symbols[member]; ok {
 					sigInfo = funcSignatureFromSnapshot(modSnap, member)
 				}
 			} else {

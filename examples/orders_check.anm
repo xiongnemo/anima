@@ -1,0 +1,58 @@
+##! Reconcile a JSON batch against an expected total in cents.
+##!   anima run examples/orders_check.anm -- -v --expected 700 orders.json
+##!   orders.json: {"orders":[{"id":"A","cents":250},{"id":"B","cents":450}]}
+import std.argparse as ap
+import std.cli as cli
+import std.fs as fs
+import std.json as json
+
+entity Order:
+    id: str
+    cents: int[0..1_000_000_000]
+
+entity Batch:
+    orders: list[Order]
+
+## Refuse duplicate IDs and totals that cannot fit in a signed integer.
+def reconcile(path: str, verbose: bool) -> Result[int, str]:
+    raw = fs.read_text(path)?
+    batch = json.decode[Batch](raw)?
+    seen: map[str, bool] = {}
+    total = 0
+    for order in batch.orders:
+        if order.id == "" or order.id in seen:
+            return Err(f"empty or duplicate order ID: {order.id}")
+        seen[order.id] = True
+        if total < 0 or total > 9223372036854775807 - order.cents:
+            return Err("total too large")
+        total += order.cents
+        if verbose:
+            print(f"{order.id}: {order.cents}")
+    return Ok(total)
+
+## Exit 0 on a match or help, 1 on data errors, 2 on usage errors.
+def main() -> int:
+    specs = [
+        ap.flag("verbose", "v", "Print each order"),
+        ap.integer("expected", "e", 0, "Expected total in cents"),
+        ap.positional("file", "JSON batch to check")
+    ]
+    if len(cli.args()) == 1:
+        print(ap.usage("orders-check", specs))
+        return 0
+    match ap.parse("orders-check", specs):
+        Err(msg) ->
+            print(msg)
+            return 2
+        Ok(args) ->
+            if args.help != "":
+                print(args.help)
+                return 0
+            expected = ap.number(args, "expected")
+            match reconcile(ap.text(args, "file"), ap.has(args, "verbose")):
+                Err(msg) -> print(msg)
+                Ok(total) ->
+                    print(f"total: {total}, expected: {expected}")
+                    if total == expected:
+                        return 0
+    return 1

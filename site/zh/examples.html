@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Anima 示例大全 — 20 个经形式化验证的实战 Demo 与交互程序</title>
-  <meta name="description" content="浏览全部 20 个经形式化验证的 Anima 示例：交互式终端与棋牌游戏、Mini Redis + Raft、P2P 聊天、DNS、TFTP、STUN、并发经典问题与 Alloy 关系模型。" />
+  <title>Anima 示例大全 — 21 个经形式化验证的实战 Demo 与交互程序</title>
+  <meta name="description" content="浏览全部 21 个经形式化验证的 Anima 示例：订单对账命令行工具、交互式终端与棋牌游戏、Mini Redis + Raft、P2P 聊天、DNS、TFTP、STUN、并发经典问题与 Alloy 关系模型。" />
   <link rel="stylesheet" href="../styles.css" />
 </head>
 <body>
@@ -41,14 +41,14 @@
         <li><a href="#concurrency">3. 并发、工作流与安全（5）</a></li>
         <li><a href="#alloy">4. Alloy 关系模型（2）</a></li>
         <li><a href="#selfhost">5. 13 模块自举编译器</a></li>
-        <li><a href="#catalog">6. 全部 20 个示例总表</a></li>
+        <li><a href="#catalog">6. 全部 21 个示例总表</a></li>
       </ul>
     </aside>
 
     <main class="docs-content">
       <h1>形式化验证示例大全</h1>
       <p class="section-sub">
-        <code>examples/</code> 目录下的全部 20 个程序在运行前均须通过严格 fail-closed 形式化验证（<code>0 failed, 0 unknown</code>），并在 CI 中于字节码 VM 与原生 C11 后端做逐字节输出对拍。
+        <code>examples/</code> 目录下的全部 21 个程序在运行前均须通过严格 fail-closed 形式化验证（<code>0 failed, 0 unknown</code>），并在 CI 中于字节码 VM 与原生 C11 后端做逐字节输出对拍。
       </p>
 
       <div class="search-empty" data-search-empty>
@@ -231,7 +231,7 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
       </section>
 
       <section id="catalog" class="section-block" data-filter-items>
-        <h2>6. 全部 20 个示例总表</h2>
+        <h2>6. 全部 21 个示例总表</h2>
         <div class="table-wrap">
           <table>
             <thead>
@@ -245,6 +245,7 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
             <tbody>
               <tr><td><code>examples/elevator.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">说明</a></td></tr>
               <tr><td><code>examples/txn_kv.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/txn_kv.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/orders_check.anm</code></td><td>命令行 · <a href="./stdlib.html#argparse">std.argparse</a></td><td>SPARK</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/orders_check.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md" target="_blank" rel="noopener">说明</a></td></tr>
               <tr><td><code>examples/blackjack.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/blackjack.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">说明</a></td></tr>
               <tr><td><code>examples/holdem.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/holdem.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">说明</a></td></tr>
               <tr><td><code>examples/connect4.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/connect4.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">说明</a></td></tr>

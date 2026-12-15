@@ -57,7 +57,7 @@ def collect_local_units(path: str, mut mc: ModCollector, fuel: ModFuel) -> Resul
     if cp in mc.visited:
         return Ok(0)
     mc.visited[cp] = True
-    src = fs.read_text(cp)?
+    src = loader.read_module(cp)?
     toks = lex.lex_source(src)?
     prog = par.parse_tokens(toks)?
     for d in prog.decls:

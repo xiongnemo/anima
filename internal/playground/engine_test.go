@@ -5,6 +5,25 @@ import (
 	"testing"
 )
 
+func TestBundledArgparse(t *testing.T) {
+	src := `import std.argparse as ap
+def main() -> int:
+    specs = [ap.integer("count", "n", 1, "Count"), ap.positional("file", "File")]
+    match ap.parse_args("demo", specs, ["-n", "5", "data"]):
+        Ok(args) -> print(ap.number(args, "count"), ap.text(args, "file"))
+        Err(msg) -> print(msg)
+    return 0
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if !resp.OK || resp.Stdout != "5 data\n" || resp.Kernels[0].Status != "proved" {
+		t.Fatal(resp)
+	}
+	bad := strings.Replace(src, `return 0`, `return 1 / 0`, 1)
+	if r := Execute(Request{Action: "run", Source: bad}); r.OK || r.Stdout != "" || r.Stage != "verify" {
+		t.Fatal(r)
+	}
+}
+
 func TestExecuteRunVerifiedProgram(t *testing.T) {
 	src := `##! Verified arithmetic example.
 

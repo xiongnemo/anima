@@ -1,6 +1,6 @@
 # The standard library
 
-Eight groups of modules, the same on both backends. `anima stdlib` prints the list.
+`anima stdlib` lists the modules available on both backends.
 
 How a standard function is called (by position, exactly the arguments it reads, `timeout_ms=` last) is in [language.md](language.md#standard-functions-and-handle-methods). The parameters below are the ones the semantic checker takes; one marked `?` may be left out.
 
@@ -203,6 +203,57 @@ Every read of a `ByteView` and every slice is proved inside the view: [contracts
 - `bytes.random(n)` is `n` bytes from the system's source of random bytes, `n` an `int[0..65536]` proved in range (`n_bounds`). They are what no run and neither backend gives twice: a transaction id, not a value a test compares.
 - `bv.to_hex()` is the text `from_hex` reads back, in lower case. `bv.to_str()` returns `Result[str, str]`: `Ok` of the bytes as text, or `Err("text holds a NUL")` when the view contains a zero byte.
 - Two views are equal (`==`, `!=`, `in`) when they hold the same bytes, whatever made them; they are not ordered and are not the key of a map. The text of a view is that of a handle (`<handle:9>`) and `json.encode` writes it as `null`: `to_hex` is its text.
+
+## `std.argparse`
+
+Declare arguments once for parsing and help. The library does not print or exit:
+the caller decides how to report errors and what exit code to use.
+
+```anima
+import std.argparse as ap
+
+def main() -> int:
+    specs = [
+        ap.flag("verbose", "v", "Print details"),
+        ap.integer("count", "n", 1, "Number of copies"),
+        ap.positional("file", "Input file")
+    ]
+    match ap.parse("copy", specs):
+        Err(msg) ->
+            print(msg)
+            return 2
+        Ok(args) ->
+            if args.help != "":
+                print(args.help)
+                return 0
+            print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
+    return 0
+```
+
+Save as `copy.anm`. `anima run copy.anm -- -v --count=3 data.txt` prints `data.txt 3 True`.
+For a complete example with file I/O, see [orders-check](example/orders_check.md).
+
+| Constructor → `ap.Spec` | Meaning |
+|---|---|
+| `ap.flag(name, short, desc)` | Switch; `ap.has(args, name)` is true when supplied |
+| `ap.option(name, short, fallback, desc)` | String with a string default |
+| `ap.required(name, short, desc)` | Required string option |
+| `ap.integer(name, short, fallback, desc)` | Signed 64-bit decimal with an integer default; optional sign, ASCII digits only |
+| `ap.positional(name, desc)` | Required string, in declaration order |
+| `ap.remaining(name, desc)` | Zero or more remaining positionals in `args.rest`; declare once after all fixed positionals |
+
+`ap.parse(program, specs)` reads `cli.args()` without the program path.
+`ap.parse_args(program, specs, argv)` takes a `list[str]` **without** the program name, useful in tests and the Playground.
+Both return `Result[ap.Args, str]`. `program` is the usage label.
+
+- Names are unique and case-sensitive. Start with an ASCII letter, then use ASCII letters, digits, `-` or `_`. Short aliases are a single ASCII letter or `""` for none. Omit leading dashes. `help` and short `h` are reserved.
+- Use `--name value`, `--name=value`, `-n value` or `-n=value`. Do not group short options. Use `=` for strings starting with a dash, e.g. `--output=-temp`. Negative integers work with a space too. `--name=` supplies an empty string.
+- Options can follow positionals. A standalone `-` is positional. After `--`, everything is positional, including `--help`.
+- `-h` or `--help` returns `Ok` immediately with `args.help` set to `ap.usage(program, specs)`, without checking missing requirements. Handle this before reading values. Otherwise `args.help` is empty.
+- Invalid declarations, unknown or repeated options (including aliases), missing or extra arguments, invalid integers and overflow return `Err`. Malformed input is a runtime result, not a failed static proof.
+- `ap.text(args, name)` reads a string, `ap.number(args, name)` an integer. Undeclared or wrong-kind lookups give `""` or `0`. `ap.has(args, name)` distinguishes explicit values from defaults. Check application-specific ranges before passing an integer to a refined parameter.
+
+The module is written in Anima, linked from bundled source and verified with the caller. After editing `internal/stdlib/argparse.anm`, run `python3 scripts/embed_stdlib.py` to refresh the standalone self-hosted compiler's copy.
 
 ## `std.fs`, `std.cli`, `std.time`
 

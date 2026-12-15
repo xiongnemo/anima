@@ -51,6 +51,48 @@ func TestVerificationFixRechecksEditedBuffer(t *testing.T) {
 	}
 }
 
+func TestArgparseSourceTooling(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+	tc.call("initialize", map[string]any{})
+	uri := PathToURI(filepath.Join(t.TempDir(), "app.anm"))
+	src := `import std.argparse as ap
+def main() -> int:
+    print(ap.integer("count", "n", 3, "Count"))
+    return 0
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, Version: 1, Text: src}})
+	if got := tc.readDiagnostics().Diagnostics; len(got) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", got)
+	}
+	p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: uri}, Position: Position{Line: 2, Character: len("    print(ap.")}}
+	var comp CompletionList
+	decodeResult(t, tc.call("textDocument/completion", p).Result, &comp)
+	found := false
+	for _, item := range comp.Items {
+		if strings.HasPrefix(item.Label, "_") {
+			t.Errorf("private completion: %s", item.Label)
+		}
+		if item.Label == "integer" && strings.Contains(item.InsertText, "fallback") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal(comp)
+	}
+	var hover Hover
+	decodeResult(t, tc.call("textDocument/hover", p).Result, &hover)
+	if !strings.Contains(hover.Contents.Value, "signed decimal") {
+		t.Fatal(hover)
+	}
+	p.Position.Character += len(`integer("count", `)
+	var sig SignatureHelp
+	decodeResult(t, tc.call("textDocument/signatureHelp", p).Result, &sig)
+	if len(sig.Signatures) != 1 || sig.ActiveParameter != 1 || !strings.Contains(sig.Signatures[0].Label, "fallback: int") {
+		t.Fatal(sig)
+	}
+}
+
 func TestLSPFullCapabilities(t *testing.T) {
 	tc, cleanup := newTestServer(t)
 	defer cleanup()
