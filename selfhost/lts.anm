@@ -1835,11 +1835,11 @@ def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel)
                 st = prog.stmts[sid]
                 if st.kind == "return":
                     return True
-                if st.expr1 >= 0 and ast.expr_has_try(prog, st.expr1, fuel - 1):
+                if st.expr1 >= 0 and ast.expr_has_try(prog, st.expr1):
                     return True
-                if st.expr2 >= 0 and ast.expr_has_try(prog, st.expr2, fuel - 1):
+                if st.expr2 >= 0 and ast.expr_has_try(prog, st.expr2):
                     return True
-                if st.expr3 >= 0 and ast.expr_has_try(prog, st.expr3, fuel - 1):
+                if st.expr3 >= 0 and ast.expr_has_try(prog, st.expr3):
                     return True
                 if st.kind == "if":
                     if wf_stmts_may_ret(prog, st.else_start, st.else_len, fuel - 1):
@@ -1856,7 +1856,7 @@ def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel)
                         bidx = safe_off(st.body_start, bi)
                         if bidx >= 0 and bidx < len(prog.if_branches):
                             br = prog.if_branches[bidx]
-                            if br.cond >= 0 and ast.expr_has_try(prog, br.cond, fuel - 1):
+                            if br.cond >= 0 and ast.expr_has_try(prog, br.cond):
                                 return True
                             if wf_stmts_may_ret(prog, br.body_start, br.body_len, fuel - 1):
                                 return True
@@ -1874,9 +1874,9 @@ def wf_stmts_may_ret(prog: ast.ProgramArena, start: int, count: int, fuel: Fuel)
                         aidx = safe_off(st.body_start, ai)
                         if aidx >= 0 and aidx < len(prog.match_arms):
                             arm = prog.match_arms[aidx]
-                            if arm.guard >= 0 and ast.expr_has_try(prog, arm.guard, fuel - 1):
+                            if arm.guard >= 0 and ast.expr_has_try(prog, arm.guard):
                                 return True
-                            if arm.val >= 0 and ast.expr_has_try(prog, arm.val, fuel - 1):
+                            if arm.val >= 0 and ast.expr_has_try(prog, arm.val):
                                 return True
                             if wf_stmts_may_ret(prog, arm.body_start, arm.body_len, fuel - 1):
                                 return True

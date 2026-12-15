@@ -323,25 +323,17 @@ def push_strs(mut a: ProgramArena, items: list[str]) -> int:
         a.str_pool = a.str_pool.append(x)
     return start
 
-def expr_has_try(prog: ProgramArena, eid: int, fuel: int[0..128]) -> bool:
-    decreases: fuel
-    if eid < 0:
-        return False
-    if fuel == 0 or eid >= len(prog.exprs):
-        return True
-    e = prog.exprs[eid]
-    if e.kind == "try":
-        return True
-    if e.kind == "lambda":
-        return False
-    if e.left >= 0 and expr_has_try(prog, e.left, fuel - 1):
-        return True
-    if e.right >= 0 and expr_has_try(prog, e.right, fuel - 1):
-        return True
+# A nested lambda returns to its own caller. Visit only the current body.
+def enqueue_children(prog: ProgramArena, e: ExprNode, pending: list[int]) -> list[int]:
+    todo = pending
+    if e.left >= 0:
+        todo = todo.append(e.left)
+    if e.right >= 0:
+        todo = todo.append(e.right)
     if e.items_len > 0:
         n = e.items_len
         if n > 10_000 or e.items_start < 0 or e.items_start > 1_000_000:
-            return True
+            return []
         i: int[0..10_000] = 0
         while i < n:
             invariant: i >= 0 and i <= n
@@ -349,32 +341,54 @@ def expr_has_try(prog: ProgramArena, eid: int, fuel: int[0..128]) -> bool:
             idx = e.items_start + i
             if e.kind == "call" or e.kind == "run_workflow":
                 if idx >= 0 and idx < len(prog.call_args):
-                    if expr_has_try(prog, prog.call_args[idx].val, fuel - 1):
-                        return True
+                    todo = todo.append(prog.call_args[idx].val)
             elif e.kind == "fstr":
                 if idx >= 0 and idx < len(prog.fstr_parts):
                     fp = prog.fstr_parts[idx]
-                    if fp.is_expr and expr_has_try(prog, fp.expr_id, fuel - 1):
-                        return True
+                    if fp.is_expr:
+                        todo = todo.append(fp.expr_id)
             elif e.kind == "map":
                 if idx >= 0 and idx < len(prog.map_entries):
                     me = prog.map_entries[idx]
-                    if expr_has_try(prog, me.key, fuel - 1) or expr_has_try(prog, me.val, fuel - 1):
-                        return True
+                    todo = todo.append(me.key)
+                    todo = todo.append(me.val)
             elif e.kind == "with":
                 if idx >= 0 and idx < len(prog.with_fields):
-                    if expr_has_try(prog, prog.with_fields[idx].val, fuel - 1):
-                        return True
+                    todo = todo.append(prog.with_fields[idx].val)
             elif e.kind == "match":
                 if idx >= 0 and idx < len(prog.match_arms):
                     ma = prog.match_arms[idx]
-                    if ma.guard >= 0 and expr_has_try(prog, ma.guard, fuel - 1):
-                        return True
-                    if ma.val >= 0 and expr_has_try(prog, ma.val, fuel - 1):
-                        return True
+                    if ma.guard >= 0:
+                        todo = todo.append(ma.guard)
+                    if ma.val >= 0:
+                        todo = todo.append(ma.val)
             elif e.kind == "list" or e.kind == "tuple":
                 if idx >= 0 and idx < len(prog.expr_ids):
-                    if expr_has_try(prog, prog.expr_ids[idx], fuel - 1):
-                        return True
+                    todo = todo.append(prog.expr_ids[idx])
             i = i + 1
-    return False
+    return todo
+
+def try_operands(prog: ProgramArena, eid: int) -> list[int]:
+    todo: list[int] = [eid]
+    operands: list[int] = []
+    i: int[0..1_000_000] = 0
+    while i < len(todo) and i < 1_000_000:
+        invariant: i >= 0 and i <= 1_000_000
+        decreases: 1_000_000 - i
+        idx = todo[i]
+        i = i + 1
+        if idx < 0 or idx >= len(prog.exprs):
+            return [-1]
+        e = prog.exprs[idx]
+        if e.kind == "try":
+            operands = operands.append(e.left)
+        if e.kind != "lambda":
+            todo = enqueue_children(prog, e, todo)
+            if len(todo) == 0:
+                return [-1]
+    if i < len(todo):
+        return [-1]
+    return operands
+
+def expr_has_try(prog: ProgramArena, eid: int) -> bool:
+    return len(try_operands(prog, eid)) > 0
