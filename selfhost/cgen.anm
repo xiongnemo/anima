@@ -1623,8 +1623,7 @@ def emit_expr_inline(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid:
         ic = emit_expr(mut g, a, info, ex.left, fuel - 1)
         tmp = fresh_tmp(mut g, "try")
         _l1 = cg_line(mut g, f"AnimaVal {tmp} = {ic};")
-        _l2 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"Err\") == 0) return {tmp};")
-        _l3 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"None\") == 0) return {tmp};")
+        _l2 = cg_line(mut g, f"if (v_is_variant({tmp}, \"Err\") || v_is_variant({tmp}, \"None\")) return {tmp};")
         _l4 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && {tmp}.u.var->len >= 1) {tmp} = {tmp}.u.var->fields[0];")
         return tmp
     elif ek == "lambda":
