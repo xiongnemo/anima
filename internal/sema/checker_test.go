@@ -35,7 +35,7 @@ def outer() -> Result[int, str]:
 }
 
 func TestLambdaErrorCallbackJoin(t *testing.T) {
-	for _, callback := range []string{"(x, y) => 2", `(x) => "wrong"`, "(y) => 1"} {
+	for _, callback := range []string{"(x, y) => 2", `(x) => "wrong"`, "(y) => 2"} {
 		p, err := parser.Parse("callbacks.anm", `def main() -> int:
     a = () => Err(`+callback+`)
     run = () => Err([(x) => 1, a()?][0])
@@ -48,7 +48,7 @@ func TestLambdaErrorCallbackJoin(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = Check(p)
-		if callback == "(y) => 1" {
+		if callback == "(y) => 2" {
 			if err != nil {
 				t.Fatal(err)
 			}

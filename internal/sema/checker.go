@@ -2964,8 +2964,17 @@ func eitherOf(a, b Type) (Type, bool) {
 	case untyped(a) || untyped(b):
 		return UnknownType{}, true
 	}
-	if a.Kind() == KindFunc || b.Kind() == KindFunc {
-		return a, sameWhole(a, b)
+	if x, ok := a.(*FuncType); ok {
+		y, ok := b.(*FuncType)
+		if !ok || !sameParams(x, y) {
+			return nil, false
+		}
+		// The same call may return either result, including distinct integer ranges.
+		ret, compatible := eitherOf(x.Return, y.Return)
+		return &FuncType{Params: x.Params, Return: ret}, compatible
+	}
+	if _, ok := b.(*FuncType); ok {
+		return nil, false
 	}
 	if keepsType(a) || keepsType(b) {
 		if !knownType(a) || !knownType(b) {
@@ -4066,16 +4075,7 @@ func sameWhole(a, b Type) bool {
 		return ok && x.Name == y.Name && sameWhole(x.Elem, y.Elem)
 	case *FuncType:
 		y, ok := b.(*FuncType)
-		if !ok || len(x.Params) != len(y.Params) || !sameWhole(x.Return, y.Return) {
-			return false
-		}
-		for i, p := range x.Params {
-			q := y.Params[i]
-			if p.Mut != q.Mut || p.Own != q.Own || !sameWhole(p.Type, q.Type) {
-				return false
-			}
-		}
-		return true
+		return ok && sameParams(x, y) && sameWhole(x.Return, y.Return)
 	case *ADTType:
 		y, ok := b.(*ADTType)
 		if !ok || x.Name != y.Name || len(x.TypeArgs) != len(y.TypeArgs) {
@@ -4092,6 +4092,19 @@ func sameWhole(a, b Type) bool {
 		return false
 	}
 	return a.Kind() == b.Kind() && a.Equals(b) && b.Equals(a)
+}
+
+func sameParams(x, y *FuncType) bool {
+	if len(x.Params) != len(y.Params) {
+		return false
+	}
+	for i, p := range x.Params {
+		q := y.Params[i]
+		if p.Mut != q.Mut || p.Own != q.Own || !sameWhole(p.Type, q.Type) {
+			return false
+		}
+	}
+	return true
 }
 
 // sameElemRange reports whether two element types of a list or map agree on
