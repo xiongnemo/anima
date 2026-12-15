@@ -110,6 +110,22 @@ def main() -> int:
 	}
 }
 
+func TestCallbackCapturesGenericParameter(t *testing.T) {
+	for _, arg := range []string{"2", `"bad"`} {
+		p, err := parser.Parse("capture.anm", `def main() -> int:
+    pick = (x) => (Some(() => x) |> unwrap_or(() => 1))
+    cb = pick(`+arg+`)
+    return cb()
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (arg == "2") {
+			t.Errorf("argument %s: %v", arg, err)
+		}
+	}
+}
+
 func TestLambdaCallbackDefaultInference(t *testing.T) {
 	for _, arg := range []string{"(x) => 2", "(x, y) => 2"} {
 		p, err := parser.Parse("default.anm", `def main() -> int:

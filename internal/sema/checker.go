@@ -2999,6 +2999,12 @@ func callbackResult(a, b Type) (Type, bool) {
 	if vacuous(a) {
 		return b, true
 	}
+	if generic(a) || generic(b) {
+		return UnknownType{Generic: true}, true
+	}
+	if opaque(a) || opaque(b) {
+		return UnknownType{}, true
+	}
 	if a.Kind() != b.Kind() {
 		return nil, false
 	}
