@@ -401,10 +401,19 @@ def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
         return right
     if right == "<empty>":
         return left
-    if (left == "list[<empty>]" and str_starts_with(right, "list[")) or (left == "map[<empty>,<empty>]" and str_starts_with(right, "map[")):
-        return right
-    if (right == "list[<empty>]" and str_starts_with(left, "list[")) or (right == "map[<empty>,<empty>]" and str_starts_with(left, "map[")):
-        return left
+    if str_starts_with(left, "list[") and str_starts_with(right, "list["):
+        item = join_callback_parts(list_elem_type(left), list_elem_type(right), fuel - 1)
+        if item != "":
+            return f"list[{item}]"
+    if str_starts_with(left, "map[") and str_starts_with(right, "map["):
+        if left == "map[<empty>,<empty>]":
+            return right
+        if right == "map[<empty>,<empty>]":
+            return left
+        # The comma join keeps the key invariant and only joins values.
+        entries = join_callback_parts(strip_generic_inner(left, 4), strip_generic_inner(right, 4), fuel - 1)
+        if entries != "":
+            return f"map[{entries}]"
     if str_starts_with(left, "fn->[") and str_starts_with(right, "fn->["):
         sig = join_callback_parts(strip_generic_inner(left, 5), strip_generic_inner(right, 5), fuel - 1)
         if sig != "":
@@ -427,6 +436,14 @@ def join_callbacks(left: str, right: str) -> str:
     if not str_starts_with(left, "fn->[") or not str_starts_with(right, "fn->["):
         return ""
     return join_callback_parts(left, right, 128)
+
+def join_elements(left: str, right: str) -> str:
+    if left == right:
+        return left
+    joined = join_callback_parts(left, right, 128)
+    if joined == "":
+        return "any"
+    return joined
 
 def types_compatible(expected: str, actual: str) -> bool:
     if expected == "<empty>" or actual == "<empty>":
@@ -871,14 +888,8 @@ def check_expr(
                         elem_ty = et
                     elif not types_compatible(elem_ty, et):
                         _ = add_err(mut info, ex.line, f"mixed list elements: {elem_ty} and {et}")
-                    elif elem_ty != et and (str_starts_with(elem_ty, "fn->[") or str_starts_with(elem_ty, "Option[") or str_starts_with(elem_ty, "Result[")):
-                        joined = join_callback_parts(elem_ty, et, 128)
-                        if joined != "":
-                            elem_ty = joined
-                        else:
-                            elem_ty = "any"
-                    elif et == "any":
-                        elem_ty = "any"
+                    else:
+                        elem_ty = join_elements(elem_ty, et)
                 i = i + 1
         ty = f"list[{elem_ty}]"
         _s = set_expr_type(mut info, eid, ty)
@@ -906,10 +917,7 @@ def check_expr(
                     else:
                         if kt == "any":
                             kty = "any"
-                        if vt == "any":
-                            vty = "any"
-                        elif str_starts_with(vty, "fn->[") and str_starts_with(vt, "fn->["):
-                            vty = join_callbacks(vty, vt)
+                        vty = join_elements(vty, vt)
                 i = i + 1
         ty = f"map[{kty},{vty}]"
         _s = set_expr_type(mut info, eid, ty)
