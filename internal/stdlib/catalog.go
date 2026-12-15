@@ -57,6 +57,11 @@ var Modules = []ModuleSpec{
 		VerificationGuarantee: "Side-channel constant-time equality & OpenSSL 3.0 native parity",
 	},
 	{
+		Path:                  "std.datetime",
+		Description:           "Gregorian calendar, RFC3339, Unix seconds and milliseconds, numeric offsets and selected named time zones",
+		VerificationGuarantee: "Anima source verified with the caller; checked arithmetic and indexing; invalid dates, offsets and unsupported zones return Err",
+	},
+	{
 		Path:                  "std.fs",
 		Description:           "File I/O (open, read_text, write_atomic)",
 		VerificationGuarantee: "Linear File Typestate close checks + atomic temp-rename writes",
