@@ -3199,6 +3199,17 @@ func (c *checker) checkPipeExpr(e *ast.PipeExpr, sc *scope) (Type, error) {
 				if !ok {
 					return nil, fmt.Errorf("%s: the function of fold gives %s as fold starts with, got %s", stageBody(callArgs[1].Value).GetSpan(), accTy, rty)
 				}
+				// On subsequent iterations a callback need not be the initializer.
+				// Check the step under the joined signature and require it to be inductive.
+				if _, callback := accTy.(*FuncType); callback && !sameWhole(accTy, ty) {
+					next, _, err := c.stageFn(callArgs[1].Value, sc, ty, elemTy)
+					if err != nil {
+						return nil, err
+					}
+					if joined, ok := eitherOf(ty, next); !ok || !sameWhole(ty, joined) {
+						return nil, fmt.Errorf("%s: fold callback has no stable return type", e.Span)
+					}
+				}
 				return ty, nil
 			}
 			return accTy, nil
@@ -4002,6 +4013,9 @@ func isAssignable(expected, actual Type) bool {
 	}
 	if expected.Kind() == KindInt && actual.Kind() == KindInt {
 		return true // exact range checks are verified by AnimaSMT / SPARK WP!
+	}
+	if expected.Kind() == KindFunc {
+		return sameWhole(expected, actual)
 	}
 	if expected.Kind() == KindList && actual.Kind() == KindList {
 		el := expected.(*ListType)

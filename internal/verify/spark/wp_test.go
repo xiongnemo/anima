@@ -35,6 +35,22 @@ func verifySrc(t *testing.T, src string) *Report {
 	return Verify(info)
 }
 
+func TestFoldCallbackAccumulator(t *testing.T) {
+	const src = `def main() -> int:
+    f = [1, 2] |> fold(() => 1, (acc, x) => () => (0 / acc()))
+    print(f())
+    return 0
+`
+	if verifySrc(t, src).OK() {
+		t.Fatal("the second callback can divide by zero")
+	}
+	named := strings.Replace(src, "    f =", "    step = (acc, x) => () => (0 / acc())\n    f =", 1)
+	named = strings.Replace(named, ", (acc, x) => () => (0 / acc())", ", step", 1)
+	if semaErr(t, named) == "" && verifySrc(t, named).OK() {
+		t.Fatal("a named step cannot keep assuming the initial callback")
+	}
+}
+
 func TestSPARKValidEscrowAndPipelineDivAndLoops(t *testing.T) {
 	src := `
 type Money = int[0..1_000_000]
@@ -4895,4 +4911,3 @@ def caller(mut m1: map[str, Option[Age]]) -> int:
 		t.Fatalf("expected mut_alias rejection when Option[Age] and Option[int[0..150]] share a map type")
 	}
 }
-
