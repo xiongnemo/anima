@@ -15,9 +15,17 @@ entity TypeSlot:
 entity EnvSlot:
     ty: str
     source: int
+    captured: map[str, EnvSlot]
 
 def binding(ty: str) -> EnvSlot:
-    return EnvSlot(ty=ty, source=-1)
+    return EnvSlot(ty=ty, source=-1, captured={})
+
+def local_binding(a: ast.ProgramArena, env: map[str, EnvSlot], ty: str, eid: int) -> EnvSlot:
+    if eid >= 0 and eid < len(a.exprs) and a.exprs[eid].kind == "lambda":
+        captured: map[str, EnvSlot] = {}
+        _ = copy_env_into(env, mut captured)
+        return EnvSlot(ty=ty, source=eid, captured=captured)
+    return binding(ty)
 
 entity SemaErr:
     msg: str
@@ -808,7 +816,7 @@ def check_expr(
         return check_pipe_expr(a, mut info, env, eid, fuel - 1)
 
     if ek == "lambda":
-        # Lambda params are not stored as separate names in ExprNode; check body leniently
+        # Specialize parameters at the call or pipeline stage.
         _s = set_expr_type(mut info, eid, "fn->any")
         return "fn->any"
 
@@ -1240,15 +1248,13 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
             if cb >= 0 and cb < len(a.exprs):
                 ref = a.exprs[cb]
                 key = ref.op
-                if ref.kind == "ident" and key in env:
+                if ref.kind == "lambda":
+                    result = lambda_result(a, mut info, env, ref, [list_elem_type(items)], fuel - 1)
+                elif ref.kind == "ident" and key in env and env[key].source >= 0:
                     src = env[key].source
-                    if src >= 0 and src < len(a.exprs) and a.exprs[src].kind == "lambda":
-                        cb = src
-            if cb >= 0 and cb < len(a.exprs):
-                fn = a.exprs[cb]
-                if fn.kind == "lambda":
-                    result = lambda_result(a, mut info, env, fn, [list_elem_type(items)], fuel - 1)
-                elif str_starts_with(args[1], "fn->"):
+                    if src >= 0 and src < len(a.exprs):
+                        result = lambda_result(a, mut info, env[key].captured, a.exprs[src], [list_elem_type(items)], fuel - 1)
+                elif str_starts_with(args[1], "fn->") and not (ref.kind == "ident" and key in info.funcs):
                     sig = bytes.from_str(args[1])
                     if sig.len() > 4:
                         match sig.slice(4, sig.len()).to_str():
@@ -1358,7 +1364,7 @@ def check_call_expr(
             src = env[nm].source
             ret = "any"
             if src >= 0 and src < len(a.exprs) and a.exprs[src].kind == "lambda":
-                ret = lambda_result(a, mut info, env, a.exprs[src], arg_tys, fuel - 1)
+                ret = lambda_result(a, mut info, env[nm].captured, a.exprs[src], arg_tys, fuel - 1)
             _s = set_expr_type(mut info, eid, ret)
             return ret
         if is_list_stage(nm):
@@ -1485,7 +1491,7 @@ def check_stmt(
             if not types_compatible(ann, vt):
                 _e = add_err(mut info, st.line, f"assignment to \"{sname}\" expects {ann}, got {vt}")
             if sname != "" and sname != "_":
-                cur[sname] = EnvSlot(ty=ann, source=st.expr1)
+                cur[sname] = local_binding(a, cur, ann, st.expr1)
         else:
             if sname != "" and sname != "_":
                 if sname in cur:
@@ -1493,7 +1499,7 @@ def check_stmt(
                     if not types_compatible(existing_ty, vt):
                         _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
                 else:
-                    cur[sname] = EnvSlot(ty=vt, source=st.expr1)
+                    cur[sname] = local_binding(a, cur, vt, st.expr1)
         return 0
 
     if sk == "field_assign":

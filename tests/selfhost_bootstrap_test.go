@@ -175,6 +175,9 @@ def main() -> int:
     print(s.ints(xs |> map(identity)))
     cutoff = () => "b"
     print(["a", "c"] |> filter(x => x > cutoff()))
+    prefix = "b"
+    label = n => prefix + prefix
+    print([1] |> map(prefix => label(prefix)))
     match Some(xs):
         Some(values) -> print(values |> filter(x => x > 1))
         None -> print(0)

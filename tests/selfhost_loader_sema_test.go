@@ -232,6 +232,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		src  string
 	}{
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
+		{"shadowed_capture_sum", "def main() -> int:\n    x = \"s\"\n    get = () => x\n    return [1] |> map(x => get()) |> sum()\n"},
+		{"non_value_callback", "def pair(x: int, y: int) -> int:\n    return x\ndef main() -> int:\n    return [1] |> map(pair) |> sum()\n"},
 		{"undefined_func", "def f() -> int:\n    return nope(1)\n"},
 		{"wrong_arity", "def g(x: int) -> int:\n    return x\ndef f() -> int:\n    return g(1, 2)\n"},
 		{"missing_mut", "entity Box:\n    v: int\ndef bump(mut b: Box) -> int:\n    return b.v\ndef f() -> int:\n    b = Box(v=1)\n    return bump(b)\n"},
