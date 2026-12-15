@@ -175,6 +175,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
 		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
+		{"fold_flat", "def use() -> list[int]:\n    return [1] |> fold([1], (a, x) => a) |> flat_map(y => [y])\n"},
+		{"fold_then", "import std.fp as fp\ndef main() -> int:\n    return fp.fold([1], Some(1), (a, x) => a) |> and_then(y => Some(y)) |> unwrap_or(0)\n"},
 		{"then_default", "def main() -> int:\n    return Some(1) |> and_then(x => Some(x)) |> unwrap_or(0)\n"},
 		{"then_empty_error", "def use(r: Result[int, list[int]]) -> Result[int, list[int]]:\n    return r |> and_then(x => Err([]))\n"},
 		{"empty_list_default", "def use(xs: Option[list[int]]) -> list[int]:\n    return xs |> unwrap_or([])\n"},
@@ -286,6 +288,7 @@ def main() -> int:
 		{"then_wrong_error", "def use(r: Result[int, list[int]]) -> Result[int, list[int]]:\n    return r |> and_then(x => Err([\"x\"]))\n"},
 		{"wrong_empty_default", "def use(xs: Option[map[int, str]]) -> map[int, str]:\n    return xs |> unwrap_or([])\n"},
 		{"flat_find_type", "def main() -> int:\n    return [1] |> flat_map(x => [\"a\"]) |> find(y => True) |> unwrap_or(0)\n"},
+		{"fold_wrong_acc", "def main() -> int:\n    return [1] |> fold(0, (a, x) => \"s\")\n"},
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"wrong_default_callback", `import std.fp as fp
 def use(f: fn() -> int, h: fn() -> str) -> int:

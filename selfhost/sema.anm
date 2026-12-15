@@ -598,8 +598,6 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "int"
         if fn_name == "any" or fn_name == "all":
             return "bool"
-        if fn_name == "fold":
-            return "any"
         return "list[any]"
     return "any"
 
@@ -1312,7 +1310,7 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
     return 0
 
 def is_checked_stage(name: str) -> bool:
-    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then"
+    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then" or name == "fold"
 
 def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
     decreases: fuel
@@ -1376,14 +1374,14 @@ def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: l
         return inferred
     return callback_result(mut info, slot.ty, args, line)
 
-def fp_second_arg(a: ast.ProgramArena, ex: ast.ExprNode, piped: int) -> int:
+def fp_last_arg(a: ast.ProgramArena, ex: ast.ExprNode) -> int:
     start = ex.items_start
-    if start < 0 or start >= len(a.call_args):
+    count = ex.items_len
+    if start < 0 or start >= len(a.call_args) or count <= 0 or count > len(a.call_args) - start:
         return -1
-    if piped < 0:
-        start = start + 1
-    if start >= 0 and start < len(a.call_args):
-        return a.call_args[start].val
+    idx = start + (count - 1)
+    if idx >= 0 and idx < len(a.call_args):
+        return a.call_args[idx].val
     return -1
 
 def and_then_result(mut info: SemaInfo, source: str, result: str, line: int) -> str:
@@ -1427,8 +1425,11 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
         if len(args) != 1 or (items != "list[int]" and not empty):
             _ = add_err(mut info, ex.line, "sum expects list[int]")
         return "int"
-    if len(args) != 2:
-        _ = add_err(mut info, ex.line, f"{name} expects two arguments")
+    arity: int[2..3] = 2
+    if name == "fold":
+        arity = 3
+    if len(args) != arity:
+        _ = add_err(mut info, ex.line, f"wrong number of arguments for {name}")
         return "any"
     if name == "take" or name == "drop":
         if args[1] != "int":
@@ -1437,19 +1438,29 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
     elem = list_elem_type(items)
     if name == "and_then":
         elem = result_ok_type(items)
+    inputs = [elem]
+    if name == "fold":
+        inputs = [args[1], elem]
+    signature = args[len(args) - 1]
     result = "any"
-    cb = fp_second_arg(a, ex, piped)
+    cb = fp_last_arg(a, ex)
     if cb >= 0 and cb < len(a.exprs):
         ref = a.exprs[cb]
         key = ref.op
         if ref.kind == "lambda":
-            result = lambda_result(a, mut info, env, ref, [elem], fuel - 1)
-        elif ref.kind == "ident" and key in env and str_starts_with(args[1], "fn->"):
-            result = local_result(a, mut info, env[key], [elem], ex.line, fuel - 1)
-        elif ref.kind != "ident" and str_starts_with(args[1], "fn->"):
-            result = callback_result(mut info, args[1], [elem], ex.line)
+            result = lambda_result(a, mut info, env, ref, inputs, fuel - 1)
+        elif ref.kind == "ident" and key in env and str_starts_with(signature, "fn->"):
+            result = local_result(a, mut info, env[key], inputs, ex.line, fuel - 1)
+        elif ref.kind != "ident" and str_starts_with(signature, "fn->"):
+            result = callback_result(mut info, signature, inputs, ex.line)
         else:
-            _ = add_err(mut info, ex.line, f"{name} expects a unary function")
+            _ = add_err(mut info, ex.line, f"{name} expects a callback")
+    if name == "fold":
+        joined = join_callback_parts(args[1], result, 128)
+        if joined == "":
+            _ = add_err(mut info, ex.line, f"fold cannot combine {args[1]} and {result}")
+            return "any"
+        return joined
     if name == "and_then":
         return and_then_result(mut info, items, result, ex.line)
     if name == "flat_map" and str_starts_with(result, "list["):
@@ -1572,7 +1583,7 @@ def check_call_expr(
             ty = check_fp_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
             return ty
-        if nm == "fold" or nm == "zip" or nm == "any" or nm == "all" or nm == "filter_ok" or nm == "range":
+        if nm == "zip" or nm == "any" or nm == "all" or nm == "filter_ok" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
