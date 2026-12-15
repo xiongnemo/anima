@@ -184,11 +184,22 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"stored_options", "def main() -> int:\n    fs = [() => Some(7), () => None]\n    f = fs[0]\n    print(f())\n    return 0\n"},
 		{"stored_find", `import std.fp as fp
 def use() -> Option[int]:
-    fs = [() => [1] |> fp.find(x => True), () => Some(1)]
+    fs = [() => ([1] |> fp.find(x => True)), () => Some(1)]
     f = fs[0]
     return f()
 `},
 		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"match_default_callback", `import std.fp as fp
+def use(f: fn() -> int) -> int:
+    g = match Some(1):
+        Some(x) -> f
+        None -> fp.unwrap_or(Some(f), f)
+    return g()
+`},
+		{"piped_default_callback", `def use() -> int:
+    g = Some(() => 1) |> unwrap_or(() => 2)
+    return g()
+`},
 		{"stored_match", `def main() -> int:
     f = match Some(1):
         Some(x) -> () => 1
@@ -266,6 +277,11 @@ def main() -> int:
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
+		{"wrong_default_callback", `import std.fp as fp
+def use(f: fn() -> int, h: fn() -> str) -> int:
+    g = fp.unwrap_or(Some(f), h)
+    return g()
+`},
 		{"mixed_match_callback", `def main() -> int:
     f = match Some(1):
         Some(x) -> () => 1
