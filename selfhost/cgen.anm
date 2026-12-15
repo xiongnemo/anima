@@ -949,6 +949,15 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if mod_path == "std.strings" or mod_path == "std.utf8" or mod_path == "std.path":
+        prefix = "strings_"
+        if mod_path == "std.utf8":
+            prefix = "utf8_"
+        if mod_path == "std.path":
+            prefix = "path_"
+        if n == 2:
+            return f"{prefix}{member}({a0}, {a1})"
+        return f"{prefix}{member}({a0})"
 
     r1 = emit_stdlib_net_conc(full, n, a0, a1, tmo)
     if r1 != "":
@@ -969,6 +978,10 @@ def emit_stdlib_call(
         if n >= 2:
             return f"fs_open(({a0}).u.s, ({a1}).u.s)"
         return f"fs_open(({a0}).u.s, \"r\")"
+    elif full == "std.fs.read_bytes" or full == "std.fs.write_bytes_atomic":
+        return f"fs_{member}({a0}, {a1})"
+    elif full == "std.fs.mkdir" or full == "std.fs.read_dir":
+        return f"fs_{member}({a0})"
     elif full == "std.fs.read_text":
         return f"fs_read_text(({a0}).u.s)"
     elif full == "std.fs.write_atomic":
@@ -1016,6 +1029,10 @@ def emit_method_pure(recv: str, method: str, n: int, a0: str, a1: str, a2: str, 
         return f"bytes_to_str({recv})"
     elif method == "read_u8":
         return f"v_int(({recv}).u.hdl->bytes[({a0}).u.i])"
+    elif method == "read_bytes" or method == "write_bytes":
+        return f"fs_file_{method}({recv}, {a0})"
+    elif method == "sync":
+        return f"fs_file_sync({recv})"
     elif method == "read_text":
         return f"fs_file_read_text({recv})"
     elif method == "write_text":

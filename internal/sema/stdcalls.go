@@ -23,10 +23,12 @@ const (
 	argInt         // an int
 	argStr         // a str
 	argList        // a list
-	argFn0         // a function of no argument
-	argFn1         // a function of one argument
-	argElem        // what the handle keeps: the T of a Channel[T] or of a Mutex
-	argView        // a ByteView
+	argStrings
+	argInts
+	argFn0  // a function of no argument
+	argFn1  // a function of one argument
+	argElem // what the handle keeps: the T of a Channel[T] or of a Mutex
+	argView // a ByteView
 )
 
 type stdParam struct {
@@ -83,9 +85,20 @@ func Within(v, lo, hi int64) int64 { return min(max(v, lo), hi) }
 
 // stdSigs is keyed by `std.module.function` and by `handle.method`.
 var stdSigs = map[string]stdSig{
-	"std.socket.listen_tcp":  sig(strP("host"), portP()),
-	"std.socket.connect_tcp": sig(strP("host"), portP()),
-	"std.socket.bind_udp":    sig(strP("host"), portP()),
+	"std.strings.split":       sig(strP("text"), strP("sep")),
+	"std.strings.join":        sig(stdParam{name: "parts", kind: argStrings}, strP("sep")),
+	"std.strings.trim":        sig(strP("text")),
+	"std.strings.lower_ascii": sig(strP("text")),
+	"std.strings.upper_ascii": sig(strP("text")),
+	"std.strings.starts_with": sig(strP("text"), strP("prefix")),
+	"std.strings.ends_with":   sig(strP("text"), strP("suffix")),
+	"std.strings.contains":    sig(strP("text"), strP("part")),
+	"std.strings.parse_int":   sig(strP("text")),
+	"std.utf8.decode":         sig(viewP("data")),
+	"std.utf8.count":          sig(strP("text")),
+	"std.socket.listen_tcp":   sig(strP("host"), portP()),
+	"std.socket.connect_tcp":  sig(strP("host"), portP()),
+	"std.socket.bind_udp":     sig(strP("host"), portP()),
 
 	"std.requests.get":     sig(strP("url")).withTimeout(),
 	"std.requests.post":    sig(strP("url"), strP("body")).withTimeout(),
@@ -112,9 +125,17 @@ var stdSigs = map[string]stdSig{
 	"std.crypto.hmac_sha256":      sig(strP("key"), strP("text")),
 	"std.crypto.constant_time_eq": sig(strP("a"), strP("b")),
 
-	"std.fs.open":         sig(strP("path"), strP("mode").maybe()),
-	"std.fs.read_text":    sig(strP("path")),
-	"std.fs.write_atomic": sig(strP("path"), strP("text")),
+	"std.fs.open":               sig(strP("path"), strP("mode").maybe()),
+	"std.fs.read_bytes":         sig(strP("path"), intP("max_bytes").within(1, MaxRecvText)),
+	"std.fs.write_bytes_atomic": sig(strP("path"), viewP("data")),
+	"std.fs.read_dir":           sig(strP("path")),
+	"std.fs.mkdir":              sig(strP("path")),
+	"std.path.join":             sig(strP("dir"), strP("name")),
+	"std.path.base":             sig(strP("path")),
+	"std.path.dir":              sig(strP("path")),
+	"std.path.ext":              sig(strP("path")),
+	"std.fs.read_text":          sig(strP("path")),
+	"std.fs.write_atomic":       sig(strP("path"), strP("text")),
 
 	"std.cli.args":      sig(),
 	"std.cli.env_get":   sig(strP("name")),
@@ -142,9 +163,12 @@ var stdSigs = map[string]stdSig{
 	"sock.UdpSocket.recv_from": sig(intP("max_bytes").within(1, MaxDatagram)).withTimeout(),
 	"sock.UdpSocket.close":     sig(),
 
-	"fs.File.read_text":  sig(),
-	"fs.File.write_text": sig(strP("text")),
-	"fs.File.close":      sig(),
+	"fs.File.read_text":   sig(),
+	"fs.File.read_bytes":  sig(intP("max_bytes").within(1, MaxRecvText)),
+	"fs.File.write_bytes": sig(viewP("data")),
+	"fs.File.sync":        sig(),
+	"fs.File.write_text":  sig(strP("text")),
+	"fs.File.close":       sig(),
 
 	"req.Session.get":       sig(strP("url")).withTimeout(),
 	"req.Session.post":      sig(strP("url"), strP("body")).withTimeout(),
@@ -314,6 +338,17 @@ func (c *checker) checkStdArg(a ast.CallArg, at Type, p stdParam, what string, n
 		if at.Kind() != KindList && !unknown {
 			return bad("a list")
 		}
+	case argStrings, argInts:
+		lt, ok := at.(*ListType)
+		if lit, empty := a.Value.(*ast.ListLit); empty && len(lit.Elems) == 0 {
+			break
+		}
+		if p.kind == argStrings && (!ok || lt.Elem == nil || lt.Elem.Kind() != KindStr) {
+			return bad("a list[str]")
+		}
+		if p.kind == argInts && (!ok || lt.Elem == nil || lt.Elem.Kind() != KindInt) {
+			return bad("a list[int]")
+		}
 	case argFn0, argFn1:
 		arity := 0
 		if p.kind == argFn1 {
@@ -389,6 +424,10 @@ func formatStdParam(p stdParam) string {
 		ty = "str"
 	case argList:
 		ty = "list"
+	case argStrings:
+		ty = "list[str]"
+	case argInts:
+		ty = "list[int]"
 	case argFn0:
 		ty = "fn()"
 	case argFn1:

@@ -249,6 +249,8 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
+    if path == "std.strings" or path == "std.utf8" or path == "std.path":
+        return True
     return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
 
 def canonical_std(path: str) -> str:
@@ -396,7 +398,27 @@ def types_compatible(expected: str, actual: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
+    if mod_path == "std.path":
+        return "str"
+    if mod_path == "std.strings":
+        if fn_name == "split":
+            return "list[str]"
+        if fn_name == "parse_int":
+            return "Result[int,str]"
+        if fn_name == "starts_with" or fn_name == "ends_with" or fn_name == "contains":
+            return "bool"
+        return "str"
+    if mod_path == "std.utf8":
+        if fn_name == "decode":
+            return "Result[str,str]"
+        return "Result[int,str]"
     if mod_path == "std.fs":
+        if fn_name == "read_dir":
+            return "Result[list[str],FileError]"
+        if fn_name == "read_bytes":
+            return "Result[ByteView,FileError]"
+        if fn_name == "write_bytes_atomic" or fn_name == "mkdir":
+            return "Result[int,FileError]"
         if fn_name == "read_text":
             return "Result[str,str]"
         if fn_name == "write_atomic":
@@ -483,6 +505,10 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     return "any"
 
 def method_return_type(obj_ty: str, mname: str) -> str:
+    if mname == "read_bytes":
+        return "Result[ByteView,FileError]"
+    if mname == "write_bytes" or mname == "sync":
+        return "Result[int,FileError]"
     if mname == "len":
         return "int"
     if mname == "append" or mname == "concat":
@@ -1368,6 +1394,12 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
         if d.kind == "import":
             if is_known_std_module(d.name):
                 info.imports[d.extra] = canonical_std(d.name)
+                if d.name == "std.fs":
+                    info.type_aliases["FileError"] = "FileError"
+                    info.type_aliases[d.extra + ".FileError"] = "FileError"
+                    for variant in ["FileEnd", "FileMissing", "FileDenied", "FileLimit", "FileIO"]:
+                        info.variants[variant] = "FileError"
+                        info.variant_arity[variant] = 1
             else:
                 _e = add_err(mut info, d.line, f"unknown import \"{d.name}\"")
         elif d.kind == "type_alias":

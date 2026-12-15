@@ -44,7 +44,7 @@ import std.concurrent as conc  # verified concurrency primitives, used as `conc.
 import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`
 ```
 
-- **Standard modules**: `std.fp`, `std.concurrent`, `std.socket`, `std.requests`, `std.json`, `std.bytes`, `std.crypto`, `std.fs`, `std.cli`, `std.argparse`, `std.time`, `std.io`.
+- **Standard modules**: see the [standard library](stdlib.md) or run `anima stdlib`.
 - **Local modules**: Relative paths (`"./mod.anm"`, `"../common/util.anm"`) load another `.anm` file. Circular imports are rejected. All imported modules are verified together before execution.
 
 ---
@@ -462,7 +462,8 @@ See [docs/protocols.md](protocols.md).
 | `std.json` | `encode`, `decode` (validates entity invariants & `rel` multiplicities on decode) |
 | `std.bytes` | Immutable `ByteView` (`from_str`, `u16_be`, `u32_be`, `concat`, `slice`, `read_u8`, `read_u16_be`, `read_u32_be`, `to_hex`, `to_base64`) |
 | `std.crypto` | `sha1`, `sha256`, `hmac_sha256`, `random_bytes` |
-| `std.fs` | `read_text`, `write_text`, `exists`, `open` (`File`) |
+| `std.strings`, `std.utf8` | `split`, `join`, `trim`, ASCII case, search, `parse_int`, strict `decode`, scalar `count` |
+| `std.fs`, `std.path` | `open`, `read_text`, `write_atomic`, `read_bytes`, `write_bytes_atomic`, `mkdir`, `read_dir`, `join`, `base`, `dir`, `ext` |
 | `std.cli` | `args()`, `env_get(name)`, `parse_int(text)` |
 | [`std.argparse`](stdlib.md#stdargparse) | `parse`, `parse_args`, `usage`, flags, string and integer options, positional arguments |
 | `std.io` | `read_line()`, `prompt(text)`, `write(text)` |

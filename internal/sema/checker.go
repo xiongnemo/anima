@@ -15,28 +15,28 @@ import (
 func Check(prog *ast.Program) (*ProgramInfo, error) {
 	c := &checker{
 		info: &ProgramInfo{
-			Program:        prog,
-			Types:          map[string]Type{},
-			Entities:       map[string]*EntityType{},
-			ADTs:           map[string]*ADTType{},
-			Variants:       map[string]*ADTType{},
-			Ports:          map[string]*PortType{},
-			Machines:       map[string]*ast.MachineDecl{},
-			Properties:     map[string]*ast.PropertyDecl{},
-			Progresses:     map[string]*ast.ProgressDecl{},
-			Workflows:      map[string]*WorkflowInfo{},
-			Systems:        map[string]*ast.SystemDecl{},
-			Models:         map[string]*ast.ModelDecl{},
-			Protocols:      map[string]*ast.ProtocolDecl{},
-			Funcs:          map[string]*FuncInfo{},
-			ExprTypes:      map[ast.Expr]Type{},
-			LiteralTargets: map[ast.Expr]Type{},
-			LetRanges:      map[*ast.LetAssignStmt]*IntType{},
+			Program:           prog,
+			Types:             map[string]Type{},
+			Entities:          map[string]*EntityType{},
+			ADTs:              map[string]*ADTType{},
+			Variants:          map[string]*ADTType{},
+			Ports:             map[string]*PortType{},
+			Machines:          map[string]*ast.MachineDecl{},
+			Properties:        map[string]*ast.PropertyDecl{},
+			Progresses:        map[string]*ast.ProgressDecl{},
+			Workflows:         map[string]*WorkflowInfo{},
+			Systems:           map[string]*ast.SystemDecl{},
+			Models:            map[string]*ast.ModelDecl{},
+			Protocols:         map[string]*ast.ProtocolDecl{},
+			Funcs:             map[string]*FuncInfo{},
+			ExprTypes:         map[ast.Expr]Type{},
+			LiteralTargets:    map[ast.Expr]Type{},
+			LetRanges:         map[*ast.LetAssignStmt]*IntType{},
 			TimeoutArgs:       map[*ast.CallExpr]ast.Expr{},
 			ArgRanges:         map[*ast.CallExpr][]ArgRange{},
 			SyntheticLenCalls: map[*ast.CallExpr]bool{},
-			Imports:        map[string]string{},
-			StdHandles:     defaultStdHandles(),
+			Imports:           map[string]string{},
+			StdHandles:        defaultStdHandles(),
 		},
 	}
 	c.registerBuiltins()
@@ -168,9 +168,12 @@ func defaultStdHandles() map[string]*TypestateSpec {
 			AcceptStates: []string{"Closed"},
 			Transitions: map[string]map[string]string{
 				"Open": {
-					"read_text":  "Open",
-					"write_text": "Open",
-					"close":      "Closed",
+					"read_text":   "Open",
+					"write_text":  "Open",
+					"read_bytes":  "Open",
+					"write_bytes": "Open",
+					"sync":        "Open",
+					"close":       "Closed",
 				},
 			},
 		},
@@ -249,6 +252,21 @@ func (c *checker) registerBuiltins() {
 	}
 	c.info.ADTs["Option"] = optADT
 	c.info.Types["Option"] = optADT
+
+	for _, d := range c.info.Program.Decls {
+		if imp, ok := d.(*ast.ImportDecl); ok && imp.Path == "std.fs" {
+			ft := &ADTType{Name: "FileError", VariantMap: map[string]VariantInfo{}}
+			for _, name := range []string{"FileEnd", "FileMissing", "FileDenied", "FileLimit", "FileIO"} {
+				v := VariantInfo{Name: name, Fields: []EntityFieldInfo{{Name: "path", Type: StrType{}}}}
+				ft.Variants = append(ft.Variants, v)
+				ft.VariantMap[name] = v
+				c.info.Variants[name] = ft
+			}
+			c.info.Types[ft.Name] = ft
+			c.info.ADTs[ft.Name] = ft
+			break
+		}
+	}
 
 	// Built-in HttpResponse & IoErr entities/aliases
 	httpResp := &EntityType{
@@ -748,6 +766,9 @@ func (c *checker) checkProgram() error {
 
 func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	knownStd := map[string]bool{
+		"std.path":       true,
+		"std.strings":    true,
+		"std.utf8":       true,
 		"std.fp":         true,
 		"std.concurrent": true,
 		"std.socket":     true,
@@ -783,6 +804,7 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	}
 	if canonical == "std.fs" {
 		c.info.Types[imp.Alias+".File"] = c.info.Types["fs.File"]
+		c.info.Types[imp.Alias+".FileError"] = c.info.Types["FileError"]
 	}
 	if canonical == "std.bytes" {
 		c.info.Types[imp.Alias+".ByteView"] = c.info.Types["bytes.ByteView"]
@@ -1979,6 +2001,9 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		}
 		if adt, ok := innerTy.(*ADTType); ok {
 			if adt.Name == "Result" && len(adt.TypeArgs) >= 1 {
+				if ret, ok := c.curReturn.(*ADTType); ok && ret.Name == "Result" && len(ret.TypeArgs) == 2 && len(adt.TypeArgs) == 2 && !c.assignable(ret.TypeArgs[1], adt.TypeArgs[1], nil) {
+					return nil, fmt.Errorf("%s: ? propagates an error of type %s, expected %s", e.Span, adt.TypeArgs[1], ret.TypeArgs[1])
+				}
 				return adt.TypeArgs[0], nil
 			}
 			if adt.Name == "Option" && len(adt.TypeArgs) >= 1 {
@@ -3744,13 +3769,42 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "constant_time_eq":
 			return &FuncType{Return: BoolType{}}, nil
 		}
+	case "std.path":
+		switch member {
+		case "join", "base", "dir", "ext":
+			return &FuncType{Return: StrType{}}, nil
+		}
 	case "std.fs":
 		switch member {
+		case "read_dir":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&ListType{Elem: StrType{}}, c.info.Types["FileError"]})}, nil
+		case "read_bytes":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], c.info.Types["FileError"]})}, nil
+		case "write_bytes_atomic", "mkdir":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, c.info.Types["FileError"]})}, nil
 		case "open":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["fs.File"], StrType{}})}, nil
 		case "read_text":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
 		case "write_atomic":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
+		}
+	case "std.strings":
+		switch member {
+		case "split":
+			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
+		case "join", "trim", "lower_ascii", "upper_ascii":
+			return &FuncType{Return: StrType{}}, nil
+		case "contains", "starts_with", "ends_with":
+			return &FuncType{Return: BoolType{}}, nil
+		case "parse_int":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
+		}
+	case "std.utf8":
+		switch member {
+		case "decode":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
+		case "count":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
 		}
 	case "std.cli":
@@ -3818,7 +3872,14 @@ func (c *checker) lookupHandleMethod(ht *HandleType, method string, span ast.Spa
 			return &FuncType{Return: VoidType{}}, nil
 		}
 	case "fs.File":
+		if (method == "read_bytes" || method == "write_bytes" || method == "sync") && c.info.Types["FileError"] == nil {
+			return nil, fmt.Errorf("%s: import std.fs to use File.%s", span, method)
+		}
 		switch method {
+		case "read_bytes":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], c.info.Types["FileError"]})}, nil
+		case "write_bytes", "sync":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{NewUnboundedInt(), c.info.Types["FileError"]})}, nil
 		case "read_text":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
 		case "write_text":

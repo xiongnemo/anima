@@ -22,6 +22,16 @@ type ModuleSpec struct {
 
 var Modules = []ModuleSpec{
 	{
+		Path:                  "std.strings",
+		Description:           "Split, join, trim, search, ASCII case conversion and checked decimal conversion",
+		VerificationGuarantee: "Typed string lists; malformed and overflowing integers return Err",
+	},
+	{
+		Path:                  "std.utf8",
+		Description:           "Strict UTF-8 decoding and Unicode scalar counts",
+		VerificationGuarantee: "Invalid encodings and NUL are rejected, not replaced or truncated",
+	},
+	{
 		Path:                  "std.fp",
 		Description:           "Total-terminating higher-order combinators (map, filter, fold, sum, zip, take, drop, find, any, all, flat_map, filter_ok, unwrap_or, and_then)",
 		VerificationGuarantee: "Guaranteed termination without decreases clauses + linear length/sum bound propagation in AnimaSMT",
@@ -58,8 +68,13 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.fs",
-		Description:           "File I/O (open, read_text, write_atomic)",
+		Description:           "Text and binary file I/O, bounded reads, append, sync, mkdir and sorted read_dir",
 		VerificationGuarantee: "Linear File Typestate close checks + atomic temp-rename writes",
+	},
+	{
+		Path:                  "std.path",
+		Description:           "Lexical slash paths (join, base, dir, ext)",
+		VerificationGuarantee: "Pure string operations; no filesystem access or symlink resolution",
 	},
 	{
 		Path:                  "std.cli",

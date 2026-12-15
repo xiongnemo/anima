@@ -204,6 +204,25 @@ Every read of a `ByteView` and every slice is proved inside the view: [contracts
 - `bv.to_hex()` is the text `from_hex` reads back, in lower case. `bv.to_str()` returns `Result[str, str]`: `Ok` of the bytes as text, or `Err("text holds a NUL")` when the view contains a zero byte.
 - Two views are equal (`==`, `!=`, `in`) when they hold the same bytes, whatever made them; they are not ordered and are not the key of a map. The text of a view is that of a handle (`<handle:9>`) and `json.encode` writes it as `null`: `to_hex` is its text.
 
+## `std.strings` and `std.utf8`
+
+```anima
+import std.strings as s
+import std.utf8 as u
+import std.bytes as b
+
+## Split a record without losing empty fields.
+def main() -> int:
+    fields = s.split(s.trim(" A::中 "), ":")
+    print(s.join(fields, "/"), u.count("中文"))
+    print(u.decode(b.from_hex("ff")))
+    return 0
+```
+
+`split(text, sep)` splits on a literal separator (no splitting for `""`), preserving empty fields. `join(parts: list[str], sep)` is its inverse. `trim(text)` strips ASCII whitespace; `lower_ascii(text)` and `upper_ascii(text)` change only ASCII letters. `contains(text, part)`, `starts_with(text, prefix)` and `ends_with(text, suffix)` return `bool`. `parse_int(text)` is the checked decimal conversion also available as `cli.parse_int`.
+
+`utf8.decode(data: ByteView) -> Result[str, str]` rejects NUL and malformed UTF-8 (including truncated sequences, overlong encodings, surrogates and values above U+10FFFF). Use this instead of `to_str()` for untrusted text: the latter checks only for NUL. `utf8.count(text) -> Result[int, str]` counts Unicode scalar values, not grapheme clusters. Both return `Err("invalid UTF-8")` for malformed sequences. `len(text)` still counts bytes.
+
 ## `std.argparse`
 
 Declare arguments once for parsing and help. The library does not print or exit:
@@ -270,7 +289,42 @@ The module is written in Anima, linked from bundled source and verified with the
 | `time.now_ms` | |
 | `time.sleep_ms` | `ms` |
 
-A `File` is an owned handle and is closed on every path: [ownership.md](ownership.md).
+A `File` is an owned handle and is closed on every path: [ownership.md](ownership.md). Open with `"r"` to read, `"w"` to create or truncate, or `"a"` to create or append.
+
+### Binary streams and directories
+
+| Call | Success value inside `Result[..., FileError]` |
+|---|---|
+| `fs.read_bytes(path, max_bytes)` | Whole `ByteView`, even if empty. A larger file returns `FileLimit`, never a prefix. |
+| `file.read_bytes(max_bytes)` | Next nonempty `ByteView`, possibly shorter than requested. EOF is `FileEnd`. |
+| `file.write_bytes(data)` | Byte count written from a `ByteView`, including any zero bytes. |
+| `file.sync()` | `0` after flushing file data to storage. |
+| `fs.write_bytes_atomic(path, data)` | Byte count after temporary-file replacement. Failure is `FileIO`. Atomic visibility does not imply crash durability. |
+| `fs.mkdir(path)` | `0` after creating a single new directory. |
+| `fs.read_dir(path)` | `list[str]` of names sorted by byte order, excluding `.` and `..`. |
+
+The verifier requires `1 <= max_bytes <= 1_048_576`. Match `FileEnd(path)`, `FileMissing(path)`, `FileDenied(path)`, `FileLimit(path)` or `FileIO(path)` without parsing platform error messages. Earlier text functions and `open` keep their `str` error type.
+
+```anima
+import std.fs as fs
+
+## Read the first chunk, distinguishing an empty file from a failed read.
+def main() -> int:
+    match fs.open("data.bin"):
+        Err(msg) -> print(msg)
+        Ok(f) ->
+            chunk = f.read_bytes(4096)
+            f.close()
+            match chunk:
+                Ok(data) -> print(data.to_hex())
+                Err(FileEnd(_)) -> print("empty")
+                Err(reason) -> print(reason)
+    return 0
+```
+
+### `std.path`
+
+`join(dir, name)` uses a single `/` at the boundary of nonempty parts. `base(path)` and `dir(path)` ignore trailing slashes; `ext(path)` returns the suffix including the dot (`""` for `.env`). These are lexical operations on slash-separated paths on every platform. They do not resolve `..` or symlinks or guarantee containment.
 
 `cli.args()` is a `list[str]`: the program first (the source file under `anima run`, the executable natively), then the arguments it was run with. Under `anima run` those are what is written after the file, without a `--` that sets them apart: `anima run f.anm -- a -b` and `./f a -b` both give `[_, "a", "-b"]`.
 

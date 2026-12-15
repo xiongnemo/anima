@@ -48,7 +48,8 @@
         <li><a href="#cli-time">9. std.cli &amp; std.time</a></li>
         <li><a href="#io">10. std.io</a></li>
         <li><a href="#argparse">11. std.argparse</a></li>
-        <li><a href="#nul-rules">12. Cross-cutting rules</a></li>
+        <li><a href="#strings">12. std.strings &amp; std.utf8</a></li>
+        <li><a href="#nul-rules">Cross-cutting rules</a></li>
       </ul>
     </aside>
 
@@ -252,13 +253,15 @@ def main():
       </section>
 
       <section id="fs" class="section-block">
-        <h2>8. <code>std.fs</code></h2>
+        <h2>8. <code>std.fs</code> &amp; <code>std.path</code></h2>
+        <p>Use <code>fs.read_bytes(path, max_bytes)</code> for a complete file or <code>file.read_bytes(max_bytes)</code> for one chunk (1–1,048,576 bytes). Match <code>FileEnd</code>, <code>FileLimit</code>, <code>FileMissing</code>, <code>FileDenied</code> or <code>FileIO</code> by path. Use <code>fs.write_bytes_atomic</code> to replace a file or open in <code>"a"</code> mode to append with <code>file.write_bytes</code> and flush with <code>file.sync()</code>.</p>
+        <p><code>fs.mkdir</code> creates a directory and <code>fs.read_dir</code> lists names in byte order. <code>std.path</code> provides <code>join</code>, <code>dir</code>, <code>base</code> and <code>ext</code> for slash paths. <a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#binary-streams-and-directories">Binary I/O example</a></p>
         <p>File I/O with linear handle tracking: every opened <code>File</code> must be closed on every path.</p>
         <table>
           <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
           <tbody>
             <tr><td><code>fs.open</code></td><td><code>path</code>, <code>mode?</code></td><td>Returns <code>Result[File, str]</code>. Linear handle: must call <code>file.close()</code>.</td></tr>
-            <tr><td><code>fs.read_text</code></td><td><code>path</code></td><td>Reads UTF-8 file; returns <code>Err("text holds a NUL")</code> if a NUL byte is present.</td></tr>
+            <tr><td><code>fs.read_text</code></td><td><code>path</code></td><td>Rejects NUL. Use <code>utf8.decode</code> on bytes for strict UTF-8.</td></tr>
             <tr><td><code>fs.write_atomic</code></td><td><code>path</code>, <code>text</code></td><td>Writes to a temporary file and atomically renames into place.</td></tr>
             <tr><td><code>file.read_text</code> / <code>file.write_text</code> / <code>file.close</code></td><td>— / <code>text</code> / —</td><td>Handle methods on an open <code>File</code>.</td></tr>
           </tbody>
@@ -338,8 +341,22 @@ def main() -&gt; int:
         <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">Full API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">Try the order reconciliation CLI</a></p>
       </section>
 
+      <section id="strings" class="section-block">
+        <h2>12. <code>std.strings</code> &amp; <code>std.utf8</code></h2>
+        <p><code>split</code> preserves empty fields (an empty separator leaves the input intact). <code>trim</code>, <code>lower_ascii</code> and <code>upper_ascii</code> use ASCII rules. Use <code>contains</code>, <code>starts_with</code>, <code>ends_with</code> and checked <code>parse_int</code> for fields. Strict decoding rejects NUL and malformed UTF-8. <code>count</code> counts Unicode scalars, while <code>len</code> counts bytes.</p>
+<pre><code data-lang="anima">import std.strings as s
+import std.utf8 as u
+import std.bytes as b
+
+## Preserve the empty middle field.
+def main() -&gt; int:
+    fields = s.split(s.trim(" A::中 "), ":")
+    print(s.join(fields, "/"), u.count("中文"))
+    print(u.decode(b.from_hex("ff")))
+    return 0</code></pre>
+      </section>
       <section id="nul-rules" class="section-block">
-        <h2>12. Cross-cutting rules</h2>
+        <h2>Cross-cutting rules</h2>
         <ul>
           <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
           <li><strong>Identical error strings:</strong> Network, TLS, HTTP, and JSON error texts match Go's wording on both VM and Native C11 backends.</li>

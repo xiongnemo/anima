@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xiongnemo/anima/internal/sema"
 )
@@ -420,7 +421,9 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		var f *os.File
 		var err error
-		if strings.Contains(mode, "w") {
+		if mode == "a" {
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		} else if strings.Contains(mode, "w") {
 			f, err = os.Create(path)
 		} else {
 			f, err = os.Open(path)
@@ -437,24 +440,93 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return textRead(b), nil
 
-	case "std.fs.write_atomic":
+	case "std.fs.read_bytes":
+		path := args[0].Str
+		f, err := os.Open(path)
+		if err != nil {
+			return fileErr(path, err), nil
+		}
+		defer f.Close()
+		limit := sema.Within(args[1].Int, 1, sema.MaxRecvText)
+		b, err := io.ReadAll(io.LimitReader(f, limit+1))
+		if err != nil {
+			return fileErr(path, err), nil
+		}
+		if int64(len(b)) > limit {
+			return fileFailure("FileLimit", path), nil
+		}
+		return VOk(viewOf(b)), nil
+	case "std.fs.mkdir":
+		if err := os.Mkdir(args[0].Str, 0777); err != nil {
+			return fileErr(args[0].Str, err), nil
+		}
+		return VOk(VInt(0)), nil
+	case "std.fs.read_dir":
+		entries, err := os.ReadDir(args[0].Str)
+		if err != nil {
+			return fileErr(args[0].Str, err), nil
+		}
+		names := make([]Value, len(entries))
+		for i, e := range entries {
+			names[i] = VStr(e.Name())
+		}
+		return VOk(VList(names)), nil
+	case "std.path.join":
+		dir, name := args[0].Str, args[1].Str
+		if dir == "" {
+			return VStr(name), nil
+		}
+		if name == "" {
+			return VStr(dir), nil
+		}
+		return VStr(strings.TrimRight(dir, "/") + "/" + strings.TrimLeft(name, "/")), nil
+	case "std.path.dir", "std.path.base", "std.path.ext":
+		p := strings.TrimRight(args[0].Str, "/")
+		i := strings.LastIndexByte(p, '/')
+		base := p[i+1:]
+		if cm.CalleeName == "std.path.ext" {
+			if j := strings.LastIndexByte(base, '.'); j > 0 && base != ".." {
+				return VStr(base[j:]), nil
+			}
+			return VStr(""), nil
+		}
+		if p == "" && args[0].Str != "" {
+			return VStr("/"), nil
+		}
+		if cm.CalleeName == "std.path.base" && base != "" {
+			return VStr(base), nil
+		}
+		if i < 0 {
+			return VStr("."), nil
+		}
+		dir := strings.TrimRight(p[:i], "/")
+		if dir == "" {
+			dir = "/"
+		}
+		return VStr(dir), nil
+	case "std.fs.write_atomic", "std.fs.write_bytes_atomic":
 		path := args[0].Str
 		content := args[1].Str
+		failure := VErr
+		if cm.CalleeName == "std.fs.write_bytes_atomic" {
+			content = string(args[1].Handle.Bytes)
+			failure = func(string) Value { return fileFailure("FileIO", path) }
+		}
 		dir := filepath.Dir(path)
 		tmp, err := os.CreateTemp(dir, ".anima-tmp-*")
 		if err != nil {
-			return VErr(err.Error()), nil
+			return failure(err.Error()), nil
 		}
 		tmpName := tmp.Name()
 		_, werr := tmp.WriteString(content)
 		cerr := tmp.Close()
 		if werr != nil || cerr != nil {
 			_ = os.Remove(tmpName)
-			return VErr("write failed"), nil
+			return failure("write failed"), nil
 		}
 		if err := os.Rename(tmpName, path); err != nil {
 			_ = os.Remove(tmpName)
-			return VErr(err.Error()), nil
+			return failure(err.Error()), nil
 		}
 		return VOk(VInt(int64(len(content)))), nil
 
@@ -465,7 +537,62 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return VList(out), nil
 
-	case "std.cli.parse_int":
+	case "std.strings.trim":
+		return VStr(strings.Trim(args[0].Str, " \t\n\r\v\f")), nil
+	case "std.strings.starts_with":
+		return VBool(strings.HasPrefix(args[0].Str, args[1].Str)), nil
+	case "std.strings.ends_with":
+		return VBool(strings.HasSuffix(args[0].Str, args[1].Str)), nil
+	case "std.strings.contains":
+		return VBool(strings.Contains(args[0].Str, args[1].Str)), nil
+	case "std.strings.lower_ascii", "std.strings.upper_ascii":
+		out := []byte(args[0].Str)
+		base := byte('A')
+		if cm.CalleeName == "std.strings.upper_ascii" {
+			base = 'a'
+		}
+		for i, b := range out {
+			if b >= base && b < base+26 {
+				out[i] ^= 32
+			}
+		}
+		return VStr(string(out)), nil
+	case "std.strings.split":
+		if args[1].Str == "" {
+			return VList([]Value{args[0]}), nil
+		}
+		parts := strings.Split(args[0].Str, args[1].Str)
+		out := make([]Value, len(parts))
+		for i, p := range parts {
+			out[i] = VStr(p)
+		}
+		return VList(out), nil
+	case "std.strings.join":
+		var out strings.Builder
+		if args[0].List != nil {
+			for i, v := range *args[0].List {
+				if i > 0 {
+					out.WriteString(args[1].Str)
+				}
+				out.WriteString(v.Str)
+			}
+		}
+		return VStr(out.String()), nil
+	case "std.utf8.decode":
+		b := args[0].Handle.Bytes
+		if bytes.IndexByte(b, 0) >= 0 {
+			return VErr(errTextNUL), nil
+		}
+		if !utf8.Valid(b) {
+			return VErr("invalid UTF-8"), nil
+		}
+		return VOk(VStr(string(b))), nil
+	case "std.utf8.count":
+		if !utf8.ValidString(args[0].Str) {
+			return VErr("invalid UTF-8"), nil
+		}
+		return VOk(VInt(int64(utf8.RuneCountInString(args[0].Str)))), nil
+	case "std.strings.parse_int", "std.cli.parse_int":
 		text := args[0].Str
 		for i, b := range text {
 			if i == 0 && (b == '+' || b == '-') {
@@ -602,6 +729,27 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 		}
 	case HandleFile:
 		switch cm.CalleeName {
+		case "read_bytes":
+			b := make([]byte, sema.Within(args[0].Int, 1, sema.MaxRecvText))
+			n, err := h.File.Read(b)
+			if n > 0 {
+				return VOk(viewOf(b[:n])), nil
+			}
+			if err == io.EOF {
+				return fileFailure("FileEnd", h.FilePath), nil
+			}
+			return fileErr(h.FilePath, err), nil
+		case "write_bytes":
+			n, err := h.File.Write(args[0].Handle.Bytes)
+			if err != nil {
+				return fileErr(h.FilePath, err), nil
+			}
+			return VOk(VInt(int64(n))), nil
+		case "sync":
+			if err := h.File.Sync(); err != nil {
+				return fileErr(h.FilePath, err), nil
+			}
+			return VOk(VInt(0)), nil
 		case "read_text":
 			b, err := io.ReadAll(h.File)
 			if err != nil {
@@ -1033,6 +1181,22 @@ func (vm *VM) readLine() Value {
 		return VErr(errLongLine)
 	}
 	return textRead(line)
+}
+
+func fileFailure(name, path string) Value {
+	reason := Value{Kind: ValVariant, Variant: &VariantValue{Name: name, Fields: []Value{VStr(path)}}}
+	return Value{Kind: ValVariant, Variant: &VariantValue{Name: "Err", Fields: []Value{reason}}}
+}
+
+func fileErr(path string, err error) Value {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return fileFailure("FileMissing", path)
+	case errors.Is(err, os.ErrPermission):
+		return fileFailure("FileDenied", path)
+	default:
+		return fileFailure("FileIO", path)
+	}
 }
 
 func textRead(b []byte) Value {

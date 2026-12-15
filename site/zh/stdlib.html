@@ -48,7 +48,8 @@
         <li><a href="#cli-time">9. std.cli 与 std.time</a></li>
         <li><a href="#io">10. std.io</a></li>
         <li><a href="#argparse">11. std.argparse</a></li>
-        <li><a href="#nul-rules">12. 通用规则与双后端一致性</a></li>
+        <li><a href="#strings">12. std.strings 与 std.utf8</a></li>
+        <li><a href="#nul-rules">通用规则与双后端一致性</a></li>
       </ul>
     </aside>
 
@@ -252,13 +253,15 @@ def main():
       </section>
 
       <section id="fs" class="section-block">
-        <h2>8. <code>std.fs</code></h2>
+        <h2>8. <code>std.fs</code> 与 <code>std.path</code></h2>
+        <p><code>fs.read_bytes(path, max_bytes)</code> 读取整个文件，<code>file.read_bytes(max_bytes)</code> 只读下一块（上限为 1 至 1,048,576 字节）。按路径匹配 <code>FileEnd</code>、<code>FileLimit</code>、<code>FileMissing</code>、<code>FileDenied</code> 或 <code>FileIO</code>。用 <code>fs.write_bytes_atomic</code> 原子替换文件，或以 <code>"a"</code> 打开后用 <code>file.write_bytes</code> 追加、<code>file.sync()</code> 刷盘。</p>
+        <p><code>fs.mkdir</code> 创建目录，<code>fs.read_dir</code> 按字节序列出名称。<code>std.path</code> 的 <code>join</code>、<code>dir</code>、<code>base</code>、<code>ext</code> 处理以斜杠分隔的路径。<a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#binary-streams-and-directories">二进制读写示例</a></p>
         <p>受线性类型状态追踪的文件 I/O：每个打开的 <code>File</code> 句柄在所有分支路径上都必须关闭。</p>
         <table>
           <thead><tr><th>调用</th><th>参数</th><th>说明</th></tr></thead>
           <tbody>
             <tr><td><code>fs.open</code></td><td><code>path</code>, <code>mode?</code></td><td>返回 <code>Result[File, str]</code>。线性句柄，必须调用 <code>file.close()</code>。</td></tr>
-            <tr><td><code>fs.read_text</code></td><td><code>path</code></td><td>读取 UTF-8 文件；若含 NUL 字节返回 <code>Err("text holds a NUL")</code>。</td></tr>
+            <tr><td><code>fs.read_text</code></td><td><code>path</code></td><td>拒绝 NUL 字节。需要严格 UTF-8 校验时请读取字节后用 <code>utf8.decode</code>。</td></tr>
             <tr><td><code>fs.write_atomic</code></td><td><code>path</code>, <code>text</code></td><td>写入临时文件后原子重命名替换目标文件。</td></tr>
             <tr><td><code>file.read_text</code> / <code>file.write_text</code> / <code>file.close</code></td><td>— / <code>text</code> / —</td><td>已打开 <code>File</code> 句柄的读、写与关闭方法。</td></tr>
           </tbody>
@@ -338,8 +341,22 @@ def main() -&gt; int:
         <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">完整 API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">试用订单对账命令行程序</a></p>
       </section>
 
+      <section id="strings" class="section-block">
+        <h2>12. <code>std.strings</code> 与 <code>std.utf8</code></h2>
+        <p><code>split</code> 保留空字段，分隔符为空时不拆分。<code>trim</code>、<code>lower_ascii</code>、<code>upper_ascii</code> 使用 ASCII 规则。可用 <code>contains</code>、<code>starts_with</code>、<code>ends_with</code> 查找文本，用 <code>parse_int</code> 安全解析整数。严格解码拒绝 NUL 和非法 UTF-8；<code>count</code> 计算 Unicode 标量数，而 <code>len</code> 计算字节数。</p>
+<pre><code data-lang="anima">import std.strings as s
+import std.utf8 as u
+import std.bytes as b
+
+## 保留中间的空字段。
+def main() -&gt; int:
+    fields = s.split(s.trim(" A::中 "), ":")
+    print(s.join(fields, "/"), u.count("中文"))
+    print(u.decode(b.from_hex("ff")))
+    return 0</code></pre>
+      </section>
       <section id="nul-rules" class="section-block">
-        <h2>12. 通用规则与双后端一致性</h2>
+        <h2>通用规则与双后端一致性</h2>
         <ul>
           <li><strong><code>str</code> 绝不含 NUL 字节：</strong>为确保 VM 与原生 C11 语义完全一致，<code>fs.read_text</code>、<code>file.read_text</code>、<code>stream.recv_text</code>、<code>bv.to_str</code>、HTTP 响应体与 <code>json.decode</code>（<code>\u0000</code>）遇 NUL 一律返回 <code>Err</code>。任意二进制数据请使用 <code>ByteView</code>（<code>stream.recv_bytes</code> / <code>std.bytes</code>）。</li>
           <li><strong>双后端错误文案一致：</strong>网络、TLS、HTTP 与 JSON 的错误字符串在 VM 与原生 C11 上保持与 Go 一致。</li>

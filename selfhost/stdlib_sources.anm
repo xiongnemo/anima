@@ -5,6 +5,7 @@ def argparse_source() -> str:
 ##! Declarative command-line parsing. No printing or process exits.
 import std.bytes as _ap_bytes
 import std.cli as _ap_cli
+import std.strings as _ap_strings
 
 ## One argument declaration. Use the constructors below; omit dashes from names.
 entity Spec:
@@ -140,7 +141,7 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
                     return Err(f"invalid, reserved or duplicate alias: {alias}")
                 options[alias] = spec
             if spec.kind == "integer":
-                args.numbers[name] = _ap_cli.parse_int(spec.fallback)?
+                args.numbers[name] = _ap_strings.parse_int(spec.fallback)?
             elif spec.kind == "option":
                 args.strings[name] = spec.fallback
             elif spec.kind != "flag" and spec.kind != "required":
@@ -183,7 +184,7 @@ def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args,
                         return Err(f"missing value for {key}")
                     consumed = True
                 if opt.kind == "integer":
-                    match _ap_cli.parse_int(val):
+                    match _ap_strings.parse_int(val):
                         Ok(num) -> args.numbers[opt.name] = num
                         Err(msg) -> return Err(f"{key}: {msg}")
                 else:
