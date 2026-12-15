@@ -416,6 +416,7 @@ typedef struct {
 } AnimaMapEntry;
 
 struct AnimaMap {
+    int key_kind;
     size_t len;
     size_t cap;
     AnimaMapEntry *entries;
@@ -676,15 +677,30 @@ static AnimaVal v_map_delete(AnimaVal mv, AnimaVal kv) {
     return v_bool(false);
 }
 
+static int value_cmp(const void *a, const void *b) {
+    const AnimaVal *x = a, *y = b;
+    if (x->kind == VAL_INT) return (x->u.i > y->u.i) - (x->u.i < y->u.i);
+    if (x->kind == VAL_BOOL) return (int)x->u.b - (int)y->u.b;
+    return strcmp(x->u.s, y->u.s);
+}
+static AnimaVal sort_ints(AnimaVal xs) {
+    AnimaVal out = v_list_new(xs.u.list->len, xs.u.list->items);
+    qsort(out.u.list->items, out.u.list->len, sizeof(AnimaVal), value_cmp);
+    return out;
+}
+static AnimaVal sort_strings(AnimaVal xs) { return sort_ints(xs); }
+
 static AnimaVal v_map_keys(AnimaVal mv) {
     AnimaVal out = v_list_new(0, NULL);
     if (mv.kind != VAL_MAP || !mv.u.map || mv.u.map->len == 0) return out;
     AnimaMap *m = mv.u.map;
-    AnimaMapEntry **order = malloc(m->len * sizeof(*order));
-    for (size_t i = 0; i < m->len; i++) order[i] = &m->entries[i];
-    qsort(order, m->len, sizeof(*order), v_entry_cmp);
-    for (size_t i = 0; i < m->len; i++) v_list_push(out, v_str(order[i]->key));
-    free(order);
+    for (size_t i = 0; i < m->len; i++) {
+        const char *k = m->entries[i].key;
+        if (m->key_kind == VAL_INT) v_list_push(out, v_int(strtoll(k, NULL, 10)));
+        else if (m->key_kind == VAL_BOOL) v_list_push(out, v_bool(!strcmp(k, "True")));
+        else v_list_push(out, v_str(k));
+    }
+    qsort(out.u.list->items, m->len, sizeof(AnimaVal), value_cmp);
     return out;
 }
 
@@ -705,7 +721,7 @@ static AnimaVal v_index_get(AnimaVal c, AnimaVal i) {
 
 static void v_index_set(AnimaVal c, AnimaVal i, AnimaVal val) {
     if (c.kind == VAL_LIST && c.u.list && i.u.i >= 0 && (size_t)i.u.i < c.u.list->len) { c.u.list->items[i.u.i] = val; return; }
-    if (c.kind == VAL_MAP) { char *k = v_to_cstr(i); v_map_set(c, k, val); free(k); }
+    if (c.kind == VAL_MAP) { char *k = v_to_cstr(i); c.u.map->key_kind = i.kind; v_map_set(c, k, val); free(k); }
 }
 
 static AnimaVal v_entity_new(const char *tname) {
@@ -4289,9 +4305,6 @@ static AnimaVal fs_mkdir(AnimaVal path) {
     return rc ? fs_error(path.u.s, errno) : v_ok(v_int(0));
 }
 
-static int str_value_cmp(const void *a, const void *b) {
-    return strcmp(((const AnimaVal *)a)->u.s, ((const AnimaVal *)b)->u.s);
-}
 static AnimaVal fs_read_dir(AnimaVal path) {
     AnimaVal names = v_list_new(0, NULL);
 #ifdef _WIN32
@@ -4334,7 +4347,7 @@ static AnimaVal fs_read_dir(AnimaVal path) {
     if (e) return fs_error(path.u.s, e);
 #endif
     if (names.u.list->len > 1)
-        qsort(names.u.list->items, names.u.list->len, sizeof(AnimaVal), str_value_cmp);
+        qsort(names.u.list->items, names.u.list->len, sizeof(AnimaVal), value_cmp);
     return v_ok(names);
 }
 
@@ -4403,6 +4416,11 @@ static void time_sleep_ms(int64_t ms) {
 #define ERR_LONG_LINE "line too long"
 
 // Text with no newline added, written at once like print_line.
+static void io_write_err(const char *s) {
+    fputs(s, stderr);
+    fflush(stderr);
+}
+
 static void io_write(const char *s) {
 #ifdef _WIN32
     fputs(s, stdout);

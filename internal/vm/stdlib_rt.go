@@ -30,6 +30,8 @@ import (
 	"github.com/xiongnemo/anima/internal/sema"
 )
 
+var monotonicOrigin = time.Now()
+
 func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 	// 1. Instance method call (receiver is args[0])
 	if cm.IsMethod && len(args) >= 1 {
@@ -537,6 +539,10 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return VList(out), nil
 
+	case "std.sort.ints", "std.sort.strings":
+		out := VList(*args[0].List)
+		sortValues(*out.List)
+		return out, nil
 	case "std.strings.trim":
 		return VStr(strings.Trim(args[0].Str, " \t\n\r\v\f")), nil
 	case "std.strings.starts_with":
@@ -629,6 +635,14 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		vm.printf("%s", args[0].Str)
 		return VVoid(), nil
 
+	case "std.io.write_err":
+		vm.outMu.Lock()
+		defer vm.outMu.Unlock()
+		_, err := io.WriteString(vm.opts.Stderr, args[0].Str)
+		return VVoid(), err
+
+	case "std.time.monotonic_ms":
+		return VInt(time.Since(monotonicOrigin).Milliseconds()), nil
 	case "std.time.now_ms":
 		return VInt(time.Now().UnixMilli()), nil
 
@@ -640,6 +654,19 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 	}
 
 	return VVoid(), fmt.Errorf("unknown runtime call %q", cm.CalleeName)
+}
+
+func sortValues(xs []Value) {
+	sort.Slice(xs, func(i, j int) bool {
+		switch xs[i].Kind {
+		case ValInt:
+			return xs[i].Int < xs[j].Int
+		case ValBool:
+			return !xs[i].Bool && xs[j].Bool
+		default:
+			return xs[i].Str < xs[j].Str
+		}
+	})
 }
 
 func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, error) {
@@ -680,15 +707,24 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 			if recv.Map == nil {
 				return VList([]Value{}), nil
 			}
-			ks := make([]string, 0, len(recv.Map))
+			out := make([]Value, 0, len(recv.Map))
 			for k := range recv.Map {
-				ks = append(ks, k)
+				key := VStr(k)
+				if recv.mapKeyKind != nil {
+					switch *recv.mapKeyKind {
+					case ValInt:
+						n, err := strconv.ParseInt(k, 10, 64)
+						if err != nil {
+							return VVoid(), err
+						}
+						key = VInt(n)
+					case ValBool:
+						key = VBool(k == "True")
+					}
+				}
+				out = append(out, key)
 			}
-			sort.Strings(ks)
-			out := make([]Value, len(ks))
-			for i, k := range ks {
-				out[i] = VStr(k)
-			}
+			sortValues(out)
 			return VList(out), nil
 		}
 	}

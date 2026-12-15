@@ -249,6 +249,8 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
+    if path == "std.sort":
+        return True
     if path == "std.strings" or path == "std.utf8" or path == "std.path":
         return True
     return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
@@ -398,6 +400,10 @@ def types_compatible(expected: str, actual: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
+    if mod_path == "std.sort":
+        if fn_name == "ints":
+            return "list[int]"
+        return "list[str]"
     if mod_path == "std.path":
         return "str"
     if mod_path == "std.strings":
@@ -439,11 +445,11 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     if mod_path == "std.io":
         if fn_name == "read_line" or fn_name == "prompt":
             return "Result[str,str]"
-        if fn_name == "write":
+        if fn_name == "write" or fn_name == "write_err":
             return "void"
         return "any"
     if mod_path == "std.time":
-        if fn_name == "now_ms":
+        if fn_name == "now_ms" or fn_name == "monotonic_ms":
             return "int"
         if fn_name == "sleep_ms":
             return "void"
@@ -518,6 +524,10 @@ def method_return_type(obj_ty: str, mname: str) -> str:
     if mname == "delete":
         return "bool"
     if mname == "keys":
+        if str_starts_with(obj_ty, "map["):
+            args = split_top_comma(strip_generic_inner(obj_ty, 4))
+            if len(args) == 2:
+                return f"list[{args[0]}]"
         return "list[str]"
     if mname == "read_u8" or mname == "read_u16_be" or mname == "read_u32_be":
         return "int"

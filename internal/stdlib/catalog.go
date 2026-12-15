@@ -1,16 +1,21 @@
 package stdlib
 
-import _ "embed"
+import (
+	"embed"
+	"strings"
+)
 
-//go:embed argparse.anm
-var argparse string
+//go:embed *.anm
+var sources embed.FS
 
 // Source returns Anima modules bundled with the compiler, not runtime intrinsics.
 func Source(path string) (string, bool) {
-	if path == "std.argparse" {
-		return argparse, true
+	name, ok := strings.CutPrefix(path, "std.")
+	if !ok || strings.ContainsAny(name, "./\\") {
+		return "", false
 	}
-	return "", false
+	src, err := sources.ReadFile(name + ".anm")
+	return string(src), err == nil
 }
 
 // ModuleSpec describes each formally-verified standard library modules.
@@ -21,6 +26,21 @@ type ModuleSpec struct {
 }
 
 var Modules = []ModuleSpec{
+	{
+		Path:                  "std.sort",
+		Description:           "Sort integer or string lists without mutating the input",
+		VerificationGuarantee: "Typed lists; numeric or byte order",
+	},
+	{
+		Path:                  "std.set",
+		Description:           "Integer and string sets, union, intersection, difference and sorted snapshots",
+		VerificationGuarantee: "Bundled Anima source checked with the caller",
+	},
+	{
+		Path:                  "std.deque",
+		Description:           "Double-ended queues for integers and strings",
+		VerificationGuarantee: "Checked ring indices, explicit full and empty results",
+	},
 	{
 		Path:                  "std.strings",
 		Description:           "Split, join, trim, search, ASCII case conversion and checked decimal conversion",
@@ -88,12 +108,22 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.time",
-		Description:           "Wall clock (now_ms) and bounded sleep (sleep_ms)",
+		Description:           "Wall clock (now_ms), monotonic_ms for durations and bounded sleep (sleep_ms)",
 		VerificationGuarantee: "Sleep duration proved in 0..86_400_000 ms",
 	},
 	{
 		Path:                  "std.io",
-		Description:           "Interactive terminal I/O: read_line and prompt return Result[str, str] (Err at end of input, on a NUL byte, or for a line over 65536 bytes); write prints text without a newline",
+		Description:           "Interactive terminal I/O: read_line and prompt return Result[str, str]; write and write_err send text without a newline to stdout and stderr respectively",
 		VerificationGuarantee: "End of input is an Err value the program must handle, so a closed stdin cannot crash it; every line is bounded and NUL-free, identically on the VM and native backends",
+	},
+	{
+		Path:                  "std.context",
+		Description:           "Shared cooperative cancellation and monotonic time budgets",
+		VerificationGuarantee: "Budget in 0..300000 ms; cancellation does not interrupt in-flight calls",
+	},
+	{
+		Path:                  "std.log",
+		Description:           "Structured JSON lines on stderr",
+		VerificationGuarantee: "Typed string fields encoded separately from level and message",
 	},
 }

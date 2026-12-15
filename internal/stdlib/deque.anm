@@ -1,0 +1,112 @@
+##! Ring of 65536 slots with one slot reserved to distinguish full from empty.
+type Slot = int[0..65535]
+
+def _next(i: Slot) -> Slot:
+    if i == 65535:
+        return 0
+    return i + 1
+
+def _prev(i: Slot) -> Slot:
+    if i == 0:
+        return 65535
+    return i - 1
+
+entity StringDeque:
+    data: map[int, str]
+    head: Slot
+    tail: Slot
+
+## Create an empty deque holding at most 65535 items.
+def strings() -> StringDeque:
+    return StringDeque(data={}, head=0, tail=0)
+
+def size(q: StringDeque) -> int:
+    return len(q.data)
+
+## Return False if full, leaving the deque unchanged.
+def push_front(mut q: StringDeque, value: str) -> bool:
+    i = _prev(q.head)
+    if i == q.tail:
+        return False
+    q.data[i] = value
+    q.head = i
+    return True
+
+## Return False if full, leaving the deque unchanged.
+def push_back(mut q: StringDeque, value: str) -> bool:
+    i = _next(q.tail)
+    if i == q.head:
+        return False
+    q.data[q.tail] = value
+    q.tail = i
+    return True
+
+## Remove the first item, or return None if empty.
+def pop_front(mut q: StringDeque) -> Option[str]:
+    i = q.head
+    if i in q.data:
+        x = q.data[i]
+        _ = q.data.delete(i)
+        q.head = _next(i)
+        return Some(x)
+    return None
+
+## Remove the last item, or return None if empty.
+def pop_back(mut q: StringDeque) -> Option[str]:
+    i = _prev(q.tail)
+    if i in q.data:
+        x = q.data[i]
+        _ = q.data.delete(i)
+        q.tail = i
+        return Some(x)
+    return None
+
+entity IntDeque:
+    data: map[int, int]
+    head: Slot
+    tail: Slot
+
+## Create an empty deque holding at most 65535 items.
+def ints() -> IntDeque:
+    return IntDeque(data={}, head=0, tail=0)
+
+def size_int(q: IntDeque) -> int:
+    return len(q.data)
+
+## Return False if full, leaving the deque unchanged.
+def push_front_int(mut q: IntDeque, value: int) -> bool:
+    i = _prev(q.head)
+    if i == q.tail:
+        return False
+    q.data[i] = value
+    q.head = i
+    return True
+
+## Return False if full, leaving the deque unchanged.
+def push_back_int(mut q: IntDeque, value: int) -> bool:
+    i = _next(q.tail)
+    if i == q.head:
+        return False
+    q.data[q.tail] = value
+    q.tail = i
+    return True
+
+## Remove the first item, or return None if empty.
+def pop_front_int(mut q: IntDeque) -> Option[int]:
+    i = q.head
+    if i in q.data:
+        x = q.data[i]
+        _ = q.data.delete(i)
+        q.head = _next(i)
+        return Some(x)
+    return None
+
+## Remove the last item, or return None if empty.
+def pop_back_int(mut q: IntDeque) -> Option[int]:
+    i = _prev(q.tail)
+    if i in q.data:
+        x = q.data[i]
+        _ = q.data.delete(i)
+        q.tail = i
+        return Some(x)
+    return None

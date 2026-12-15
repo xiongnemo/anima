@@ -767,6 +767,7 @@ func (c *checker) checkProgram() error {
 func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	knownStd := map[string]bool{
 		"std.path":       true,
+		"std.sort":       true,
 		"std.strings":    true,
 		"std.utf8":       true,
 		"std.fp":         true,
@@ -1840,7 +1841,7 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 			if i > 0 && !isAssignable(kt, k) {
 				return nil, fmt.Errorf("%s: map keys must have one type, got %s and %s", e.Span, kt, k)
 			}
-			kt = k
+			kt = widenInt(k)
 			if i == 0 {
 				vt = v
 			} else {
@@ -2560,10 +2561,7 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				if len(args) != 0 {
 					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(args))
 				}
-				if knownType(mt.Key) && mt.Key.Kind() != KindStr {
-					return nil, fmt.Errorf("%s: keys() is only supported on map[str, V], got %s", e.Span, mt)
-				}
-				ret := &ListType{Elem: StrType{}}
+				ret := &ListType{Elem: mt.Key}
 				c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
 				return ret, nil
 			}
@@ -3869,6 +3867,13 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "constant_time_eq":
 			return &FuncType{Return: BoolType{}}, nil
 		}
+	case "std.sort":
+		switch member {
+		case "ints":
+			return &FuncType{Return: &ListType{Elem: intTy}}, nil
+		case "strings":
+			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
+		}
 	case "std.path":
 		switch member {
 		case "join", "base", "dir", "ext":
@@ -3920,12 +3925,12 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		switch member {
 		case "read_line", "prompt":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
-		case "write":
+		case "write", "write_err":
 			return &FuncType{Return: VoidType{}}, nil
 		}
 	case "std.time":
 		switch member {
-		case "now_ms":
+		case "now_ms", "monotonic_ms":
 			return &FuncType{Return: NewIntRange(0, math.MaxInt64, "")}, nil
 		case "sleep_ms":
 			return &FuncType{Return: VoidType{}}, nil

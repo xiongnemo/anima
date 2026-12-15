@@ -1171,7 +1171,7 @@ func (g *cgen) emitExprInline(expr ast.Expr) string {
 		for _, ent := range e.Entries {
 			k := g.emitExpr(ent.Key)
 			v := g.emitExpr(ent.Value)
-			g.line("{ char *__ks = v_to_cstr(%s); v_map_set(%s, __ks, %s); free(__ks); }", k, m, v)
+			g.line("v_index_set(%s, %s, %s);", m, k, v)
 		}
 		return m
 	case *ast.FieldExpr:
@@ -1584,7 +1584,7 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		timeoutArg = "v_int(5000)"
 	}
 
-	if modPath == "std.strings" || modPath == "std.utf8" || modPath == "std.path" {
+	if modPath == "std.strings" || modPath == "std.utf8" || modPath == "std.path" || modPath == "std.sort" {
 		return strings.TrimPrefix(modPath, "std.") + "_" + member + "(" + strings.Join(args, ", ") + ")"
 	}
 	switch modPath + "." + member {
@@ -1681,6 +1681,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 	case "std.io.write":
 		g.line("io_write((%s).u.s);", args[0])
 		return "v_void()"
+	case "std.io.write_err":
+		g.line("io_write_err((%s).u.s);", args[0])
+		return "v_void()"
+	case "std.time.monotonic_ms":
+		return "v_int(mono_ms())"
 	case "std.time.now_ms":
 		return "time_now_ms()"
 	case "std.time.sleep_ms":

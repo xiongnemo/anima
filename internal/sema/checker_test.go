@@ -1800,9 +1800,9 @@ func TestSemaMapDeleteAndKeys(t *testing.T) {
 			want: "map.keys expects 0 arguments",
 		},
 		{
-			name: "keys on int map",
-			src:  "def main() -> int:\n    m: map[int, int] = {1: 2}\n    _ = m.keys()\n    return 0\n",
-			want: "keys() is only supported on map[str, V]",
+			name: "integer keys are not strings",
+			src:  "def main() -> list[str]:\n    m: map[int, int] = {1: 2}\n    return m.keys()\n",
+			want: "return type mismatch",
 		},
 		{
 			name: "piped delete with extra arg",

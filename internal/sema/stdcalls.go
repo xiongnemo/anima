@@ -85,6 +85,9 @@ func Within(v, lo, hi int64) int64 { return min(max(v, lo), hi) }
 
 // stdSigs is keyed by `std.module.function` and by `handle.method`.
 var stdSigs = map[string]stdSig{
+	"std.sort.ints":    sig(stdParam{name: "items", kind: argInts}),
+	"std.sort.strings": sig(stdParam{name: "items", kind: argStrings}),
+
 	"std.strings.split":       sig(strP("text"), strP("sep")),
 	"std.strings.join":        sig(stdParam{name: "parts", kind: argStrings}, strP("sep")),
 	"std.strings.trim":        sig(strP("text")),
@@ -144,9 +147,11 @@ var stdSigs = map[string]stdSig{
 	"std.io.read_line": sig(),
 	"std.io.prompt":    sig(strP("text")),
 	"std.io.write":     sig(strP("text")),
+	"std.io.write_err": sig(strP("text")),
 
-	"std.time.now_ms":   sig(),
-	"std.time.sleep_ms": sig(intP("ms").within(0, MaxSleepMs)),
+	"std.time.now_ms":       sig(),
+	"std.time.monotonic_ms": sig(),
+	"std.time.sleep_ms":     sig(intP("ms").within(0, MaxSleepMs)),
 
 	"sock.TcpListener.port":   sig(),
 	"sock.TcpListener.accept": sig().withTimeout(),

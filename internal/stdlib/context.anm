@@ -1,0 +1,34 @@
+##! Cooperative cancellation and a monotonic time budget shared by callers.
+import std.concurrent as _ctx_conc
+import std.time as _ctx_time
+
+type Budget = int[0..300000]
+
+entity Context:
+    started: int
+    budget: Budget
+    stopped: Mutex[bool]
+
+## A zero budget produces an already-expired context.
+def with_timeout(ms: Budget) -> Context:
+    return Context(started=_ctx_time.monotonic_ms(), budget=ms, stopped=_ctx_conc.Mutex(False))
+
+## Signal all holders of this context. Safe to call repeatedly.
+def cancel(ctx: Context):
+    ctx.stopped.set(True)
+
+## Zero means cancelled or expired. Recheck before each blocking operation.
+def remaining_ms(ctx: Context) -> Budget:
+    if ctx.stopped.get():
+        return 0
+    now = _ctx_time.monotonic_ms()
+    start = ctx.started
+    if start < 0 or now < start:
+        return 0
+    elapsed = now - start
+    if elapsed >= ctx.budget:
+        return 0
+    return ctx.budget - elapsed
+
+def done(ctx: Context) -> bool:
+    return remaining_ms(ctx) == 0

@@ -949,6 +949,8 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if mod_path == "std.sort":
+        return f"sort_{member}({a0})"
     if mod_path == "std.strings" or mod_path == "std.utf8" or mod_path == "std.path":
         prefix = "strings_"
         if mod_path == "std.utf8":
@@ -1003,6 +1005,11 @@ def emit_stdlib_call(
     elif full == "std.io.write":
         _l = cg_line(mut g, f"io_write(({a0}).u.s);")
         return "v_void()"
+    elif full == "std.io.write_err":
+        _l = cg_line(mut g, f"io_write_err(({a0}).u.s);")
+        return "v_void()"
+    elif full == "std.time.monotonic_ms":
+        return "v_int(mono_ms())"
     elif full == "std.time.now_ms":
         return "time_now_ms()"
     elif full == "std.time.sleep_ms":
@@ -1513,7 +1520,7 @@ def emit_map_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast
                 en = a.map_entries[st + i]
                 kc = emit_expr(mut g, a, info, en.key, fuel - 1)
                 vc = emit_expr(mut g, a, info, en.val, fuel - 1)
-                _l1 = cg_line(mut g, f"{{ char *__ks = v_to_cstr({kc}); v_map_set({tmp}, __ks, {vc}); free(__ks); }}")
+                _l1 = cg_line(mut g, f"v_index_set({tmp}, {kc}, {vc});")
             i = i + 1
     return tmp
 
