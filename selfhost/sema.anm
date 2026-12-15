@@ -879,10 +879,20 @@ def check_expr(
                     ca = a.call_args[st + i]
                     _t = check_expr(a, mut info, env, ca.val, fuel - 1)
                 i = i + 1
-        if not (ex.op in info.workflows):
-            _e = add_err(mut info, ex.line, f"undefined workflow \"{ex.op}\"")
-        _s = set_expr_type(mut info, eid, "any")
-        return "any"
+        name = ex.op
+        result = "void"
+        if name in info.workflows:
+            idx = info.workflows[name]
+            if idx >= 0 and idx < len(a.decls):
+                ret = a.decls[idx].ret_type
+                if ret >= 0:
+                    result = resolve_type_node(a, info, ret, 32)
+            else:
+                _ = add_err(mut info, ex.line, f"invalid workflow declaration for {name}")
+        else:
+            _ = add_err(mut info, ex.line, f"undefined workflow \"{name}\"")
+        _ = set_expr_type(mut info, eid, result)
+        return result
 
     if ek == "call":
         return check_call_expr(a, mut info, env, eid, -1, fuel - 1)
