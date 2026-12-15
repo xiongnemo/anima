@@ -181,7 +181,7 @@ def main() -> int:
     print([1] |> map(prefix => label(prefix)))
     value = () => 1
     value = () => "s"
-    print(value() + value())
+    print(value() + "!")
     options: list[Option[int]] = [Some(1), None]
     print(options |> map(x => Some(x?)))
     match Some(xs):
