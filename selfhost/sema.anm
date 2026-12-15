@@ -395,9 +395,10 @@ def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
         return ""
     if len(a) != 1 or len(b) != 1:
         return ""
-    if left == "any":
+    # Only the uninhabited side of a constructor can be specialized.
+    if left == "<empty>":
         return right
-    if right == "any":
+    if right == "<empty>":
         return left
     if str_starts_with(left, "Option[") and str_starts_with(right, "Option["):
         elem = join_callback_parts(strip_generic_inner(left, 7), strip_generic_inner(right, 7), fuel - 1)
@@ -422,6 +423,8 @@ def join_callbacks(left: str, right: str) -> str:
     return f"fn->[{sig}]"
 
 def types_compatible(expected: str, actual: str) -> bool:
+    if expected == "<empty>" or actual == "<empty>":
+        return True
     if expected == "any" or actual == "any" or expected == "" or actual == "":
         return True
     if expected == actual:
@@ -590,8 +593,6 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "int"
         if fn_name == "any" or fn_name == "all":
             return "bool"
-        if fn_name == "find":
-            return "Option[any]"
         if fn_name == "fold" or fn_name == "unwrap_or" or fn_name == "and_then":
             return "any"
         return "list[any]"
@@ -695,8 +696,8 @@ def check_expr(
         _s = set_expr_type(mut info, eid, "str")
         return "str"
     if ek == "none":
-        _s = set_expr_type(mut info, eid, "Option[any]")
-        return "Option[any]"
+        _s = set_expr_type(mut info, eid, "Option[<empty>]")
+        return "Option[<empty>]"
     if ek == "fstr":
         st = ex.items_start
         ln = ex.items_len
@@ -1306,7 +1307,7 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
     return 0
 
 def is_list_stage(name: str) -> bool:
-    return name == "filter" or name == "take" or name == "drop" or name == "map" or name == "sum"
+    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum"
 
 def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
     decreases: fuel
@@ -1411,9 +1412,11 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
                     result = callback_result(mut info, args[1], [list_elem_type(items)], ex.line)
                 else:
                     _ = add_err(mut info, ex.line, f"{name} expects a unary function")
-    if name == "filter":
+    if name == "filter" or name == "find":
         if not types_compatible("bool", result):
-            _ = add_err(mut info, ex.line, "filter expects a boolean predicate")
+            _ = add_err(mut info, ex.line, f"{name} expects a boolean predicate")
+        if name == "find":
+            return f"Option[{list_elem_type(items)}]"
         return items
     return f"list[{result}]"
 
@@ -1473,14 +1476,14 @@ def check_call_expr(
             ok_ty = "any"
             if len(arg_tys) >= 1:
                 ok_ty = arg_tys[0]
-            ty = f"Result[{ok_ty},any]"
+            ty = f"Result[{ok_ty},<empty>]"
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm == "Err":
             err_ty = "any"
             if len(arg_tys) >= 1:
                 err_ty = arg_tys[0]
-            ty = f"Result[any,{err_ty}]"
+            ty = f"Result[<empty>,{err_ty}]"
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm == "Some":
@@ -1517,7 +1520,7 @@ def check_call_expr(
             ty = check_list_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
             return ty
-        if nm == "fold" or nm == "zip" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
+        if nm == "fold" or nm == "zip" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")

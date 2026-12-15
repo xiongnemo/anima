@@ -182,6 +182,12 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"stored_callback", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f()\n"},
 		{"stored_unary", "def main() -> int:\n    fs = [x => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"stored_options", "def main() -> int:\n    fs = [() => Some(7), () => None]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"stored_find", `import std.fp as fp
+def use() -> Option[int]:
+    fs = [() => [1] |> fp.find(x => True), () => Some(1)]
+    f = fs[0]
+    return f()
+`},
 		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
 		{"stored_match", `def main() -> int:
     f = match Some(1):
@@ -269,6 +275,12 @@ def main() -> int:
 		{"stored_callback_return", "def main() -> int:\n    fs = [() => \"s\"]\n    f = fs[0]\n    return f()\n"},
 		{"stored_callback_subtract", "def main() -> int:\n    fs = [x => x - 1]\n    f = fs[0]\n    return f(\"a\")\n"},
 		{"stored_mixed_options", "def use() -> Option[int]:\n    fs = [() => None, () => Some(1), () => Some(\"x\")]\n    f = fs[2]\n    return f()\n"},
+		{"stored_mixed_find", `import std.fp as fp
+def use() -> Option[int]:
+    fs = [() => fp.find(["a"], x => True), () => Some(1)]
+    f = fs[0]
+    return f()
+`},
 		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
 		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
 		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
