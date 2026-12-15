@@ -2964,18 +2964,6 @@ func eitherOf(a, b Type) (Type, bool) {
 	case untyped(a) || untyped(b):
 		return UnknownType{}, true
 	}
-	if x, ok := a.(*FuncType); ok {
-		y, ok := b.(*FuncType)
-		if !ok || !sameParams(x, y) {
-			return nil, false
-		}
-		// The same call may return either result, including distinct integer ranges.
-		ret, compatible := eitherOf(x.Return, y.Return)
-		return &FuncType{Params: x.Params, Return: ret}, compatible
-	}
-	if _, ok := b.(*FuncType); ok {
-		return nil, false
-	}
 	if keepsType(a) || keepsType(b) {
 		if !knownType(a) || !knownType(b) {
 			return UnknownType{}, true
@@ -2990,6 +2978,15 @@ func eitherOf(a, b Type) (Type, bool) {
 	}
 	if a.Kind() != b.Kind() || !sameSort(a, b) {
 		return nil, false
+	}
+	if x, ok := a.(*FuncType); ok {
+		y, ok := b.(*FuncType)
+		if !ok || !sameParams(x, y) {
+			return nil, false
+		}
+		// The same call may return either result, including distinct integer ranges.
+		ret, compatible := eitherOf(x.Return, y.Return)
+		return &FuncType{Params: x.Params, Return: ret}, compatible
 	}
 	return unifyTypes(a, b), true
 }

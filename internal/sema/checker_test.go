@@ -58,6 +58,24 @@ func TestLambdaErrorCallbackJoin(t *testing.T) {
 	}
 }
 
+func TestLambdaCallbackDefaultInference(t *testing.T) {
+	for _, arg := range []string{"(x) => 2", "(x, y) => 2"} {
+		p, err := parser.Parse("default.anm", `def main() -> int:
+    pick = (f) => (Some(f) |> unwrap_or((n) => 1))
+    cb = pick(`+arg+`)
+    print(cb(0))
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if (err == nil) != (arg == "(x) => 2") {
+			t.Errorf("%s: unexpected check result: %v", arg, err)
+		}
+	}
+}
+
 func TestLambdaErrorJoin(t *testing.T) {
 	for _, body := range []string{"small()? + large()?", "large()? + small()?", "items()? + Ok(1)?"} {
 		p, err := parser.Parse("ranges.anm", `def small() -> Result[int, int[1..2]]:
