@@ -488,6 +488,9 @@ def weekday(year: int, month: int, day: int) -> Result[int, str]:
         return Err("date out of range")
     return Ok(index + 1)
 
+def _unix_seconds(days: int[0..3_652_058], clock: int[-86_340..172_739]) -> int:
+    return (days - 719_162) * 86_400 + clock
+
 ## Whole Unix seconds, rounding down for subsecond instants.
 def to_unix(d: DateTime) -> Result[int, str]:
     days = _ordinal(d.year, d.month, d.day)?
@@ -499,7 +502,7 @@ def to_unix(d: DateTime) -> Result[int, str]:
         return Err("invalid clock time")
     if d.offset_minutes < -1439 or d.offset_minutes > 1439:
         return Err("invalid UTC offset")
-    return Ok((days - 719_162) * 86_400 + d.hour * 3600 + (d.minute - d.offset_minutes) * 60 + d.second)
+    return Ok(_unix_seconds(days, d.hour * 3600 + (d.minute - d.offset_minutes) * 60 + d.second))
 
 ## Whole Unix milliseconds, rounding down.
 def to_unix_ms(d: DateTime) -> Result[int, str]:
