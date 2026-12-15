@@ -21,6 +21,17 @@ def outer() -> Result[int, str]:
 	if _, err = Check(p); err != nil {
 		t.Fatal(err)
 	}
+	p, err = parser.Parse("lambda.anm", `import std.fs as fs
+def outer() -> Result[int, str]:
+    create = () => Ok(fs.mkdir("data")?)
+    return create()
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Check(p); err == nil || !strings.Contains(err.Error(), "FileError") {
+		t.Fatalf("expected incompatible file error, got %v", err)
+	}
 }
 
 func TestSemaValidPipelineAndFrameInference(t *testing.T) {

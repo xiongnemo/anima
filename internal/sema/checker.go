@@ -2001,8 +2001,12 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		}
 		if adt, ok := innerTy.(*ADTType); ok {
 			if adt.Name == "Result" && len(adt.TypeArgs) >= 1 {
-				if ret, ok := c.curReturn.(*ADTType); ok && ret.Name == "Result" && len(ret.TypeArgs) == 2 && len(adt.TypeArgs) == 2 && !c.assignable(ret.TypeArgs[1], adt.TypeArgs[1], nil) {
-					return nil, fmt.Errorf("%s: ? propagates an error of type %s, expected %s", e.Span, adt.TypeArgs[1], ret.TypeArgs[1])
+				if ret, ok := c.curReturn.(*ADTType); ok && ret.Name == "Result" && len(ret.TypeArgs) == 2 && len(adt.TypeArgs) == 2 {
+					if vacuous(ret.TypeArgs[0]) && vacuous(ret.TypeArgs[1]) {
+						ret.TypeArgs[1] = adt.TypeArgs[1]
+					} else if !c.assignable(ret.TypeArgs[1], adt.TypeArgs[1], nil) {
+						return nil, fmt.Errorf("%s: ? propagates an error of type %s, expected %s", e.Span, adt.TypeArgs[1], ret.TypeArgs[1])
+					}
 				}
 				return adt.TypeArgs[0], nil
 			}
@@ -3365,13 +3369,26 @@ func (c *checker) checkLambdaWith(lam *ast.LambdaExpr, sc *scope, types []Type) 
 		lsc.defineLocal(pname, varBinding{ty: types[i], span: lam.Span})
 		ps[i] = FuncParamInfo{Name: pname, Type: types[i]}
 	}
-	// A ? in this expression returns from the lambda, not its caller.
+	// Infer the error arm of a lambda from its early returns, independently
+	// of the surrounding function and of the success arm in its body.
 	outer := c.curReturn
-	c.curReturn = nil
+	early := c.instantiateADT("Result", []Type{UnknownType{Empty: true}, UnknownType{Empty: true}})
+	c.curReturn = early
 	rt, err := c.checkExpr(lam.Body, lsc)
 	c.curReturn = outer
 	if err != nil {
 		return nil, err
+	}
+	if propagated := early.TypeArgs[1]; !vacuous(propagated) {
+		result, ok := rt.(*ADTType)
+		if !ok || result.Name != "Result" || len(result.TypeArgs) != 2 {
+			// Both the bare success value and Err are possible.
+			rt = UnknownType{}
+		} else if !isAssignable(result.TypeArgs[1], propagated) {
+			return nil, fmt.Errorf("%s: lambda propagates an error of type %s, incompatible with %s", lam.Span, propagated, rt)
+		} else if vacuous(result.TypeArgs[1]) {
+			rt = c.instantiateADT("Result", []Type{result.TypeArgs[0], propagated})
+		}
 	}
 	ft := &FuncType{Params: ps, Return: rt}
 	c.info.ExprTypes[lam] = ft
