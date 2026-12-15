@@ -1411,6 +1411,21 @@ def and_then_result(mut info: SemaInfo, source: str, result: str, line: int) -> 
     _ = add_err(mut info, line, f"and_then cannot propagate {source} through {result}")
     return "any"
 
+def stage_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, signature: str, inputs: list[str], fuel: SemaFuel) -> str:
+    decreases: fuel
+    cb = fp_last_arg(a, ex)
+    if fuel > 0 and cb >= 0 and cb < len(a.exprs):
+        ref = a.exprs[cb]
+        key = ref.op
+        if ref.kind == "lambda":
+            return lambda_result(a, mut info, env, ref, inputs, fuel - 1)
+        if ref.kind == "ident" and key in env and str_starts_with(signature, "fn->"):
+            return local_result(a, mut info, env[key], inputs, ex.line, fuel - 1)
+        if ref.kind != "ident" and str_starts_with(signature, "fn->"):
+            return callback_result(mut info, signature, inputs, ex.line)
+    _ = add_err(mut info, ex.line, "expected a stage callback")
+    return "any"
+
 def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
     decreases: fuel
     if fuel == 0:
@@ -1457,33 +1472,30 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
     elem = list_elem_type(items)
     if name == "and_then":
         elem = result_ok_type(items)
-    inputs = [elem]
-    if name == "fold":
-        inputs = [args[1], elem]
     signature = args[len(args) - 1]
-    result = "any"
-    cb = fp_last_arg(a, ex)
-    if cb >= 0 and cb < len(a.exprs):
-        ref = a.exprs[cb]
-        key = ref.op
-        if ref.kind == "lambda":
-            result = lambda_result(a, mut info, env, ref, inputs, fuel - 1)
-        elif ref.kind == "ident" and key in env and str_starts_with(signature, "fn->"):
-            result = local_result(a, mut info, env[key], inputs, ex.line, fuel - 1)
-        elif ref.kind != "ident" and str_starts_with(signature, "fn->"):
-            result = callback_result(mut info, signature, inputs, ex.line)
-        else:
-            _ = add_err(mut info, ex.line, f"{name} expects a callback")
     if name == "fold":
-        joined = join_callback_parts(args[1], result, 128)
-        # Without a contextual map type, {} has string keys, as in Stage 0.
-        if args[1] != result and (args[1] == "map[<empty>,<empty>]" or result == "map[<empty>,<empty>]"):
-            if not str_starts_with(joined, "map[str,"):
-                joined = ""
-        if joined == "":
-            _ = add_err(mut info, ex.line, f"fold cannot combine {args[1]} and {result}")
-            return "any"
-        return joined
+        acc = args[1]
+        # The next step can receive the previous step's closure, not just the seed.
+        trial: int[0..16] = 0
+        while trial < 16:
+            invariant: trial >= 0 and trial <= 16
+            decreases: 16 - trial
+            step = stage_result(a, mut info, env, ex, signature, [acc, elem], fuel - 1)
+            joined = join_callback_parts(acc, step, 128)
+            # Without a contextual map type, {} has string keys, as in Stage 0.
+            if acc != step and (acc == "map[<empty>,<empty>]" or step == "map[<empty>,<empty>]"):
+                if not str_starts_with(joined, "map[str,"):
+                    joined = ""
+            if joined == "":
+                _ = add_err(mut info, ex.line, f"fold cannot combine {acc} and {step}")
+                return "any"
+            if joined == acc or not str_starts_with(acc, "fn->["):
+                return joined
+            acc = joined
+            trial = trial + 1
+        _ = add_err(mut info, ex.line, "fold callback has no stable return type")
+        return "any"
+    result = stage_result(a, mut info, env, ex, signature, [elem], fuel - 1)
     if name == "and_then":
         return and_then_result(mut info, items, result, ex.line)
     if name == "flat_map" and str_starts_with(result, "list["):
