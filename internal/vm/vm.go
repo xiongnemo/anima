@@ -135,16 +135,17 @@ func (h *HandleValue) Close() {
 }
 
 type Value struct {
-	Kind    ValKind
-	Int     int64
-	Bool    bool
-	Str     string
-	List    *[]Value
-	Map     map[string]Value
-	Entity  *EntityInstance
-	Variant *VariantValue
-	Closure *ClosureValue
-	Handle  *HandleValue
+	Kind       ValKind
+	Int        int64
+	Bool       bool
+	Str        string
+	List       *[]Value
+	Map        map[string]Value
+	mapKeyKind *ValKind
+	Entity     *EntityInstance
+	Variant    *VariantValue
+	Closure    *ClosureValue
+	Handle     *HandleValue
 }
 
 func VVoid() Value           { return Value{Kind: ValVoid} }
@@ -154,7 +155,8 @@ func VStr(s string) Value    { return Value{Kind: ValStr, Str: s} }
 func VNone() Value           { return Value{Kind: ValNone} }
 func VList(xs []Value) Value { cp := append([]Value{}, xs...); return Value{Kind: ValList, List: &cp} }
 func VMap(m map[string]Value) Value {
-	return Value{Kind: ValMap, Map: m}
+	k := ValStr
+	return Value{Kind: ValMap, Map: m, mapKeyKind: &k}
 }
 func VOk(v Value) Value {
 	return Value{Kind: ValVariant, Variant: &VariantValue{Name: "Ok", Fields: []Value{v}}}
@@ -463,6 +465,7 @@ func (v Value) text(open []uintptr) string {
 type RunOptions struct {
 	Seed    int64
 	Stdout  io.Writer
+	Stderr  io.Writer
 	Stdin   io.Reader
 	Args    []string
 	Animate bool
@@ -486,6 +489,9 @@ type VM struct {
 func NewVM(prog *CompiledProgram, opts RunOptions) *VM {
 	if opts.Stdout == nil {
 		opts.Stdout = os.Stdout
+	}
+	if opts.Stderr == nil {
+		opts.Stderr = os.Stderr
 	}
 	if opts.Stdin == nil {
 		opts.Stdin = os.Stdin
@@ -816,6 +822,7 @@ func (vm *VM) execProto(fp *FuncProto, args []Value, upvals []Value, presetLocal
 		case OpMakeMap:
 			n := int(imm)
 			m := make(map[string]Value, n)
+			mv := VMap(m)
 			pairs := make([]struct {
 				k string
 				v Value
@@ -823,6 +830,7 @@ func (vm *VM) execProto(fp *FuncProto, args []Value, upvals []Value, presetLocal
 			for i := n - 1; i >= 0; i-- {
 				val := pop()
 				key := pop()
+				*mv.mapKeyKind = key.Kind
 				pairs[i] = struct {
 					k string
 					v Value
@@ -831,7 +839,7 @@ func (vm *VM) execProto(fp *FuncProto, args []Value, upvals []Value, presetLocal
 			for _, pr := range pairs {
 				m[pr.k] = pr.v
 			}
-			push(VMap(m))
+			push(mv)
 		case OpMakeEntity:
 			es := mod.Entities[a]
 			fm := mod.FieldMetas[bc]
@@ -891,6 +899,9 @@ func (vm *VM) execProto(fp *FuncProto, args []Value, upvals []Value, presetLocal
 			if obj.Kind == ValList && obj.List != nil && idx.Int >= 0 && int(idx.Int) < len(*obj.List) {
 				(*obj.List)[idx.Int] = val
 			} else if obj.Kind == ValMap {
+				if obj.mapKeyKind != nil {
+					*obj.mapKeyKind = idx.Kind
+				}
 				obj.Map[idx.String()] = val
 			}
 		case OpWithUpdate:

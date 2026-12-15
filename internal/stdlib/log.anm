@@ -1,0 +1,25 @@
+##! JSON lines for stderr. Application fields cannot overwrite the level or message.
+import std.io as _log_io
+import std.json as _log_json
+
+entity Record:
+    level: str
+    message: str
+    fields: map[str, str]
+
+## Format one JSON object without writing to a stream.
+def format(level: str, message: str, fields: map[str, str]) -> str:
+    return _log_json.encode(Record(level=level, message=message, fields=fields))
+
+## Write a single line to standard error.
+def write(level: str, message: str, fields: map[str, str]):
+    _log_io.write_err(format(level, message, fields) + "\n")
+
+def info(message: str, fields: map[str, str]):
+    write("info", message, fields)
+
+def warn(message: str, fields: map[str, str]):
+    write("warn", message, fields)
+
+def error(message: str, fields: map[str, str]):
+    write("error", message, fields)

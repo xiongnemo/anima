@@ -4,6 +4,7 @@
 # standard library validation on a flattened ast.ProgramArena.
 
 import std.bytes as bytes
+import std.strings as sema_strings
 import "./ast.anm" as ast
 
 type SemaFuel = int[0..128]
@@ -14,6 +15,24 @@ entity TypeSlot:
 
 entity EnvSlot:
     ty: str
+    source: int
+    captured: map[str, EnvSlot]
+
+def binding(ty: str) -> EnvSlot:
+    return EnvSlot(ty=ty, source=-1, captured={})
+
+def local_binding(a: ast.ProgramArena, env: map[str, EnvSlot], ty: str, eid: int) -> EnvSlot:
+    if eid >= 0 and eid < len(a.exprs) and a.exprs[eid].kind == "ident" and ty == "fn->any":
+        name = a.exprs[eid].op
+        if name in env:
+            src = env[name].source
+            if src >= 0 and src < len(a.exprs) and a.exprs[src].items_len == 0:
+                return env[name]
+    if eid >= 0 and eid < len(a.exprs) and a.exprs[eid].kind == "lambda":
+        captured: map[str, EnvSlot] = {}
+        _ = copy_env_into(env, mut captured)
+        return EnvSlot(ty=ty, source=eid, captured=captured)
+    return binding(ty)
 
 entity SemaErr:
     msg: str
@@ -249,6 +268,12 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
+    if path == "std.regex":
+        return True
+    if path == "std.compress":
+        return True
+    if path == "std.sort":
+        return True
     if path == "std.strings" or path == "std.utf8" or path == "std.path":
         return True
     return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
@@ -273,9 +298,11 @@ def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaF
         if nm in info.type_aliases:
             return info.type_aliases[nm]
         return nm
-    if tn.kind == "generic":
+    if tn.kind == "generic" or tn.kind == "func":
         nm = tn.name
-        if tn.args_len == 0:
+        if tn.kind == "func":
+            nm = "fn->"
+        elif tn.args_len == 0:
             return nm
         st = tn.args_start
         ln = tn.args_len
@@ -293,10 +320,14 @@ def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaF
                 else:
                     acc = f"{acc}{arg_ty}"
             i = i + 1
+        if tn.kind == "func":
+            rty = "void"
+            if tn.ret >= 0:
+                rty = resolve_type_node(a, info, tn.ret, fuel - 1)
+            if ln > 0:
+                acc = f"{acc},"
+            acc = f"{acc}{rty}"
         return f"{acc}]"
-    if tn.kind == "func":
-        rty = resolve_type_node(a, info, tn.ret, fuel - 1)
-        return f"fn->{rty}"
     return "any"
 
 def norm_handle_name(t: str) -> str:
@@ -348,7 +379,75 @@ def norm_handle_name(t: str) -> str:
 def is_handle_base(name: str) -> bool:
     return (name == "ByteView" or name == "File" or name == "TcpListener" or name == "TcpStream" or name == "UdpSocket" or name == "Session" or name == "Response" or name == "Channel" or name == "Future" or name == "Mutex" or name == "Semaphore" or name == "ThreadPool")
 
+def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if left == right:
+        return left
+    if fuel == 0:
+        return ""
+    a = split_top_comma(left)
+    b = split_top_comma(right)
+    if len(a) == 2 and len(b) == 2:
+        if a[0] != b[0]:
+            return ""
+        tail = join_callback_parts(a[1], b[1], fuel - 1)
+        if tail != "":
+            return f"{a[0]},{tail}"
+        return ""
+    if len(a) != 1 or len(b) != 1:
+        return ""
+    # Only the uninhabited side of a constructor can be specialized.
+    if left == "<empty>":
+        return right
+    if right == "<empty>":
+        return left
+    if str_starts_with(left, "list[") and str_starts_with(right, "list["):
+        item = join_callback_parts(list_elem_type(left), list_elem_type(right), fuel - 1)
+        if item != "":
+            return f"list[{item}]"
+    if str_starts_with(left, "map[") and str_starts_with(right, "map["):
+        if left == "map[<empty>,<empty>]":
+            return right
+        if right == "map[<empty>,<empty>]":
+            return left
+        # The comma join keeps the key invariant and only joins values.
+        entries = join_callback_parts(strip_generic_inner(left, 4), strip_generic_inner(right, 4), fuel - 1)
+        if entries != "":
+            return f"map[{entries}]"
+    if str_starts_with(left, "fn->[") and str_starts_with(right, "fn->["):
+        sig = join_callback_parts(strip_generic_inner(left, 5), strip_generic_inner(right, 5), fuel - 1)
+        if sig != "":
+            return f"fn->[{sig}]"
+    if str_starts_with(left, "Option[") and str_starts_with(right, "Option["):
+        elem = join_callback_parts(strip_generic_inner(left, 7), strip_generic_inner(right, 7), fuel - 1)
+        if elem != "":
+            return f"Option[{elem}]"
+    if str_starts_with(left, "Result[") and str_starts_with(right, "Result["):
+        lhs = split_top_comma(strip_generic_inner(left, 7))
+        rhs = split_top_comma(strip_generic_inner(right, 7))
+        if len(lhs) == 2 and len(rhs) == 2:
+            val = join_callback_parts(lhs[0], rhs[0], fuel - 1)
+            err = join_callback_parts(lhs[1], rhs[1], fuel - 1)
+            if val != "" and err != "":
+                return f"Result[{val},{err}]"
+    return ""
+
+def join_callbacks(left: str, right: str) -> str:
+    if not str_starts_with(left, "fn->[") or not str_starts_with(right, "fn->["):
+        return ""
+    return join_callback_parts(left, right, 128)
+
+def join_elements(left: str, right: str) -> str:
+    if left == right:
+        return left
+    joined = join_callback_parts(left, right, 128)
+    if joined == "":
+        return "any"
+    return joined
+
 def types_compatible(expected: str, actual: str) -> bool:
+    if expected == "<empty>" or actual == "<empty>":
+        return True
     if expected == "any" or actual == "any" or expected == "" or actual == "":
         return True
     if expected == actual:
@@ -385,6 +484,8 @@ def types_compatible(expected: str, actual: str) -> bool:
         return False
     if expected == "Result" and str_starts_with(actual, "Result["):
         return True
+    if str_starts_with(expected, "fn->[") and str_starts_with(actual, "fn->["):
+        return join_callbacks(expected, actual) != ""
     if str_starts_with(expected, "fn->") and str_starts_with(actual, "fn->"):
         return True
     eb = norm_handle_name(expected)
@@ -398,6 +499,10 @@ def types_compatible(expected: str, actual: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
+    if mod_path == "std.sort":
+        if fn_name == "ints":
+            return "list[int]"
+        return "list[str]"
     if mod_path == "std.path":
         return "str"
     if mod_path == "std.strings":
@@ -439,19 +544,31 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     if mod_path == "std.io":
         if fn_name == "read_line" or fn_name == "prompt":
             return "Result[str,str]"
-        if fn_name == "write":
+        if fn_name == "write" or fn_name == "write_err":
             return "void"
         return "any"
     if mod_path == "std.time":
-        if fn_name == "now_ms":
+        if fn_name == "now_ms" or fn_name == "monotonic_ms":
             return "int"
         if fn_name == "sleep_ms":
             return "void"
+        return "any"
+    if mod_path == "std.regex":
+        if fn_name == "fullmatch" or fn_name == "is_match":
+            return "Result[bool,str]"
+        if fn_name == "search":
+            return "Result[Option[str],str]"
+        if fn_name == "find_all":
+            return "Result[list[str],str]"
         return "any"
     if mod_path == "std.bytes":
         if fn_name == "to_hex":
             return "str"
         return "ByteView"
+    if mod_path == "std.compress":
+        if fn_name == "lz4_compress" or fn_name == "lz4_decompress":
+            return "Result[ByteView,str]"
+        return "any"
     if mod_path == "std.crypto":
         if fn_name == "constant_time_eq":
             return "bool"
@@ -473,7 +590,9 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "Result[handle:sock.UdpSocket,str]"
         return "any"
     if mod_path == "std.requests":
-        if fn_name == "get" or fn_name == "post":
+        if fn_name == "download":
+            return "Result[int,str]"
+        if fn_name == "get" or fn_name == "post" or fn_name == "get_headers" or fn_name == "post_headers":
             return "Result[Response,str]"
         if fn_name == "Session":
             return "handle:requests.Session"
@@ -497,10 +616,6 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "int"
         if fn_name == "any" or fn_name == "all":
             return "bool"
-        if fn_name == "find":
-            return "Option[any]"
-        if fn_name == "fold" or fn_name == "unwrap_or" or fn_name == "and_then":
-            return "any"
         return "list[any]"
     return "any"
 
@@ -518,6 +633,10 @@ def method_return_type(obj_ty: str, mname: str) -> str:
     if mname == "delete":
         return "bool"
     if mname == "keys":
+        if str_starts_with(obj_ty, "map["):
+            args = split_top_comma(strip_generic_inner(obj_ty, 4))
+            if len(args) == 2:
+                return f"list[{args[0]}]"
         return "list[str]"
     if mname == "read_u8" or mname == "read_u16_be" or mname == "read_u32_be":
         return "int"
@@ -545,6 +664,45 @@ def method_return_type(obj_ty: str, mname: str) -> str:
 # Expression Type Inference & Checking
 # ---------------------------------------------------------------------------
 
+def fresh_type(a: ast.ProgramArena, eid: int, ty: str) -> str:
+    if eid >= 0 and eid < len(a.exprs):
+        value = a.exprs[eid]
+        if value.items_len == 0 and value.kind == "list":
+            return "list[<empty>]"
+        if value.items_len == 0 and value.kind == "map":
+            return "map[<empty>,<empty>]"
+    return ty
+
+def stored_type(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], eid: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    fn = a.exprs[eid]
+    ty = check_expr(a, mut info, env, eid, fuel - 1)
+    if ty != "fn->any":
+        return ty
+    # Container lookups retain the signature, not the source binding.
+    name = fn.op
+    if fn.kind == "ident" and name in env:
+        ret = local_result(a, mut info, env[name], [], fn.line, fuel - 1)
+        return f"fn->[{ret}]"
+    if fn.kind != "lambda" or fn.items_len < 0 or fn.items_len > 64:
+        _ = add_err(mut info, fn.line, "invalid stored callback")
+        return "any"
+    params: list[str] = []
+    sig = "fn->["
+    i: int[0..64] = 0
+    while i < fn.items_len:
+        invariant: i >= 0 and i <= fn.items_len
+        decreases: fn.items_len - i
+        # A stored parameter has no caller to specialize it. Do not let
+        # it stand in for a known integer (or any other concrete type).
+        params = params.append("<unknown>")
+        sig = f"{sig}any,"
+        i = i + 1
+    result = lambda_result(a, mut info, env, fn, params, fuel - 1)
+    return f"{sig}{result}]"
+
 def check_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -568,8 +726,8 @@ def check_expr(
         _s = set_expr_type(mut info, eid, "str")
         return "str"
     if ek == "none":
-        _s = set_expr_type(mut info, eid, "Option[any]")
-        return "Option[any]"
+        _s = set_expr_type(mut info, eid, "Option[<empty>]")
+        return "Option[<empty>]"
     if ek == "fstr":
         st = ex.items_start
         ln = ex.items_len
@@ -725,9 +883,13 @@ def check_expr(
                 invariant: i >= 0 and i <= ln
                 decreases: ln - i
                 if st + i >= 0 and st + i < len(a.expr_ids):
-                    et = check_expr(a, mut info, env, a.expr_ids[st + i], fuel - 1)
-                    if elem_ty == "any" and et != "any":
+                    et = stored_type(a, mut info, env, a.expr_ids[st + i], fuel - 1)
+                    if i == 0:
                         elem_ty = et
+                    elif not types_compatible(elem_ty, et):
+                        _ = add_err(mut info, ex.line, f"mixed list elements: {elem_ty} and {et}")
+                    else:
+                        elem_ty = join_elements(elem_ty, et)
                 i = i + 1
         ty = f"list[{elem_ty}]"
         _s = set_expr_type(mut info, eid, ty)
@@ -746,11 +908,16 @@ def check_expr(
                 if st + i >= 0 and st + i < len(a.map_entries):
                     me = a.map_entries[st + i]
                     kt = check_expr(a, mut info, env, me.key, fuel - 1)
-                    vt = check_expr(a, mut info, env, me.val, fuel - 1)
-                    if kty == "any" and kt != "any":
+                    vt = stored_type(a, mut info, env, me.val, fuel - 1)
+                    if i == 0:
                         kty = kt
-                    if vty == "any" and vt != "any":
                         vty = vt
+                    elif not types_compatible(kty, kt) or not types_compatible(vty, vt):
+                        _ = add_err(mut info, ex.line, "mixed map entries")
+                    else:
+                        if kt == "any":
+                            kty = "any"
+                        vty = join_elements(vty, vt)
                 i = i + 1
         ty = f"map[{kty},{vty}]"
         _s = set_expr_type(mut info, eid, ty)
@@ -766,7 +933,7 @@ def check_expr(
         return check_pipe_expr(a, mut info, env, eid, fuel - 1)
 
     if ek == "lambda":
-        # Lambda params are not stored as separate names in ExprNode; check body leniently
+        # Specialize parameters at the call or pipeline stage.
         _s = set_expr_type(mut info, eid, "fn->any")
         return "fn->any"
 
@@ -794,7 +961,7 @@ def check_expr(
         return bt
 
     if ek == "match":
-        _t = check_expr(a, mut info, env, ex.left, fuel - 1)
+        subject = check_expr(a, mut info, env, ex.left, fuel - 1)
         st = ex.items_start
         ln = ex.items_len
         res_ty = "any"
@@ -807,11 +974,17 @@ def check_expr(
                     arm = a.match_arms[st + i]
                     arm_env: map[str, EnvSlot] = {}
                     _cp = copy_env_into(env, mut arm_env)
-                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, subject, fuel - 1)
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
-                    vt = check_expr(a, mut info, arm_env, arm.val, fuel - 1)
-                    if res_ty == "any" and vt != "any":
+                    vt = stored_type(a, mut info, arm_env, arm.val, fuel - 1)
+                    if i > 0 and (str_starts_with(res_ty, "fn->[") or str_starts_with(vt, "fn->[")):
+                        joined = join_callbacks(res_ty, vt)
+                        if joined == "":
+                            _ = add_err(mut info, ex.line, "incompatible match callbacks")
+                        else:
+                            res_ty = joined
+                    elif res_ty == "any" and vt != "any":
                         res_ty = vt
                 i = i + 1
         _s = set_expr_type(mut info, eid, res_ty)
@@ -829,13 +1002,23 @@ def check_expr(
                     ca = a.call_args[st + i]
                     _t = check_expr(a, mut info, env, ca.val, fuel - 1)
                 i = i + 1
-        if not (ex.op in info.workflows):
-            _e = add_err(mut info, ex.line, f"undefined workflow \"{ex.op}\"")
-        _s = set_expr_type(mut info, eid, "any")
-        return "any"
+        name = ex.op
+        result = "void"
+        if name in info.workflows:
+            idx = info.workflows[name]
+            if idx >= 0 and idx < len(a.decls):
+                ret = a.decls[idx].ret_type
+                if ret >= 0:
+                    result = resolve_type_node(a, info, ret, 32)
+            else:
+                _ = add_err(mut info, ex.line, f"invalid workflow declaration for {name}")
+        else:
+            _ = add_err(mut info, ex.line, f"undefined workflow \"{name}\"")
+        _ = set_expr_type(mut info, eid, result)
+        return result
 
     if ek == "call":
-        return check_call_expr(a, mut info, env, eid, fuel - 1)
+        return check_call_expr(a, mut info, env, eid, -1, fuel - 1)
 
     _s = set_expr_type(mut info, eid, "any")
     return "any"
@@ -1017,6 +1200,13 @@ def check_pipe_expr(
     rid = ex.right
     if rid >= 0 and rid < len(a.exprs):
         re = a.exprs[rid]
+        name = re.op
+        if re.kind == "ident" and name in env:
+            slot = env[name]
+            ret = local_result(a, mut info, slot, [lt], ex.line, fuel - 1)
+            _ = set_expr_type(mut info, rid, slot.ty)
+            _ = set_expr_type(mut info, eid, ret)
+            return ret
         if re.kind == "ident" and (re.op in info.funcs):
             nm = re.op
             empty_tys: list[str] = []
@@ -1029,6 +1219,16 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
+            if ce.kind == "ident" and (ce.op in env or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
+                result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
+                _ = set_expr_type(mut info, eid, result_ty)
+                return result_ty
+            if ce.kind == "field" and ce.left >= 0 and ce.left < len(a.exprs):
+                obj = a.exprs[ce.left]
+                if obj.kind == "ident" and obj.op in info.imports:
+                    result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
+                    _ = set_expr_type(mut info, eid, result_ty)
+                    return result_ty
             if ce.kind == "ident" and (ce.op in info.funcs):
                 nm = ce.op
                 st = re.items_start
@@ -1055,11 +1255,273 @@ def check_pipe_expr(
     _s = set_expr_type(mut info, eid, rt)
     return rt
 
+def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, path: str, member: str, actual: list[str], piped: int) -> int:
+    names: list[str] = []
+    types: list[str] = []
+    if path == "std.requests" and member == "get_headers":
+        names = ["url", "headers", "timeout_ms"]
+        types = ["str", "map[str,str]", "int"]
+    elif path == "std.requests" and member == "post_headers":
+        names = ["url", "body", "headers", "timeout_ms"]
+        types = ["str", "str", "map[str,str]", "int"]
+    elif path == "std.requests" and member == "download":
+        names = ["url", "headers", "path", "max_bytes", "timeout_ms"]
+        types = ["str", "map[str,str]", "str", "int", "int"]
+    elif path == "std.regex" and member == "find_all":
+        names = ["pattern", "text", "limit"]
+        types = ["str", "str", "int"]
+    elif path == "std.regex" and (member == "fullmatch" or member == "is_match" or member == "search"):
+        names = ["pattern", "text"]
+        types = ["str", "str"]
+    elif path == "std.compress" and member == "lz4_decompress":
+        names = ["data", "max_bytes"]
+        types = ["ByteView", "int"]
+    elif path == "std.compress" and member == "lz4_compress":
+        names = ["data"]
+        types = ["ByteView"]
+    elif path == "std.sort" and member == "strings":
+        names = ["items"]
+        types = ["list[str]"]
+    elif path == "std.sort" and member == "ints":
+        names = ["items"]
+        types = ["list[int]"]
+    elif path == "std.io" and member == "write_err":
+        names = ["text"]
+        types = ["str"]
+    elif path == "std.time" and member == "monotonic_ms":
+        names = []
+    elif path == "std.sort" or path == "std.regex" or path == "std.compress":
+        return add_err(mut info, ex.line, f"unknown member {path}.{member}")
+    else:
+        return 0
+    if len(names) != len(actual) or len(names) != len(types) or len(names) > 5:
+        return add_err(mut info, ex.line, f"{path}.{member} expects {len(names)} arguments")
+    start = ex.items_start
+    if ex.items_len > 0 and (start < 0 or start > len(a.call_args) or ex.items_len > len(a.call_args) - start):
+        return add_err(mut info, ex.line, f"invalid argument list for {member}")
+    i: int[0..5] = 0
+    offset: int[0..1] = 0
+    if piped >= 0:
+        offset = 1
+    while i < len(names):
+        invariant: i >= 0 and i <= len(names)
+        decreases: len(names) - i
+        if i < len(names) and i < len(types) and i < len(actual):
+            want = types[i]
+            got = actual[i]
+            name = names[i]
+            value_id = piped
+            if i >= offset:
+                if start < 0 or start > len(a.call_args) or i - offset >= len(a.call_args) - start:
+                    return add_err(mut info, ex.line, f"missing argument {name}")
+                j = start + (i - offset)
+                if j < 0 or j >= len(a.call_args):
+                    return add_err(mut info, ex.line, f"invalid argument {name}")
+                ca = a.call_args[j]
+                if ca.is_mut or ca.is_own or (ca.name != name and (ca.name != "" or name == "timeout_ms")):
+                    return add_err(mut info, ex.line, f"{member} expects {name}")
+                value_id = ca.val
+            ok = got == want or (want == "ByteView" and norm_handle_name(got) == "ByteView")
+            if value_id >= 0 and value_id < len(a.exprs):
+                arg = a.exprs[value_id]
+                if arg.items_len == 0 and ((arg.kind == "map" and name == "headers") or (arg.kind == "list" and name == "items")):
+                    ok = True
+            if not ok:
+                return add_err(mut info, ex.line, f"{member} expects {name}: {want}, got {got}")
+        i = i + 1
+    return 0
+
+def is_checked_stage(name: str) -> bool:
+    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then" or name == "fold" or name == "filter_ok"
+
+def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
+    decreases: fuel
+    start = fn.items_start
+    count = fn.items_len
+    if fuel == 0 or count != len(args) or count > 64 or (count > 0 and (start < 0 or start > len(a.str_pool) or count > len(a.str_pool) - start)):
+        _ = add_err(mut info, fn.line, "invalid lambda arguments or nesting depth")
+        return "any"
+    local: map[str, EnvSlot] = {}
+    _ = copy_env_into(env, mut local)
+    i: int[0..64] = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start >= 0 and start <= len(a.str_pool) and i < len(a.str_pool) - start and i < len(args):
+            local[a.str_pool[start + i]] = binding(args[i])
+        i = i + 1
+    result = stored_type(a, mut info, local, fn.right, fuel - 1)
+    for operand in ast.try_operands(a, fn.right):
+        inner = "any"
+        if operand >= 0 and operand < len(info.expr_types):
+            inner = info.expr_types[operand].ty
+        if str_starts_with(inner, "Option["):
+            if not str_starts_with(result, "Option["):
+                _ = add_err(mut info, fn.line, "a lambda propagating None must return Option")
+        elif str_starts_with(inner, "Result["):
+            if not str_starts_with(result, "Result["):
+                _ = add_err(mut info, fn.line, "a lambda propagating an error must return Result")
+        else:
+            _ = add_err(mut info, fn.line, "cannot determine the propagated lambda type")
+    return fresh_type(a, fn.right, result)
+
+def callback_result(mut info: SemaInfo, ty: str, args: list[str], line: int) -> str:
+    # A declared fn->[A,B,R] has one more component than arguments.
+    if not str_starts_with(ty, "fn->["):
+        _ = add_err(mut info, line, f"expected a callback signature, got {ty}")
+        return "any"
+    rest = strip_generic_inner(ty, 5)
+    for arg in args:
+        parts = split_top_comma(rest)
+        if len(parts) != 2:
+            _ = add_err(mut info, line, "too many callback arguments")
+            return "any"
+        if not types_compatible(parts[0], arg):
+            _ = add_err(mut info, line, f"callback expects {parts[0]}, got {arg}")
+        rest = parts[1]
+    if len(split_top_comma(rest)) != 1:
+        _ = add_err(mut info, line, "too few callback arguments")
+        return "any"
+    return rest
+
+def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: list[str], line: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    src = slot.source
+    if fuel > 0 and src >= 0 and src < len(a.exprs):
+        inferred = lambda_result(a, mut info, slot.captured, a.exprs[src], args, fuel - 1)
+        if str_starts_with(slot.ty, "fn->["):
+            declared = callback_result(mut info, slot.ty, args, line)
+            if not types_compatible(declared, inferred):
+                _ = add_err(mut info, line, f"callback returns {inferred}, expected {declared}")
+        return inferred
+    return callback_result(mut info, slot.ty, args, line)
+
+def fp_last_arg(a: ast.ProgramArena, ex: ast.ExprNode) -> int:
+    start = ex.items_start
+    count = ex.items_len
+    if start < 0 or start >= len(a.call_args) or count <= 0 or count > len(a.call_args) - start:
+        return -1
+    idx = start + (count - 1)
+    if idx >= 0 and idx < len(a.call_args):
+        return a.call_args[idx].val
+    return -1
+
+def and_then_result(mut info: SemaInfo, source: str, result: str, line: int) -> str:
+    if str_starts_with(source, "Option[") and str_starts_with(result, "Option["):
+        return result
+    if str_starts_with(source, "Result[") and str_starts_with(result, "Result["):
+        before = split_top_comma(strip_generic_inner(source, 7))
+        after = split_top_comma(strip_generic_inner(result, 7))
+        if len(before) == 2 and len(after) == 2:
+            err = join_callback_parts(before[1], after[1], 128)
+            if err != "":
+                return f"Result[{after[0]},{err}]"
+    _ = add_err(mut info, line, f"and_then cannot propagate {source} through {result}")
+    return "any"
+
+def stage_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, signature: str, inputs: list[str], fuel: SemaFuel) -> str:
+    decreases: fuel
+    cb = fp_last_arg(a, ex)
+    if fuel > 0 and cb >= 0 and cb < len(a.exprs):
+        ref = a.exprs[cb]
+        key = ref.op
+        if ref.kind == "lambda":
+            return lambda_result(a, mut info, env, ref, inputs, fuel - 1)
+        if ref.kind == "ident" and key in env and str_starts_with(signature, "fn->"):
+            return local_result(a, mut info, env[key], inputs, ex.line, fuel - 1)
+        if ref.kind != "ident" and str_starts_with(signature, "fn->"):
+            return callback_result(mut info, signature, inputs, ex.line)
+    _ = add_err(mut info, ex.line, "expected a stage callback")
+    return "any"
+
+def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if fuel == 0:
+        return "any"
+    if name == "unwrap_or":
+        if len(args) != 2 or not (str_starts_with(args[0], "Option[") or str_starts_with(args[0], "Result[")):
+            _ = add_err(mut info, ex.line, "unwrap_or expects an Option or Result and a default")
+            return "any"
+        held = result_ok_type(args[0])
+        fallback = args[1]
+        joined = join_callback_parts(held, fallback, 128)
+        if joined == "":
+            _ = add_err(mut info, ex.line, f"unwrap_or cannot combine {held} with {fallback}")
+            return "any"
+        return joined
+    if len(args) == 0 or (name != "and_then" and not str_starts_with(args[0], "list[")):
+        _ = add_err(mut info, ex.line, f"{name} expects a list")
+        return "any"
+    items = args[0]
+    if name == "filter_ok":
+        if len(args) != 1:
+            _ = add_err(mut info, ex.line, "filter_ok expects one list")
+        payload = result_ok_type(list_elem_type(items))
+        return f"list[{payload}]"
+    start = ex.items_start
+    if name == "sum":
+        source = piped
+        if piped < 0 and start >= 0 and start < len(a.call_args):
+            source = a.call_args[start].val
+        empty = source >= 0 and source < len(a.exprs) and a.exprs[source].kind == "list" and a.exprs[source].items_len == 0
+        if len(args) != 1 or (items != "list[int]" and not empty):
+            _ = add_err(mut info, ex.line, "sum expects list[int]")
+        return "int"
+    arity: int[2..3] = 2
+    if name == "fold":
+        arity = 3
+    if len(args) != arity:
+        _ = add_err(mut info, ex.line, f"wrong number of arguments for {name}")
+        return "any"
+    if name == "take" or name == "drop":
+        if args[1] != "int":
+            _ = add_err(mut info, ex.line, f"{name} expects an integer count")
+        return items
+    elem = list_elem_type(items)
+    if name == "and_then":
+        elem = result_ok_type(items)
+    signature = args[len(args) - 1]
+    if name == "fold":
+        acc = args[1]
+        # The next step can receive the previous step's closure, not just the seed.
+        trial: int[0..16] = 0
+        while trial < 16:
+            invariant: trial >= 0 and trial <= 16
+            decreases: 16 - trial
+            step = stage_result(a, mut info, env, ex, signature, [acc, elem], fuel - 1)
+            joined = join_callback_parts(acc, step, 128)
+            # Without a contextual map type, {} has string keys, as in Stage 0.
+            if acc != step and (acc == "map[<empty>,<empty>]" or step == "map[<empty>,<empty>]"):
+                if not str_starts_with(joined, "map[str,"):
+                    joined = ""
+            if joined == "":
+                _ = add_err(mut info, ex.line, f"fold cannot combine {acc} and {step}")
+                return "any"
+            if joined == acc or not str_starts_with(acc, "fn->["):
+                return joined
+            acc = joined
+            trial = trial + 1
+        _ = add_err(mut info, ex.line, "fold callback has no stable return type")
+        return "any"
+    result = stage_result(a, mut info, env, ex, signature, [elem], fuel - 1)
+    if name == "and_then":
+        return and_then_result(mut info, items, result, ex.line)
+    if name == "flat_map" and str_starts_with(result, "list["):
+        return result
+    if name == "filter" or name == "find":
+        if not types_compatible("bool", result):
+            _ = add_err(mut info, ex.line, f"{name} expects a boolean predicate")
+        if name == "find":
+            return f"Option[{list_elem_type(items)}]"
+        return items
+    return f"list[{result}]"
+
 def check_call_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
     env: map[str, EnvSlot],
     eid: int,
+    piped: int,
     fuel: SemaFuel
 ) -> str:
     decreases: fuel
@@ -1068,7 +1530,15 @@ def check_call_expr(
     ex = a.exprs[eid]
     st = ex.items_start
     ln = ex.items_len
+    cid = ex.left
+    if cid < 0 or cid >= len(a.exprs):
+        _s = set_expr_type(mut info, eid, "any")
+        return "any"
+    ce = a.exprs[cid]
+    stores_value = ce.op == "Some" or ce.op == "Ok" or ce.op == "Err" or ce.op == "unwrap_or"
     arg_tys: list[str] = []
+    if piped >= 0 and piped < len(info.expr_types):
+        arg_tys = arg_tys.append(info.expr_types[piped].ty)
     if st >= 0 and ln >= 0 and st <= len(a.call_args) and ln <= len(a.call_args) - st and ln <= 10_000:
         i: int[0..10_000] = 0
         while i < ln:
@@ -1076,16 +1546,14 @@ def check_call_expr(
             decreases: ln - i
             if st + i >= 0 and st + i < len(a.call_args):
                 ca = a.call_args[st + i]
-                at = check_expr(a, mut info, env, ca.val, fuel - 1)
+                at = "any"
+                if stores_value or (ce.op == "fold" and len(arg_tys) == 1):
+                    at = stored_type(a, mut info, env, ca.val, fuel - 1)
+                    at = fresh_type(a, ca.val, at)
+                else:
+                    at = check_expr(a, mut info, env, ca.val, fuel - 1)
                 arg_tys = arg_tys.append(at)
             i = i + 1
-
-    # Callee dispatch
-    cid = ex.left
-    if cid < 0 or cid >= len(a.exprs):
-        _s = set_expr_type(mut info, eid, "any")
-        return "any"
-    ce = a.exprs[cid]
 
     # Case 1: direct identifier call: fn(...), Entity(...), Ok(...), len(...)
     if ce.kind == "ident":
@@ -1108,14 +1576,14 @@ def check_call_expr(
             ok_ty = "any"
             if len(arg_tys) >= 1:
                 ok_ty = arg_tys[0]
-            ty = f"Result[{ok_ty},any]"
+            ty = f"Result[{ok_ty},<empty>]"
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm == "Err":
             err_ty = "any"
             if len(arg_tys) >= 1:
                 err_ty = arg_tys[0]
-            ty = f"Result[any,{err_ty}]"
+            ty = f"Result[<empty>,{err_ty}]"
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm == "Some":
@@ -1137,6 +1605,10 @@ def check_call_expr(
                     _e = add_err(mut info, ex.line, f"variant \"{nm}\" expects {want_va} arguments, got {ln}")
             _s = set_expr_type(mut info, eid, vty)
             return vty
+        if nm in env:
+            ret = local_result(a, mut info, env[nm], arg_tys, ex.line, fuel - 1)
+            _s = set_expr_type(mut info, eid, ret)
+            return ret
         if nm in info.funcs:
             _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, False, "")
             rty = "any"
@@ -1144,10 +1616,11 @@ def check_call_expr(
                 rty = info.func_ret[nm]
             _s = set_expr_type(mut info, eid, rty)
             return rty
-        if nm in env:
-            _s = set_expr_type(mut info, eid, "any")
-            return "any"
-        if nm == "map" or nm == "filter" or nm == "fold" or nm == "sum" or nm == "zip" or nm == "take" or nm == "drop" or nm == "find" or nm == "any" or nm == "all" or nm == "flat_map" or nm == "filter_ok" or nm == "unwrap_or" or nm == "and_then" or nm == "range":
+        if is_checked_stage(nm):
+            ty = check_fp_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
+            _ = set_expr_type(mut info, eid, ty)
+            return ty
+        if nm == "zip" or nm == "any" or nm == "all" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
@@ -1160,6 +1633,11 @@ def check_call_expr(
         mod_al = lhs.op
         if lhs.kind == "ident" and (mod_al in info.imports):
             mod_path = info.imports[mod_al]
+            if mod_path == "std.fp" and is_checked_stage(ce.op):
+                ty = check_fp_stage(a, mut info, env, ex, ce.op, arg_tys, piped, fuel - 1)
+                _ = set_expr_type(mut info, eid, ty)
+                return ty
+            _std = check_std_args(a, mut info, ex, mod_path, ce.op, arg_tys, piped)
             targ_s = ""
             if ex.targs_len > 0 and ex.targs_start >= 0 and ex.targs_start < len(a.type_ids):
                 targ_s = resolve_type_node(a, info, a.type_ids[ex.targs_start], fuel - 1)
@@ -1171,10 +1649,19 @@ def check_call_expr(
             return "any"
         ot = check_expr(a, mut info, env, ce.left, fuel - 1)
         mty = method_return_type(ot, ce.op)
+        if ot == "list[<empty>]" and len(arg_tys) == 1:
+            if ce.op == "append":
+                mty = f"list[{arg_tys[0]}]"
+            elif ce.op == "concat" and str_starts_with(arg_tys[0], "list["):
+                mty = arg_tys[0]
         _s = set_expr_type(mut info, eid, mty)
         return mty
 
-    _t = check_expr(a, mut info, env, cid, fuel - 1)
+    callee = check_expr(a, mut info, env, cid, fuel - 1)
+    if str_starts_with(callee, "fn->["):
+        ret = callback_result(mut info, callee, arg_tys, ex.line)
+        _ = set_expr_type(mut info, eid, ret)
+        return ret
     _s = set_expr_type(mut info, eid, "any")
     return "any"
 
@@ -1189,24 +1676,32 @@ def copy_env_into(src: map[str, EnvSlot], mut dst: map[str, EnvSlot]) -> int:
             dst[k] = src[k]
     return 0
 
-def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, fuel: SemaFuel) -> int:
+def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, subject: str, fuel: SemaFuel) -> int:
     decreases: fuel
     if fuel == 0 or pid < 0 or pid >= len(a.pats):
         return 0
     pt = a.pats[pid]
     if pt.kind == "var" and pt.name != "" and pt.name != "_":
-        out[pt.name] = EnvSlot(ty="any")
+        out[pt.name] = binding(subject)
         return 0
     if pt.kind == "variant":
         st = pt.fields_start
         ln = pt.fields_len
+        payload = "any"
+        if ln == 1:
+            if (pt.name == "Some" and str_starts_with(subject, "Option[")) or (pt.name == "Ok" and str_starts_with(subject, "Result[")):
+                payload = result_ok_type(subject)
+            elif pt.name == "Err" and str_starts_with(subject, "Result["):
+                parts = split_top_comma(strip_generic_inner(subject, 7))
+                if len(parts) == 2:
+                    payload = parts[1]
         if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 64:
             i: int[0..64] = 0
             while i < ln:
                 invariant: i >= 0 and i <= ln
                 decreases: ln - i
                 if st + i >= 0 and st + i < len(a.pat_ids):
-                    _b = bind_pat_mut(a, mut out, a.pat_ids[st + i], fuel - 1)
+                    _b = bind_pat_mut(a, mut out, a.pat_ids[st + i], payload, fuel - 1)
                 i = i + 1
     return 0
 
@@ -1249,20 +1744,30 @@ def check_stmt(
     if sk == "let":
         vt = check_expr(a, mut info, cur, st.expr1, fuel - 1)
         sname = st.name
+        if sname in cur:
+            prev = cur[sname].source
+            if prev >= 0 and prev < len(a.exprs) and a.exprs[prev].items_len > 0:
+                return add_err(mut info, st.line, f"{sname} names a lambda and is not assigned again")
         if st.type_id >= 0:
             ann = resolve_type_node(a, info, st.type_id, fuel - 1)
             if not types_compatible(ann, vt):
                 _e = add_err(mut info, st.line, f"assignment to \"{sname}\" expects {ann}, got {vt}")
             if sname != "" and sname != "_":
-                cur[sname] = EnvSlot(ty=ann)
+                cur[sname] = local_binding(a, cur, ann, st.expr1)
         else:
             if sname != "" and sname != "_":
                 if sname in cur:
                     existing_ty = cur[sname].ty
                     if not types_compatible(existing_ty, vt):
                         _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
+                    elif existing_ty != vt and sema_strings.contains(existing_ty, "<empty>"):
+                        # An inferred binding cannot acquire a payload type after earlier reads.
+                        if join_callback_parts(existing_ty, vt, 128) != existing_ty:
+                            _ = add_err(mut info, st.line, f"declare the type of {sname} at its first assignment")
+                    if str_starts_with(existing_ty, "fn->"):
+                        cur[sname] = local_binding(a, cur, vt, st.expr1)
                 else:
-                    cur[sname] = EnvSlot(ty=vt)
+                    cur[sname] = local_binding(a, cur, vt, st.expr1)
         return 0
 
     if sk == "field_assign":
@@ -1355,12 +1860,12 @@ def check_stmt(
         b_env: map[str, EnvSlot] = {}
         _cp = copy_env_into(cur, mut b_env)
         if st.name != "" and st.name != "_":
-            b_env[st.name] = EnvSlot(ty=list_elem_type(it))
+            b_env[st.name] = binding(list_elem_type(it))
         _env = check_stmt_list(a, mut info, mut b_env, ret_ty, st.body_start, st.body_len, fuel - 1)
         return 0
 
     if sk == "match":
-        _t = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        subject = check_expr(a, mut info, cur, st.expr1, fuel - 1)
         ast_s = st.body_start
         aln = st.body_len
         if ast_s >= 0 and aln >= 0 and ast_s <= len(a.match_arms) and aln <= len(a.match_arms) - ast_s and aln <= 10_000:
@@ -1372,7 +1877,7 @@ def check_stmt(
                     arm = a.match_arms[ast_s + i]
                     arm_env: map[str, EnvSlot] = {}
                     _cp = copy_env_into(cur, mut arm_env)
-                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, subject, fuel - 1)
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
                     _env = check_stmt_list(a, mut info, mut arm_env, ret_ty, arm.body_start, arm.body_len, fuel - 1)
@@ -1512,7 +2017,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         fl = a.fields[fst + i]
                         fkey = f"{d.name}.{fl.name}"
                         if fkey in info.entity_fields:
-                            e_env[fl.name] = EnvSlot(ty=info.entity_fields[fkey])
+                            e_env[fl.name] = binding(info.entity_fields[fkey])
                     i = i + 1
             rst = d.rels_start
             rln = d.rels_len
@@ -1523,7 +2028,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                     decreases: rln - j
                     if rst + j >= 0 and rst + j < len(a.fields):
                         rl = a.fields[rst + j]
-                        e_env[rl.name] = EnvSlot(ty=f"list[{rl.target}]")
+                        e_env[rl.name] = binding(f"list[{rl.target}]")
                     j = j + 1
             ist = d.req_start
             iln = d.req_len
@@ -1548,9 +2053,9 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         pm = a.params[pst + i]
                         pkey = f"{d.name}#{i}"
                         if pkey in info.func_param_types:
-                            f_env[pm.name] = EnvSlot(ty=info.func_param_types[pkey])
+                            f_env[pm.name] = binding(info.func_param_types[pkey])
                         else:
-                            f_env[pm.name] = EnvSlot(ty="any")
+                            f_env[pm.name] = binding("any")
                     i = i + 1
             rty = "void"
             dname = d.name
@@ -1570,7 +2075,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
             # Check ensures (with `result` bound to return type)
             ens_env: map[str, EnvSlot] = {}
             _cp = copy_env_into(f_env, mut ens_env)
-            ens_env["result"] = EnvSlot(ty=rty)
+            ens_env["result"] = binding(rty)
             est = d.ens_start
             eln = d.ens_len
             if est >= 0 and eln >= 0 and est <= len(a.expr_ids) and eln <= len(a.expr_ids) - est and eln <= 1000:

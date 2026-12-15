@@ -1171,7 +1171,7 @@ func (g *cgen) emitExprInline(expr ast.Expr) string {
 		for _, ent := range e.Entries {
 			k := g.emitExpr(ent.Key)
 			v := g.emitExpr(ent.Value)
-			g.line("{ char *__ks = v_to_cstr(%s); v_map_set(%s, __ks, %s); free(__ks); }", k, m, v)
+			g.line("v_index_set(%s, %s, %s);", m, k, v)
 		}
 		return m
 	case *ast.FieldExpr:
@@ -1584,7 +1584,7 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		timeoutArg = "v_int(5000)"
 	}
 
-	if modPath == "std.strings" || modPath == "std.utf8" || modPath == "std.path" {
+	if modPath == "std.strings" || modPath == "std.utf8" || modPath == "std.path" || modPath == "std.sort" {
 		return strings.TrimPrefix(modPath, "std.") + "_" + member + "(" + strings.Join(args, ", ") + ")"
 	}
 	switch modPath + "." + member {
@@ -1596,6 +1596,12 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		return fmt.Sprintf("sock_bind_udp((%s).u.s, (%s).u.i)", args[0], args[1])
 	case "std.requests.get":
 		return fmt.Sprintf("http_do(\"GET\", (%s).u.s, \"\", (%s).u.i)", args[0], timeoutArg)
+	case "std.requests.get_headers":
+		return fmt.Sprintf(`http_custom("GET", %s, v_str(""), %s, NULL, 0, %s)`, args[0], args[1], timeoutArg)
+	case "std.requests.post_headers":
+		return fmt.Sprintf(`http_custom("POST", %s, %s, %s, NULL, 0, %s)`, args[0], args[1], args[2], timeoutArg)
+	case "std.requests.download":
+		return fmt.Sprintf(`http_custom("GET", %s, v_str(""), %s, (%s).u.s, (%s).u.i, %s)`, args[0], args[1], args[2], args[3], timeoutArg)
 	case "std.requests.post":
 		return fmt.Sprintf("http_do(\"POST\", (%s).u.s, (%s).u.s, (%s).u.i)", args[0], args[1], timeoutArg)
 	case "std.requests.Session":
@@ -1634,6 +1640,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 			}
 		}
 		return fmt.Sprintf("json_decode_raw((%s).u.s)", args[0])
+	case "std.regex.fullmatch", "std.regex.is_match", "std.regex.search":
+		return fmt.Sprintf("regex_run(regex_%s, %s, %s, v_void())", member, args[0], args[1])
+	case "std.regex.find_all":
+		return fmt.Sprintf("regex_run(regex_find_all, %s, %s, %s)", args[0], args[1], args[2])
+
 	case "std.bytes.from_str":
 		return fmt.Sprintf("bytes_from_str((%s).u.s)", args[0])
 	case "std.bytes.from_hex":
@@ -1646,6 +1657,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		return fmt.Sprintf("bytes_be((%s).u.i, 4)", args[0])
 	case "std.bytes.random":
 		return fmt.Sprintf("bytes_random((%s).u.i)", args[0])
+	case "std.compress.lz4_compress":
+		return fmt.Sprintf("compress_lz4_compress(%s)", args[0])
+	case "std.compress.lz4_decompress":
+		return fmt.Sprintf("compress_lz4_decompress(%s, %s)", args[0], args[1])
+
 	case "std.crypto.sha256":
 		return fmt.Sprintf("crypto_sha256((%s).u.s)", args[0])
 	case "std.crypto.hmac_sha256":
@@ -1681,6 +1697,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 	case "std.io.write":
 		g.line("io_write((%s).u.s);", args[0])
 		return "v_void()"
+	case "std.io.write_err":
+		g.line("io_write_err((%s).u.s);", args[0])
+		return "v_void()"
+	case "std.time.monotonic_ms":
+		return "v_int(mono_ms())"
 	case "std.time.now_ms":
 		return "time_now_ms()"
 	case "std.time.sleep_ms":

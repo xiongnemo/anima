@@ -688,6 +688,24 @@ system WfChoiceSys:
 `,
 		},
 		{
+			name:   "wf_deep_expression_does_not_return",
+			wantOK: true,
+			src: `workflow Deep():
+    start -> Check
+    step Check -> Finish:
+        flag = ` + strings.Repeat("not ", 24) + `True
+    step Finish -> done:
+        x = 1
+
+system DeepSys:
+    compose:
+        w: Deep
+    check:
+        deadlock_free
+        ltl: always (Check -> eventually Finish)
+`,
+		},
+		{
 			name:   "wf_try_exit_and_match_return",
 			wantOK: true,
 			src: `def helper(x: int) -> Result[int, str]:

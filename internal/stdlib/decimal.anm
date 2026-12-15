@@ -1,0 +1,155 @@
+##! Exact fixed-point decimal arithmetic. Every conversion returns a Result.
+import std.bytes as _dec_bytes
+import std.strings as _dec_strings
+
+## The value is units / 10^scale. All operations check the scale at entry.
+entity Decimal:
+    units: int
+    scale: int
+
+def _valid_scale(scale: int) -> bool:
+    return scale >= 0 and scale <= 18
+
+def _from_digits(digits: str, scale: int) -> Result[Decimal, str]:
+    match _dec_strings.parse_int(digits):
+        Ok(units) -> return Ok(Decimal(units=units, scale=scale))
+        Err(_) -> return Err("decimal overflow")
+
+## Parse [+-]?[0-9]+(\.[0-9]+)? exactly, padding missing fractional places.
+def parse(text: str, scale: int) -> Result[Decimal, str]:
+    if not _valid_scale(scale):
+        return Err("invalid scale")
+    buf = _dec_bytes.from_str(text)
+    n = buf.len()
+    digits = text
+    places = 0
+    point = False
+    has_digit = False
+    for i in 0..n:
+        b = buf.read_u8(i)
+        if b >= 48 and b <= 57:
+            has_digit = True
+        elif b == 46 and not point and has_digit:
+            point = True
+            whole = buf.slice(0, i).to_str()?
+            fraction = buf.slice(i + 1, n).to_str()?
+            places = len(fraction)
+            digits = f"{whole}{fraction}"
+            has_digit = False
+        elif i != 0 or (b != 43 and b != 45):
+            return Err("invalid decimal")
+    if not has_digit:
+        return Err("invalid decimal")
+    if places > scale:
+        return Err("too many fractional digits")
+    for i in places..scale:
+        digits = digits + "0"
+    return _from_digits(digits, scale)
+
+## Print exactly scale fractional digits without taking abs(INT64_MIN).
+def format(value: Decimal) -> Result[str, str]:
+    scale = value.scale
+    if scale < 0 or scale > 18:
+        return Err("invalid scale")
+    digits = str(value.units)
+    if scale == 0:
+        return Ok(digits)
+    sign = ""
+    if value.units < 0:
+        sign = "-"
+        signed = _dec_bytes.from_str(digits)
+        if signed.len() < 2:
+            return Err("invalid decimal")
+        digits = signed.slice(1, signed.len()).to_str()?
+    for i in len(digits)..(scale + 1):
+        digits = "0" + digits
+    buf = _dec_bytes.from_str(digits)
+    n = buf.len()
+    if n <= scale:
+        return Err("invalid decimal")
+    whole = buf.slice(0, n - scale).to_str()?
+    fraction = buf.slice(n - scale, n).to_str()?
+    return Ok(f"{sign}{whole}.{fraction}")
+
+# Use a checked conversion for the final value, which may exceed int64.
+def _join(high: int, low: int, scale: int) -> Result[Decimal, str]:
+    if low <= -1_000_000_000 or low >= 1_000_000_000:
+        return Err("decimal overflow")
+    if high == 0:
+        return Ok(Decimal(units=low, scale=scale))
+    tail = str(abs(low))
+    for i in len(tail)..9:
+        tail = "0" + tail
+    return _from_digits(f"{high}{tail}", scale)
+
+# A carry beyond nine digits requires two low parts of the same sign.
+# Opposite signs instead need at most one borrow to align high and low.
+def _normalize(high: int, low: int, scale: int) -> Result[Decimal, str]:
+    if high < -20_000_000_000 or high > 20_000_000_000 or low < -2_000_000_000 or low > 2_000_000_000:
+        return Err("decimal overflow")
+    if low >= 1_000_000_000 or (high < 0 and low > 0):
+        return _join(high + 1, low - 1_000_000_000, scale)
+    if low <= -1_000_000_000 or (high > 0 and low < 0):
+        return _join(high - 1, low + 1_000_000_000, scale)
+    return _join(high, low, scale)
+
+# Split units into signed groups so even two INT64_MIN operands fit
+# in every intermediate sum or difference.
+def _combine(left: Decimal, right: Decimal, difference: bool) -> Result[Decimal, str]:
+    if not _valid_scale(left.scale) or left.scale != right.scale:
+        return Err("invalid or mismatched scales")
+    left_high = left.units / 1_000_000_000
+    right_high = right.units / 1_000_000_000
+    left_low = left.units % 1_000_000_000
+    right_low = right.units % 1_000_000_000
+    if left_high < -10_000_000_000 or left_high > 10_000_000_000 or right_high < -10_000_000_000 or right_high > 10_000_000_000:
+        return Err("decimal overflow")
+    if left_low <= -1_000_000_000 or left_low >= 1_000_000_000 or right_low <= -1_000_000_000 or right_low >= 1_000_000_000:
+        return Err("decimal overflow")
+    if difference:
+        return _normalize(left_high - right_high, left_low - right_low, left.scale)
+    return _normalize(left_high + right_high, left_low + right_low, left.scale)
+
+## Add two amounts with the same scale.
+def add(left: Decimal, right: Decimal) -> Result[Decimal, str]:
+    return _combine(left, right, False)
+
+## Subtract two amounts with the same scale.
+def subtract(left: Decimal, right: Decimal) -> Result[Decimal, str]:
+    return _combine(left, right, True)
+
+## Change scale explicitly, rounding once after all discarded digits are known.
+def rescale(value: Decimal, scale: int, mode: str) -> Result[Decimal, str]:
+    if not _valid_scale(value.scale) or not _valid_scale(scale):
+        return Err("invalid scale")
+    if mode != "exact" and mode != "truncate" and mode != "floor" and mode != "ceiling" and mode != "half_up" and mode != "half_even":
+        return Err("invalid rounding mode")
+    if scale >= value.scale:
+        digits = str(value.units)
+        for i in value.scale..scale:
+            digits = digits + "0"
+        return _from_digits(digits, scale)
+    # Keep the leading discarded digit and whether any later digit was nonzero.
+    units = value.units
+    digit = 0
+    more = False
+    for i in scale..value.scale:
+        more = more or digit != 0
+        digit = units % 10
+        units = units / 10
+    result = Decimal(units=units, scale=scale)
+    if digit == 0 and not more:
+        return Ok(result)
+    if mode == "exact":
+        return Err("inexact decimal")
+    negative = value.units < 0
+    adjust = (mode == "floor" and negative) or (mode == "ceiling" and not negative)
+    if mode == "half_up" or mode == "half_even":
+        five = digit == 5 or digit == -5
+        adjust = digit > 5 or digit < -5 or (five and (more or mode == "half_up" or units % 2 != 0))
+    if adjust:
+        step = Decimal(units=1, scale=scale)
+        if negative:
+            return subtract(result, step)
+        return add(result, step)
+    return Ok(result)

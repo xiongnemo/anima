@@ -416,6 +416,7 @@ typedef struct {
 } AnimaMapEntry;
 
 struct AnimaMap {
+    int key_kind;
     size_t len;
     size_t cap;
     AnimaMapEntry *entries;
@@ -676,15 +677,30 @@ static AnimaVal v_map_delete(AnimaVal mv, AnimaVal kv) {
     return v_bool(false);
 }
 
+static int value_cmp(const void *a, const void *b) {
+    const AnimaVal *x = a, *y = b;
+    if (x->kind == VAL_INT) return (x->u.i > y->u.i) - (x->u.i < y->u.i);
+    if (x->kind == VAL_BOOL) return (int)x->u.b - (int)y->u.b;
+    return strcmp(x->u.s, y->u.s);
+}
+static AnimaVal sort_ints(AnimaVal xs) {
+    AnimaVal out = v_list_new(xs.u.list->len, xs.u.list->items);
+    qsort(out.u.list->items, out.u.list->len, sizeof(AnimaVal), value_cmp);
+    return out;
+}
+static AnimaVal sort_strings(AnimaVal xs) { return sort_ints(xs); }
+
 static AnimaVal v_map_keys(AnimaVal mv) {
     AnimaVal out = v_list_new(0, NULL);
     if (mv.kind != VAL_MAP || !mv.u.map || mv.u.map->len == 0) return out;
     AnimaMap *m = mv.u.map;
-    AnimaMapEntry **order = malloc(m->len * sizeof(*order));
-    for (size_t i = 0; i < m->len; i++) order[i] = &m->entries[i];
-    qsort(order, m->len, sizeof(*order), v_entry_cmp);
-    for (size_t i = 0; i < m->len; i++) v_list_push(out, v_str(order[i]->key));
-    free(order);
+    for (size_t i = 0; i < m->len; i++) {
+        const char *k = m->entries[i].key;
+        if (m->key_kind == VAL_INT) v_list_push(out, v_int(strtoll(k, NULL, 10)));
+        else if (m->key_kind == VAL_BOOL) v_list_push(out, v_bool(!strcmp(k, "True")));
+        else v_list_push(out, v_str(k));
+    }
+    qsort(out.u.list->items, m->len, sizeof(AnimaVal), value_cmp);
     return out;
 }
 
@@ -705,7 +721,7 @@ static AnimaVal v_index_get(AnimaVal c, AnimaVal i) {
 
 static void v_index_set(AnimaVal c, AnimaVal i, AnimaVal val) {
     if (c.kind == VAL_LIST && c.u.list && i.u.i >= 0 && (size_t)i.u.i < c.u.list->len) { c.u.list->items[i.u.i] = val; return; }
-    if (c.kind == VAL_MAP) { char *k = v_to_cstr(i); v_map_set(c, k, val); free(k); }
+    if (c.kind == VAL_MAP) { char *k = v_to_cstr(i); c.u.map->key_kind = i.kind; v_map_set(c, k, val); free(k); }
 }
 
 static AnimaVal v_entity_new(const char *tname) {
@@ -1436,7 +1452,17 @@ static void http_vals_free(HttpVals *vs) {
 }
 
 enum { HTTP_MORE, HTTP_DONE, HTTP_BAD, HTTP_FIELD, HTTP_END, HTTP_EOF };
-enum { HTTP_FIRST_LINE, HTTP_FIELDS, HTTP_CHUNK, HTTP_TRAILER, HTTP_LENGTH, HTTP_TO_CLOSE };
+enum { HTTP_FIRST_LINE, HTTP_FIELDS, HTTP_CHUNK, HTTP_TRAILER, HTTP_LENGTH, HTTP_TO_CLOSE, HTTP_DATA, HTTP_CRLF };
+
+typedef struct { int fd; char *name; } AtomicFile;
+static AnimaVal fs_atomic_begin(const char *path, AtomicFile *file);
+static AnimaVal fs_atomic_finish(AtomicFile *file, const char *path, bool ok, size_t len);
+static bool fs_write_all(int fd, const char *text, size_t len);
+typedef struct {
+    const char *path;
+    size_t left, written;
+    AtomicFile file;
+} HttpSink;
 // The size of the buffer Go reads a connection through: no line of a
 // chunked body is longer.
 #define HTTP_GO_BUF 4096
@@ -1449,6 +1475,7 @@ typedef struct {
     bool after_1xx;                     // a 1xx answer came first and was passed over
     bool in_body;                       // the head is read: what fails now is the body
     int status, major, minor;
+    HttpSink *sink;
     HttpVals lengths, encodings, trailers, connections;
     bool upgrade;                       // the first Upgrade field has a value
     bool seen_upgrade;
@@ -1749,6 +1776,17 @@ static int http_head_end(HttpAnswer *a) {
         return HTTP_MORE;
     }
     a->in_body = true;
+    if (a->sink) {
+        if (a->status < 200 || a->status >= 300) {
+            char reason[40];
+            snprintf(reason, sizeof(reason), "HTTP status %d", a->status);
+            return http_fail(a, strdup(reason));
+        }
+        if (a->status != 204 && !chunked && has_length && length > a->sink->left)
+            return http_fail(a, strdup("download limit exceeded"));
+        if (v_is_variant(fs_atomic_begin(a->sink->path, &a->sink->file), "Err"))
+            return http_fail(a, strdup("download write failed"));
+    }
     a->body = a->p + a->at;
     a->body_len = 0;
     bool switched = false;
@@ -1805,6 +1843,13 @@ static int http_chunk(HttpAnswer *a) {
         return HTTP_MORE;
     }
     if (excess > 16 * 1024) return http_fail(a, strdup("chunked encoding contains too much non-data"));
+    if (a->sink) {
+        a->at = data;
+        a->excess = excess;
+        a->want = size;
+        a->stage = HTTP_DATA;
+        return HTTP_MORE;
+    }
     uint64_t have = a->n - data;
     if (have < size || have - size < 2) {
         if (a->eof) return http_fail(a, strdup("unexpected EOF"));
@@ -1895,15 +1940,39 @@ static int http_answer(HttpAnswer *a, const char *p, size_t n, bool eof) {
             r = http_trailer(a, &kv);
             if (r == HTTP_DONE) { a->body = a->chunks.p; a->body_len = a->chunks.len; }
             break;
-        case HTTP_LENGTH:
-            a->body = a->p + a->at;
-            if (a->n - a->at >= a->want) { a->body_len = (size_t)a->want; r = HTTP_DONE; }
-            else r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+        case HTTP_CRLF:
+            if (a->n - a->at < 2) {
+                r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+            } else if (memcmp(a->p + a->at, "\r\n", 2)) {
+                r = http_fail(a, strdup("malformed chunked encoding"));
+            } else {
+                a->at += 2;
+                a->stage = HTTP_CHUNK;
+                r = HTTP_MORE;
+            }
             break;
+        case HTTP_DATA:
+        case HTTP_LENGTH:
         case HTTP_TO_CLOSE:
             a->body = a->p + a->at;
             a->body_len = a->n - a->at;
-            r = a->eof ? HTTP_DONE : HTTP_MORE;
+            if (stage != HTTP_TO_CLOSE && a->body_len > a->want) a->body_len = (size_t)a->want;
+            if (a->sink) {
+                HttpSink *s = a->sink;
+                if (a->body_len > s->left) { r = http_fail(a, strdup("download limit exceeded")); break; }
+                if (!fs_write_all(s->file.fd, a->body, a->body_len)) { r = http_fail(a, strdup("download write failed")); break; }
+                s->left -= a->body_len;
+                s->written += a->body_len;
+                a->at += a->body_len;
+            }
+            if (stage == HTTP_TO_CLOSE) r = a->eof ? HTTP_DONE : HTTP_MORE;
+            else if (a->body_len == a->want) {
+                if (stage == HTTP_DATA) { a->stage = HTTP_CRLF; r = HTTP_MORE; }
+                else r = HTTP_DONE;
+            } else {
+                if (a->sink) a->want -= a->body_len;
+                r = a->eof ? http_fail(a, strdup("unexpected EOF")) : HTTP_MORE;
+            }
             break;
         }
         // On it goes while something was read.
@@ -3355,7 +3424,7 @@ static int tls_refused(int ok, X509_STORE_CTX *sc) {
 
 // The request is sent to the server the URL names, at the address and port
 // Go would dial, and fails with Go's words where Go's would.
-static AnimaVal http_ask(const char *method, const Url *u, const char *who, const char *body, int64_t deadline) {
+static AnimaVal http_ask(const char *method, const Url *u, const char *who, const char *body, int64_t deadline, AnimaMap *headers, HttpSink *sink) {
     bool is_https = strcmp(u->scheme.p ? u->scheme.p : "", "https") == 0;
     if (!is_https && strcmp(u->scheme.p ? u->scheme.p : "", "http") != 0) {
         char *why = url_why("unsupported protocol scheme ", (Span){u->scheme.p ? u->scheme.p : "", u->scheme.len}, "");
@@ -3557,7 +3626,15 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         buf_put(&req, "\r\n");
         free(pair.p);
     }
-    if (body_len > 0) buf_put(&req, "Content-Type: application/json\r\n");
+    bool default_type = body_len > 0;
+    for (size_t i = 0; headers && i < headers->len; i++) {
+        const char *name = headers->entries[i].key, *value = headers->entries[i].val.u.s;
+        if (!strcasecmp(name, "Content-Type")) default_type = false;
+        size_t len = strlen(value);
+        http_trim(&value, &len);
+        buf_put(&req, name); buf_put(&req, ": "); buf_putn(&req, value, len); buf_put(&req, "\r\n");
+    }
+    if (default_type) buf_put(&req, "Content-Type: application/json\r\n");
     buf_put(&req, "Connection: close\r\n\r\n");
     if (body_len > 0) buf_put(&req, body);
     free(hostport);
@@ -3592,6 +3669,7 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
     size_t cap = 8192, total = 0;
     char *raw = an_bytes(cap);
     HttpAnswer ans = {0};
+    ans.sink = sink;
     int got = HTTP_MORE;
     while (!timed_out) {
         if (total + 2048 > cap) { cap *= 2; raw = realloc(raw, cap); }
@@ -3608,8 +3686,12 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
 #else
             else timed_out = n < 0 && an_sock_is_wouldblock(se);
 #endif
-            // The server has said all it will.
-            if (!timed_out) got = http_answer(&ans, raw, total, true);
+            // Only an orderly shutdown terminates a close-delimited download.
+            if (!timed_out) {
+                bool eof = ssl ? SSL_get_error(ssl, (int)n) == SSL_ERROR_ZERO_RETURN : n == 0;
+                if (sink && !eof) got = http_fail(&ans, strdup("download read failed"));
+                else got = http_answer(&ans, raw, total, true);
+            }
             break;
         }
         total += (size_t)n;
@@ -3617,6 +3699,15 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         // may keep the connection open after it.
         got = http_answer(&ans, raw, total, false);
         if (got != HTTP_MORE) break;
+        if (sink && ans.in_body && ans.at) {
+            total -= ans.at;
+            memmove(raw, raw + ans.at, total);
+            ans.at = 0;
+        }
+        if (sink && !ans.in_body && total > 10 * 1024 * 1024) {
+            got = http_fail(&ans, strdup("response headers too large"));
+            break;
+        }
     }
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); SSL_CTX_free(ctx); }
     an_sock_close(fd);
@@ -3625,10 +3716,10 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
     // What goes wrong once the head is read is the error of reading the
     // body, which the VM gives without the request in front.
     AnimaVal answer;
-    if (timed_out) {
+    if (timed_out || (sink && ans.in_body && mono_ms() >= deadline)) {
         if (ans.in_body) answer = v_err("context deadline exceeded (Client.Timeout or context cancellation while reading body)");
         else answer = http_err(who, HTTP_LATE, NULL);
-    } else if (total == 0) {
+    } else if (total == 0 && !ans.in_body) {
         answer = http_err(who, "EOF", NULL);
     } else if (got == HTTP_BAD && !ans.in_body) {
         AnimaBuf why = {0};
@@ -3638,6 +3729,8 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
         free(why.p);
     } else if (got == HTTP_BAD) {
         answer = v_err(ans.bad);
+    } else if (sink) {
+        answer = v_ok(v_int((int64_t)sink->written));
     } else {
         // The body is ans.body[0..ans.body_len): a NUL in it does not end
         // it, and makes it no str.
@@ -3652,12 +3745,37 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
             answer = v_ok(ent);
         }
     }
+    if (sink && sink->file.name) {
+        bool success = v_is_variant(answer, "Ok");
+        AnimaVal saved = fs_atomic_finish(&sink->file, sink->path, success, sink->written);
+        if (success && v_is_variant(saved, "Err")) answer = v_err("download write failed");
+    }
     http_answer_free(&ans);
     free(raw);
     return answer;
 }
 
-static AnimaVal http_do(const char *method, const char *url, const char *body, int64_t timeout_ms) {
+static bool http_headers_valid(AnimaMap *headers, bool has_user) {
+    static const char *reserved[] = {"Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer",
+        "Upgrade", "Expect", "TE", "Proxy-Connection", "User-Agent"};
+    if (headers->len > 100) return false;
+    size_t size = 0;
+    for (size_t i = 0; i < headers->len; i++) {
+        const char *name = headers->entries[i].key;
+        if (!*name || headers->entries[i].val.kind != VAL_STR) return false;
+        const char *value = headers->entries[i].val.u.s;
+        size += strlen(name) + strlen(value) + 4;
+        if (size > 65536) return false;
+        for (const char *p = name; *p; p++) if (!http_name_byte((unsigned char)*p)) return false;
+        for (const char *p = value; *p; p++) if (!http_value_byte((unsigned char)*p)) return false;
+        for (size_t j = 0; j < i; j++) if (!strcasecmp(name, headers->entries[j].key)) return false;
+        for (size_t j = 0; j < sizeof(reserved)/sizeof(*reserved); j++) if (!strcasecmp(name, reserved[j])) return false;
+        if (has_user && !strcasecmp(name, "Authorization")) return false;
+    }
+    return true;
+}
+
+static AnimaVal http_request(const char *method, const char *url, const char *body, int64_t timeout_ms, AnimaMap *headers, HttpSink *sink) {
     // One time limit for the whole request, as http.Client.Timeout is.
     int64_t deadline = mono_ms() + (timeout_ms > 0 ? timeout_ms : 5000);
     Url u = {0};
@@ -3682,13 +3800,31 @@ static AnimaVal http_do(const char *method, const char *url, const char *body, i
         free(b.p); free(bad); url_free(&u);
         return r;
     }
+    if (headers && !http_headers_valid(headers, u.has_user)) {
+        url_free(&u);
+        return v_err("invalid request headers");
+    }
     AnimaBuf shown = {0}, who = {0};
     url_shown(&u, &shown);
     buf_put(&who, method[0] == 'P' ? "Post " : "Get ");
     go_quote(&who, shown.p, shown.len);
-    AnimaVal answer = http_ask(method, &u, who.p, body, deadline);
+    AnimaVal answer = http_ask(method, &u, who.p, body, deadline, headers, sink);
     free(shown.p); free(who.p); url_free(&u);
     return answer;
+}
+
+static AnimaVal http_custom(const char *method, AnimaVal url, AnimaVal body, AnimaVal headers,
+                            const char *path, int64_t limit, AnimaVal timeout) {
+    if (headers.kind != VAL_MAP || !headers.u.map) return v_err("invalid request headers");
+    if (path && (limit < 1 || limit > 1073741824)) return v_err("invalid download limit");
+    HttpSink sink = {0};
+    sink.path = path;
+    sink.left = (size_t)limit;
+    return http_request(method, url.u.s, body.u.s, timeout.u.i, headers.u.map, path ? &sink : NULL);
+}
+
+static AnimaVal http_do(const char *method, const char *url, const char *body, int64_t timeout_ms) {
+    return http_request(method, url, body, timeout_ms, NULL, NULL);
 }
 
 typedef struct {
@@ -4128,7 +4264,7 @@ static AnimaVal fs_file_write_text(AnimaVal hv, const char *text) {
 
 // The text goes to a new file beside path, which then takes its name: a
 // reader sees the old text or the new, never a part of it.
-static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len) {
+static AnimaVal fs_atomic_begin(const char *path, AtomicFile *file) {
     const char *slash = strrchr(path, '/');
 #ifdef _WIN32
     const char *bslash = strrchr(path, '\\');
@@ -4140,7 +4276,6 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     else buf_putn(&t, path, (size_t)(slash - path));
 #ifdef _WIN32
     int fd = -1;
-    wchar_t *wt = NULL;
     char suffix[64];
     for (int attempt = 0; attempt < 64; attempt++) {
         unsigned int rnd = 0;
@@ -4152,12 +4287,26 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
         wchar_t *wcand = an_utf8_to_wide(cand.p);
         if (!wcand) { free(cand.p); errno = EINVAL; break; }
         fd = _wopen(wcand, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-        if (fd >= 0) { free(t.p); t = cand; wt = wcand; break; }
+        if (fd >= 0) { free(t.p); t = cand; break; }
         free(cand.p);
         if (errno != EEXIST) break;
     }
+#else
+    buf_put(&t, "/.anima-tmp-XXXXXX");
+    int fd = mkstemp(t.p);
+#endif
     if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    bool ok = fs_write_all(fd, text, len);
+    file->fd = fd;
+    file->name = t.p;
+    return v_ok(v_int(0));
+}
+
+static AnimaVal fs_atomic_finish(AtomicFile *file, const char *path, bool ok, size_t len) {
+    int fd = file->fd;
+    AnimaBuf t = {0};
+    t.p = file->name;
+#ifdef _WIN32
+    wchar_t *wt = an_utf8_to_wide(t.p);
     if (_close(fd) != 0) ok = false;
     if (!ok) { _wunlink(wt); free(t.p); return v_err("write failed"); }
     wchar_t *wpath = an_utf8_to_wide(path);
@@ -4172,10 +4321,6 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     free(t.p);
     return v_ok(v_int((int64_t)len));
 #else
-    buf_put(&t, "/.anima-tmp-XXXXXX");
-    int fd = mkstemp(t.p);
-    if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    bool ok = fs_write_all(fd, text, len);
     if (close(fd) != 0) ok = false;
     if (!ok) { unlink(t.p); free(t.p); return v_err("write failed"); }
     if (rename(t.p, path) != 0) {
@@ -4193,6 +4338,13 @@ static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len
     free(t.p);
     return v_ok(v_int((int64_t)len));
 #endif
+}
+
+static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len) {
+    AtomicFile file = {0};
+    AnimaVal r = fs_atomic_begin(path, &file);
+    if (v_is_variant(r, "Err")) return r;
+    return fs_atomic_finish(&file, path, fs_write_all(file.fd, text, len), len);
 }
 
 static AnimaVal fs_write_atomic(const char *path, const char *text) {
@@ -4289,9 +4441,6 @@ static AnimaVal fs_mkdir(AnimaVal path) {
     return rc ? fs_error(path.u.s, errno) : v_ok(v_int(0));
 }
 
-static int str_value_cmp(const void *a, const void *b) {
-    return strcmp(((const AnimaVal *)a)->u.s, ((const AnimaVal *)b)->u.s);
-}
 static AnimaVal fs_read_dir(AnimaVal path) {
     AnimaVal names = v_list_new(0, NULL);
 #ifdef _WIN32
@@ -4334,7 +4483,7 @@ static AnimaVal fs_read_dir(AnimaVal path) {
     if (e) return fs_error(path.u.s, e);
 #endif
     if (names.u.list->len > 1)
-        qsort(names.u.list->items, names.u.list->len, sizeof(AnimaVal), str_value_cmp);
+        qsort(names.u.list->items, names.u.list->len, sizeof(AnimaVal), value_cmp);
     return v_ok(names);
 }
 
@@ -4403,6 +4552,11 @@ static void time_sleep_ms(int64_t ms) {
 #define ERR_LONG_LINE "line too long"
 
 // Text with no newline added, written at once like print_line.
+static void io_write_err(const char *s) {
+    fputs(s, stderr);
+    fflush(stderr);
+}
+
 static void io_write(const char *s) {
 #ifdef _WIN32
     fputs(s, stdout);
@@ -5092,4 +5246,555 @@ static AnimaVal json_encode(AnimaVal v) {
     AnimaVal r = v_str(b.p);
     free(b.p);
     return r;
+}
+
+// ─── std.regex ───
+// Same reverse Thompson NFA, syntax and work accounting as stdlib_regex.go.
+// All indexing is bounded by the byte and state caps, including on Windows.
+enum {
+    regex_max_pattern = 1024, regex_max_text = 1 << 20,
+    regex_max_depth = 32, regex_max_states = 2048, regex_max_repeat = 255,
+    regex_max_work = 1 << 24, regex_max_matches = 4096
+};
+typedef enum { regex_fullmatch, regex_is_match, regex_search, regex_find_all } regex_mode;
+
+typedef struct {
+    int lo, hi, shorthand;
+} regex_range;
+
+typedef struct {
+    int op, out, other;
+    int first, count;
+    bool negate;
+} regex_state;
+
+typedef struct {
+    const unsigned char *pattern;
+    int pos;
+    const char *err;
+    int error_pos;
+    regex_state *states;
+    int len, cap;
+    regex_range *ranges;
+    int nranges;
+} regex_parser;
+
+static bool regex_matches(regex_range r, int c) {
+    bool digit = c >= '0' && c <= '9';
+    switch (r.shorthand) {
+        case 'd': case 'D': return digit != (r.shorthand == 'D');
+        case 's': case 'S': {
+            bool space = c == ' ' || (c >= '\t' && c <= '\r');
+            return space != (r.shorthand == 'S');
+        }
+        case 'w': case 'W': {
+            bool word = digit || c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            return word != (r.shorthand == 'W');
+        }
+        default: return c >= r.lo && c <= r.hi;
+    }
+}
+
+// Use only after checking lengths. utf8_seq_len stops at the first bad
+// continuation (including the terminator of a truncated code point).
+static bool regex_valid(const unsigned char *s) {
+    while (*s) {
+        int n = utf8_seq_len(s);
+        if (!n) return false;
+        s += n;
+    }
+    return true;
+}
+
+static int regex_rune(const unsigned char *s, int n) {
+    if (n == 1) return *s;
+    int c = *s & (0x7f >> n);
+    for (int i = 1; i < n; i++) c = (c << 6) | (s[i] & 63);
+    return c;
+}
+
+static void regex_fail(regex_parser *p, const char *why) {
+    if (!p->err) {
+        p->err = why;
+        p->error_pos = p->pos;
+    }
+}
+
+static int regex_peek(regex_parser *p) {
+    return p->pattern[p->pos];
+}
+
+static bool regex_take(regex_parser *p, int c) {
+    if (regex_peek(p) != c) return false;
+    p->pos++;
+    return true;
+}
+
+static int regex_emit(regex_parser *p, regex_state state) {
+    if (p->len == regex_max_states) {
+        regex_fail(p, "too many states");
+        return 0;
+    }
+    if (p->len == p->cap) {
+        p->cap = p->cap ? 2 * p->cap : 16;
+        p->states = realloc(p->states, (size_t)p->cap * sizeof(regex_state));
+    }
+    p->states[p->len] = state;
+    return p->len++;
+}
+
+static regex_range regex_item(regex_parser *p) {
+    bool escaped = regex_take(p, '\\');
+    if (!regex_peek(p)) {
+        regex_fail(p, "trailing escape");
+        return (regex_range){0};
+    }
+    const unsigned char *s = p->pattern + p->pos;
+    int width = utf8_seq_len(s);
+    int c = regex_rune(s, width);
+    p->pos += width;
+    if (escaped) {
+        switch (c) {
+            case 'd': case 's': case 'w': case 'D': case 'S': case 'W':
+                return (regex_range){.shorthand = c};
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'f': c = '\f'; break;
+            case 'v': c = '\v'; break;
+            default:
+                if (c > 127 || !strchr("\\.^$|()[]{}*+?-", c)) regex_fail(p, "unsupported escape");
+        }
+    }
+    return (regex_range){.lo = c, .hi = c};
+}
+
+static int regex_class(regex_parser *p, int out) {
+    regex_state state = {.op = '[', .out = out, .first = p->nranges, .negate = regex_take(p, '^')};
+    while (!p->err && regex_peek(p) && regex_peek(p) != ']') {
+        if (regex_peek(p) == '[') {
+            regex_fail(p, "unescaped [ in class");
+            return 0;
+        }
+        regex_range r = regex_item(p);
+        if (regex_peek(p) == '-' && p->pattern[p->pos + 1] != ']') {
+            p->pos++;
+            if (!regex_peek(p) || regex_peek(p) == '[') {
+                regex_fail(p, "invalid range");
+                return 0;
+            }
+            regex_range end = regex_item(p);
+            if (r.shorthand || end.shorthand || r.lo > end.lo) {
+                regex_fail(p, "invalid range");
+                return 0;
+            }
+            r.hi = end.lo;
+        }
+        p->ranges[p->nranges++] = r;
+        state.count++;
+    }
+    if (!state.count || !regex_take(p, ']')) regex_fail(p, "empty or unclosed class");
+    return regex_emit(p, state);
+}
+
+static int regex_count(regex_parser *p) {
+    if (regex_peek(p) < '0' || regex_peek(p) > '9') {
+        regex_fail(p, "expected repeat count");
+        return 0;
+    }
+    int n = 0;
+    while (regex_peek(p) >= '0' && regex_peek(p) <= '9') {
+        n = n * 10 + regex_peek(p) - '0';
+        p->pos++;
+        if (n > regex_max_repeat) {
+            regex_fail(p, "repeat count exceeds 255");
+            return 0;
+        }
+    }
+    return n;
+}
+
+static void regex_quantifier(regex_parser *p, int *lo, int *hi) {
+    *lo = *hi = 1;
+    if (regex_take(p, '*')) {
+        *lo = 0;
+        *hi = -1;
+    } else if (regex_take(p, '+')) {
+        *hi = -1;
+    } else if (regex_take(p, '?')) {
+        *lo = 0;
+    } else if (regex_take(p, '{')) {
+        *lo = *hi = regex_count(p);
+        if (regex_take(p, ',')) {
+            *hi = regex_peek(p) == '}' ? -1 : regex_count(p);
+        }
+        if (!regex_take(p, '}') || (*hi >= 0 && *hi < *lo)) regex_fail(p, "invalid repetition");
+    }
+}
+
+// Relocate edges within the atom by offset and redirect its exit to the
+// previous copy. For an open repeat the last copy loops through a split.
+static int regex_repeat(regex_parser *p, int first, int head, int out, int lo, int hi) {
+    if (hi == 0 || head == out) {
+        p->len = first;
+        return out;
+    }
+    int stop = p->len;
+    int copies = hi == -1 ? (lo > 0 ? lo : 1) : hi;
+    int start = out;
+    for (int i = 0; i < copies; i++) {
+        int offset = 0;
+        if (i > 0) {
+            offset = p->len - first;
+            if (p->len + stop - first > regex_max_states) {
+                regex_fail(p, "too many states");
+                return 0;
+            }
+            for (int j = first; j < stop; j++) regex_emit(p, p->states[j]);
+        }
+        int next = head + offset;
+        bool loop = hi == -1 && i + 1 == copies;
+        int target = start;
+        if (loop || i >= lo) {
+            int split = regex_emit(p, (regex_state){.op = '|', .out = start, .other = next});
+            if (loop) target = split;
+            if (i >= lo) next = split;
+        }
+        if (i > 0 || loop) {
+            for (int j = first + offset; j < stop + offset; j++) {
+                regex_state *s = &p->states[j];
+                s->out = s->out == out ? target : s->out + offset;
+                if (s->op == '|') s->other = s->other == out ? target : s->other + offset;
+            }
+        }
+        start = next;
+    }
+    return start;
+}
+
+static int regex_expression(regex_parser *p, int depth, int out) {
+    if (depth > regex_max_depth) {
+        regex_fail(p, "group nesting exceeds 32");
+        return 0;
+    }
+    int alternatives = -1;
+    for (;;) {
+        int start = out;
+        while (!p->err && regex_peek(p) && regex_peek(p) != ')' && regex_peek(p) != '|') {
+            int first = p->len;
+            int head;
+            int c = regex_peek(p);
+            switch (c) {
+                case '(':
+                    p->pos++;
+                    head = regex_expression(p, depth + 1, start);
+                    if (!regex_take(p, ')')) regex_fail(p, "unclosed group");
+                    break;
+                case '[':
+                    p->pos++;
+                    head = regex_class(p, start);
+                    break;
+                case '^': case '$':
+                    p->pos++;
+                    start = regex_emit(p, (regex_state){.op = c, .out = start});
+                    continue;
+                case '.':
+                    p->pos++;
+                    head = regex_emit(p, (regex_state){.op = c, .out = start});
+                    break;
+                case '*': case '+': case '?': case '{': case '}': case ']':
+                    regex_fail(p, "unexpected metacharacter");
+                    return 0;
+                default:
+                    p->ranges[p->nranges++] = regex_item(p);
+                    head = regex_emit(p, (regex_state){.op = '[', .out = start, .first = p->nranges - 1, .count = 1});
+            }
+            int lo, hi;
+            regex_quantifier(p, &lo, &hi);
+            if (p->err) return 0;
+            start = regex_repeat(p, first, head, start, lo, hi);
+        }
+        if (alternatives >= 0) {
+            start = regex_emit(p, (regex_state){.op = '|', .out = alternatives, .other = start});
+        }
+        if (p->err || !regex_take(p, '|')) return start;
+        alternatives = start;
+    }
+}
+
+typedef struct { int state, end; } regex_thread;
+typedef struct {
+    int *seen, *stack;
+    int top;
+} regex_closure;
+
+static void regex_push(regex_closure *q, int state, int pos) {
+    if (q->seen[state] != pos + 1) {
+        q->seen[state] = pos + 1;
+        q->stack[q->top++] = state;
+    }
+}
+
+// Seeds are ordered by decreasing end offset. The first visit to a state
+// wins at each boundary, so epsilon cycles terminate and the first accept
+// gives the longest match. Each state adds at most one seed for the next
+// boundary. Leave one more slot for starting a new match there.
+static int *regex_scan(regex_parser *p, int head, const unsigned char *text, int len, bool full) {
+    int *ends = an_bytes(sizeof(int) * (size_t)(len + 1));
+    regex_closure q = {.seen = an_bytes(sizeof(int) * (size_t)p->len),
+                       .stack = an_bytes(sizeof(int) * (size_t)p->len)};
+    regex_thread *current = an_bytes(sizeof(regex_thread) * (size_t)(p->len + 1));
+    regex_thread *next = an_bytes(sizeof(regex_thread) * (size_t)(p->len + 1));
+    int count = 0, work = regex_max_work;
+    for (int pos = len; ; ) {
+        int prev = pos;
+        if (pos) {
+            do { prev--; } while ((text[prev] & 0xc0) == 0x80);
+        }
+        int c = pos ? regex_rune(text + prev, pos - prev) : 0;
+        if (!full || pos == len) current[count++] = (regex_thread){head, pos};
+        int nnext = 0;
+        for (int j = 0; j < count; j++) {
+            regex_thread t = current[j];
+            regex_push(&q, t.state, pos);
+            while (q.top) {
+                regex_state s = p->states[q.stack[--q.top]];
+                work -= 1 + s.count;
+                if (work < 0) return NULL;
+                switch (s.op) {
+                    case 0:
+                        ends[pos] = t.end + 1;
+                        break;
+                    case '|':
+                        regex_push(&q, s.out, pos);
+                        regex_push(&q, s.other, pos);
+                        break;
+                    case '^':
+                        if (!pos) regex_push(&q, s.out, pos);
+                        break;
+                    case '$':
+                        if (pos == len) regex_push(&q, s.out, pos);
+                        break;
+                    case '.': case '[': {
+                        if (!pos) break;
+                        bool matched = c != '\n';
+                        if (s.op == '[') {
+                            matched = s.negate;
+                            for (int k = 0; k < s.count; k++) {
+                                if (regex_matches(p->ranges[s.first + k], c)) {
+                                    matched = !s.negate;
+                                    break;
+                                }
+                            }
+                        }
+                        if (matched) next[nnext++] = (regex_thread){s.out, t.end};
+                        break;
+                    }
+                }
+            }
+        }
+        if (!pos || (full && !nnext)) break;
+        regex_thread *tmp = current;
+        current = next;
+        next = tmp;
+        count = nnext;
+        pos = prev;
+    }
+    return ends;
+}
+
+static AnimaVal regex_run(regex_mode mode, AnimaVal pattern, AnimaVal text, AnimaVal limit) {
+    if (pattern.kind != VAL_STR || text.kind != VAL_STR) return v_err("regex: expected strings");
+    int max_matches = 1;
+    if (mode == regex_find_all) {
+        if (limit.kind != VAL_INT || limit.u.i < 1 || limit.u.i > regex_max_matches) {
+            return v_err("regex: invalid match limit");
+        }
+        max_matches = (int)limit.u.i;
+    }
+    const unsigned char *pat = (const unsigned char *)pattern.u.s;
+    const unsigned char *s = (const unsigned char *)text.u.s;
+    int bytes = 0, len = 0;
+    while (bytes <= regex_max_pattern && pat[bytes]) bytes++;
+    while (len <= regex_max_text && s[len]) len++;
+    if (bytes > regex_max_pattern || len > regex_max_text) return v_err("regex: input too long");
+    if (!regex_valid(pat) || !regex_valid(s)) return v_err("regex: invalid UTF-8");
+
+    // Each new range consumes at least one byte. Repetition shares ranges.
+    regex_parser p = {.pattern = pat, .ranges = an_bytes(sizeof(regex_range) * (size_t)bytes)};
+    regex_emit(&p, (regex_state){0});
+    int head = regex_expression(&p, 0, 0);
+    if (regex_peek(&p)) regex_fail(&p, "unmatched )");
+    if (p.err) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "regex at byte %d: %s", p.error_pos, p.err);
+        return v_err(msg);
+    }
+
+    int *ends = regex_scan(&p, head, s, len, mode == regex_fullmatch);
+    if (!ends) return v_err("regex: work limit exceeded");
+    if (mode == regex_fullmatch) return v_ok(v_bool(ends[0] != 0));
+    AnimaVal matches = mode == regex_find_all ? v_list_new(0, NULL) : v_void();
+    int count = 0;
+    for (int i = 0; i <= len && count < max_matches; ) {
+        int end = ends[i] - 1;
+        if (end >= i) {
+            if (mode == regex_is_match) return v_ok(v_bool(true));
+            AnimaVal match = {.kind = VAL_STR};
+            match.u.s = strndup((const char *)s + i, (size_t)(end - i));
+            if (mode == regex_search) return v_ok(v_some(match));
+            v_list_push(matches, match);
+            count++;
+        }
+        // Only code point boundaries have a match. Always advance past empty ones.
+        i = end > i ? end : i + 1;
+    }
+    if (mode == regex_is_match) return v_ok(v_bool(false));
+    if (mode == regex_search) return v_ok(v_none());
+    return v_ok(matches);
+}
+
+// ─── std.compress: independent LZ4 blocks (see vm/stdlib_compress.go) ───
+enum { compress_max_bytes = 1 << 24, compress_hash_bits = 14 };
+
+static size_t compress_bound(size_t n) {
+    // LZ4_compressBound. A non-final sequence spends three bytes on
+    // token and offset in place of at least four matched bytes. That
+    // saving covers the first literal extension, with at most one more
+    // byte per 255 literals. Match extensions fit in the match itself.
+    return n + n / 255 + 16;
+}
+
+static uint8_t *compress_extend(uint8_t *out, size_t length) {
+    if (length < 15) return out;
+    length -= 15;
+    while (length >= 255) {
+        *out++ = 255;
+        length -= 255;
+    }
+    *out++ = (uint8_t)length;
+    return out;
+}
+
+static uint8_t *compress_sequence(uint8_t *out, const uint8_t *literals,
+                                  size_t count, size_t offset, size_t match) {
+    size_t code = offset ? match - 4 : 0;
+    *out++ = (uint8_t)(((count < 15 ? count : 15) << 4) | (code < 15 ? code : 15));
+    out = compress_extend(out, count);
+    if (count) memcpy(out, literals, count);
+    out += count;
+    if (!offset) return out;
+    *out++ = (uint8_t)offset;
+    *out++ = (uint8_t)(offset >> 8);
+    return compress_extend(out, code);
+}
+
+static uint32_t compress_word(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static AnimaVal compress_lz4_compress(AnimaVal data) {
+    if (!is_view(data)) return v_err("expected ByteView");
+    size_t n = data.u.hdl->bytes_len;
+    if (n > compress_max_bytes) return v_err("LZ4 input too large");
+    const uint8_t *src = data.u.hdl->bytes;
+    if (n < 13) {
+        AnimaVal small = bytes_view(NULL, n + 1);
+        compress_sequence(small.u.hdl->bytes, src, n, 0, 0);
+        return v_ok(small);
+    }
+    uint8_t *buf = an_bytes(compress_bound(n));
+    uint8_t *out = buf;
+    uint32_t *recent = an_bytes((1u << compress_hash_bits) * sizeof(uint32_t));
+    if (!buf || !recent) return v_err("out of memory");
+    size_t anchor = 0;
+    for (size_t pos = 0; pos + 12 <= n;) {
+        uint32_t word = compress_word(src + pos);
+        uint32_t hash = (word * 2654435761u) >> (32 - compress_hash_bits);
+        size_t saved = recent[hash];
+        recent[hash] = (uint32_t)(pos + 1);
+        if (!saved || pos + 1 - saved > 65535 || compress_word(src + (saved - 1)) != word) {
+            pos++;
+            continue;
+        }
+        size_t offset = pos + 1 - saved;
+        size_t end = pos + 4;
+        while (end < n - 5 && src[end] == src[end - offset]) end++;
+        out = compress_sequence(out, src + anchor, pos - anchor, offset, end - pos);
+        anchor = end;
+        pos = end;
+    }
+    out = compress_sequence(out, src + anchor, n - anchor, 0, 0);
+    AnimaVal result = bytes_view(buf, (size_t)(out - buf));
+    free(recent);
+    free(buf);
+    return v_ok(result);
+}
+
+// Accumulate extensions in 64 bits even on 32-bit targets. The encoded
+// input is bounded before this is called, so 255 * n fits.
+static int64_t compress_length(const uint8_t *src, size_t n, size_t *pos, uint8_t nibble) {
+    int64_t length = nibble;
+    if (nibble < 15) return length;
+    while (*pos < n) {
+        uint8_t b = src[(*pos)++];
+        length += b;
+        if (b != 255) return length;
+    }
+    return -1;
+}
+
+// First validate and measure with a NULL destination, then fill the
+// exact-size view. Counts are checked before narrowing to size_t.
+static const char *compress_decode(const uint8_t *src, size_t n, uint8_t *dst,
+                                   size_t limit, size_t *size) {
+    const char *malformed = "malformed LZ4 block";
+    const char *too_large = "LZ4 output exceeds max_bytes";
+    size_t written = 0, last_match = 0;
+    for (size_t pos = 0; pos < n;) {
+        uint8_t token = src[pos++];
+        int64_t literal = compress_length(src, n, &pos, token >> 4);
+        if (literal < 0 || literal > (int64_t)(n - pos)) return malformed;
+        if (literal > (int64_t)(limit - written)) return too_large;
+        if (dst && literal) memcpy(dst + written, src + pos, (size_t)literal);
+        written += (size_t)literal;
+        pos += (size_t)literal;
+        if (pos == n) {
+            if (last_match && (literal < 5 || last_match + (size_t)literal < 12)) return malformed;
+            *size = written;
+            return NULL;
+        }
+        if (n - pos < 2) return malformed;
+        size_t offset = (size_t)src[pos] | ((size_t)src[pos + 1] << 8);
+        pos += 2;
+        if (!offset || offset > written) return malformed;
+        int64_t code = compress_length(src, n, &pos, token & 15);
+        if (code < 0) return malformed;
+        if (code + 4 > (int64_t)(limit - written)) return too_large;
+        last_match = (size_t)code + 4;
+        if (dst) {
+            // A match may repeat bytes it just produced.
+            for (size_t i = written; i < written + last_match; i++) dst[i] = dst[i - offset];
+        }
+        written += last_match;
+    }
+    return malformed;
+}
+
+static AnimaVal compress_lz4_decompress(AnimaVal data, AnimaVal limit) {
+    if (!is_view(data)) return v_err("expected ByteView");
+    if (limit.kind != VAL_INT || limit.u.i < 0 || limit.u.i > compress_max_bytes) {
+        return v_err("invalid LZ4 max_bytes");
+    }
+    size_t n = data.u.hdl->bytes_len;
+    if (n > compress_bound(compress_max_bytes)) return v_err("LZ4 input too large");
+    const uint8_t *src = data.u.hdl->bytes;
+    size_t size = 0;
+    const char *err = compress_decode(src, n, NULL, (size_t)limit.u.i, &size);
+    if (err) return v_err(err);
+    AnimaVal result = bytes_view(NULL, size);
+    err = compress_decode(src, n, result.u.hdl->bytes, size, &size);
+    if (err) return v_err(err);
+    return v_ok(result);
 }

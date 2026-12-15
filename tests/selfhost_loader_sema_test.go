@@ -173,6 +173,70 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		src  string
 	}{
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
+		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
+		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
+		{"fold_flat", "def use() -> list[int]:\n    return [1] |> fold([1], (a, x) => a) |> flat_map(y => [y])\n"},
+		{"fold_empty_seed", "def use() -> list[int]:\n    return [1] |> fold([], (a, x) => [x])\n"},
+		{"fold_empty_map", "import std.fp as fp\ndef use() -> map[str, int]:\n    return fp.fold([1], {}, (a, x) => {\"key\": x})\n"},
+		{"fold_empty_append", "def use() -> list[int]:\n    return [1] |> fold([], (a, x) => a.append(x))\n"},
+		{"fold_empty_step", "def use() -> list[int]:\n    return [1] |> fold([1], (a, x) => [])\n"},
+		{"filter_ok_fold", "def main() -> int:\n    return [Err(\"bad\"), Ok(1)] |> filter_ok() |> fold(0, (a, x) => x)\n"},
+		{"filter_some_fold", "import std.fp as fp\ndef main() -> int:\n    return fp.filter_ok([None, Some(1)]) |> fold(0, (a, x) => x)\n"},
+		{"fold_then", "import std.fp as fp\ndef main() -> int:\n    return fp.fold([1], Some(1), (a, x) => a) |> and_then(y => Some(y)) |> unwrap_or(0)\n"},
+		{"fold_typed_fn", "def use(f: fn() -> int) -> fn() -> int:\n    return [1] |> fold(f, (a, x) => () => x)\n"},
+		{"fold_fn", "def use() -> int:\n    f = [1] |> fold(() => 0, (a, x) => () => x)\n    return f()\n"},
+		{"fold_stable_fn", "def use() -> Option[int]:\n    f = [1, 2] |> fold(() => None, (a, x) => () => Some(a() |> unwrap_or(x)))\n    return f()\n"},
+		{"then_default", "def main() -> int:\n    return Some(1) |> and_then(x => Some(x)) |> unwrap_or(0)\n"},
+		{"then_empty_error", "def use(r: Result[int, list[int]]) -> Result[int, list[int]]:\n    return r |> and_then(x => Err([]))\n"},
+		{"typed_reassignment", "def use() -> list[str]:\n    v: Option[list[str]] = Some([])\n    v = Some([\"text\"])\n    return v |> unwrap_or([])\n"},
+		{"empty_list_default", "def use(xs: Option[list[int]]) -> list[int]:\n    return xs |> unwrap_or([])\n"},
+		{"nested_option_lists", "def use() -> list[list[Option[int]]]:\n    return [Some([None]), Some([Some(1)])] |> map(x => (x |> unwrap_or([Some(2)])))\n"},
+		{"nested_option_maps", "def use() -> list[map[str, Option[int]]]:\n    return [Some({\"k\": Some(1)}), Some({\"k\": None})] |> map(x => (x |> unwrap_or({})))\n"},
+		{"empty_map_default", "import std.fp as fp\ndef use(xs: Option[map[int, str]]) -> map[int, str]:\n    return fp.unwrap_or(xs, {})\n"},
+		{"then_result", "import std.fp as fp\ndef use(r: Result[int, str]) -> Result[str, str]:\n    return fp.and_then(r, x => Ok(str(x)))\n"},
+		{"map_callback_try", "def use(f: fn(int) -> Result[int, str]) -> list[Result[int, str]]:\n    return [Ok(1)] |> map(x => f(x?))\n"},
+		{"typed_pipe_extra", "def use(f: fn(int, str) -> int) -> int:\n    return 1 |> f(\"a\")\n"},
+		{"typed_pipe_nested", "def use(f: fn(Result[int, str]) -> int, n: Result[int, str]) -> int:\n    return n |> f\n"},
+		{"typed_map", "def use(f: fn(int) -> str) -> list[str]:\n    return [1] |> map(f)\n"},
+		{"callback_alias", "def main() -> int:\n    f = () => 7\n    g = f\n    return g()\n"},
+		{"stored_callback", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f()\n"},
+		{"stored_unary", "def main() -> int:\n    fs = [x => 7]\n    f = fs[0]\n    return f(1)\n"},
+		{"stored_options", "def main() -> int:\n    fs = [() => Some(7), () => None]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"stored_find", `import std.fp as fp
+def use() -> Option[int]:
+    fs = [() => ([1] |> fp.find(x => True)), () => Some(1)]
+    f = fs[0]
+    return f()
+`},
+		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"match_default_callback", `import std.fp as fp
+def use(f: fn() -> int) -> int:
+    g = match Some(1):
+        Some(x) -> f
+        None -> fp.unwrap_or(Some(f), f)
+    return g()
+`},
+		{"piped_default_callback", `def use() -> int:
+    g = Some(() => 1) |> unwrap_or(() => 2)
+    return g()
+`},
+		{"stored_match", `def main() -> int:
+    f = match Some(1):
+        Some(x) -> () => 1
+        None -> () => 2
+    fs = [f]
+    g = fs[0]
+    return g()
+`},
+		{"void_callback", "def use(f: fn(int)):\n    f(1)\ndef apply(g: fn(int) -> void):\n    use(g)\n"},
+		{"map_workflow_try", `workflow W(n: int) -> Result[int, str]:
+    start -> Finish
+    step Finish -> done:
+        return Ok(n)
+def main() -> int:
+    print([1] |> map(x => Ok(run_workflow W(x)?)))
+    return 0
+`},
 		{"pipe_user_call", "def inc(x: int) -> int:\n    return x + 1\ndef add(x: int, y: int) -> int:\n    return x + y\ndef main() -> int:\n    a: int = 1 |> inc()\n    b: int = a |> inc\n    return b |> add(2)\n"},
 		{"fs_write_atomic_int", "import std.fs as fs\ndef main() -> Result[int, str]:\n    return fs.write_atomic(\"a.txt\", \"hi\")\n"},
 		{"gather_int_futures", "import std.concurrent as conc\nimport std.requests as req\ndef work(x: int) -> int:\n    return x\ndef main() -> list[int]:\n    pool = conc.ThreadPool(1, 4)\n    f = pool.submit(() => work(1))\n    res: list[int] = req.gather([f])\n    pool.shutdown()\n    return res\n"},
@@ -231,6 +295,49 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		src  string
 	}{
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
+		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
+		{"then_mixed_errors", "def use(r: Result[int, str]) -> int:\n    return r |> and_then(x => Err(1)) |> unwrap_or(0)\n"},
+		{"then_wrong_error", "def use(r: Result[int, list[int]]) -> Result[int, list[int]]:\n    return r |> and_then(x => Err([\"x\"]))\n"},
+		{"filled_empty_payload", "def use() -> list[int]:\n    v = Some([])\n    v = Some([\"text\"])\n    return v |> unwrap_or([1])\n"},
+		{"filled_empty_map", "def use() -> map[int, int]:\n    r = Ok({})\n    r = Ok({1: \"text\"})\n    return r |> unwrap_or({1: 2})\n"},
+		{"wrong_empty_default", "def use(xs: Option[map[int, str]]) -> map[int, str]:\n    return xs |> unwrap_or([])\n"},
+		{"wrong_nested_default", "def use() -> list[list[Option[int]]]:\n    return [Some([None]), Some([Some(1)])] |> map(x => (x |> unwrap_or([Some(\"bad\")])))\n"},
+		{"flat_find_type", "def main() -> int:\n    return [1] |> flat_map(x => [\"a\"]) |> find(y => True) |> unwrap_or(0)\n"},
+		{"fold_wrong_acc", "def main() -> int:\n    return [1] |> fold(0, (a, x) => \"s\")\n"},
+		{"fold_wrong_fn", "def use(f: fn() -> int) -> fn() -> int:\n    return [1] |> fold(f, (a, x) => () => \"x\")\n"},
+		{"fold_unstable_fn", "def use() -> Option[int]:\n    f = [1, 2] |> fold(() => None, (a, x) => () => Some(len(a() |> unwrap_or(\"s\"))))\n    return f()\n"},
+		{"fold_wrong_fn_arity", "def use(f: fn() -> int) -> fn() -> int:\n    return [1] |> fold(f, (a, x) => y => x)\n"},
+		{"fold_wrong_key", "def use() -> map[int, int]:\n    return [1] |> fold({}, (a, x) => {1: x})\n"},
+		{"filter_ok_wrong_acc", "def main() -> int:\n    return [Ok(\"x\")] |> filter_ok() |> fold(0, (a, x) => x)\n"},
+		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
+		{"wrong_default_callback", `import std.fp as fp
+def use(f: fn() -> int, h: fn() -> str) -> int:
+    g = fp.unwrap_or(Some(f), h)
+    return g()
+`},
+		{"mixed_match_callback", `def main() -> int:
+    f = match Some(1):
+        Some(x) -> () => 1
+        None -> "str"
+    return f()
+`},
+		{"stored_callback_return", "def main() -> int:\n    fs = [() => \"s\"]\n    f = fs[0]\n    return f()\n"},
+		{"stored_callback_subtract", "def main() -> int:\n    fs = [x => x - 1]\n    f = fs[0]\n    return f(\"a\")\n"},
+		{"stored_mixed_options", "def use() -> Option[int]:\n    fs = [() => None, () => Some(1), () => Some(\"x\")]\n    f = fs[2]\n    return f()\n"},
+		{"stored_mixed_find", `import std.fp as fp
+def use() -> Option[int]:
+    fs = [() => fp.find(["a"], x => True), () => Some(1)]
+    f = fs[0]
+    return f()
+`},
+		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
+		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
+		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
+		{"typed_map_type", "def use(f: fn(str) -> int) -> list[int]:\n    return [1] |> map(f)\n"},
+		{"annotated_pipe_type", "def main() -> int:\n    f: fn(str) -> str = x => x\n    print(1 |> f)\n    return 0\n"},
+		{"reassigned_mapper", "def main() -> int:\n    mapper = x => x\n    mapper = x => \"a\"\n    return [1] |> map(mapper) |> sum()\n"},
+		{"shadowed_capture_sum", "def main() -> int:\n    x = \"s\"\n    get = () => x\n    return [1] |> map(x => get()) |> sum()\n"},
+		{"non_value_callback", "def pair(x: int, y: int) -> int:\n    return x\ndef main() -> int:\n    return [1] |> map(pair) |> sum()\n"},
 		{"undefined_func", "def f() -> int:\n    return nope(1)\n"},
 		{"wrong_arity", "def g(x: int) -> int:\n    return x\ndef f() -> int:\n    return g(1, 2)\n"},
 		{"missing_mut", "entity Box:\n    v: int\ndef bump(mut b: Box) -> int:\n    return b.v\ndef f() -> int:\n    b = Box(v=1)\n    return bump(b)\n"},

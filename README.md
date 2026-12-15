@@ -80,7 +80,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 | [docs/concurrency.md](docs/concurrency.md) | monitors, machines, properties, progress |
 | [docs/workflows.md](docs/workflows.md) | workflows: paths, `choice` / `merge`, `fork` / `join`, soundness |
 | [docs/protocols.md](docs/protocols.md) | distributed protocols: roles, network faults, bounded model checking, 2PC / Raft / Paxos |
-| [docs/stdlib.md](docs/stdlib.md) | the standard modules and how they are called |
+| [docs/stdlib.md](docs/stdlib.md) | Standard modules: text, files, collections, exact decimals, CSV, TOML, time zones, regex, LZ4, CLI, logging and bounded HTTP downloads |
 | [docs/backends.md](docs/backends.md) | the VM, the native backend, what "the same on both" covers, the studio, the CLI |
 | [docs/example/](docs/example/) | formal program specifications for every example: what each does, what is proved, and what is not |
 | [docs/design.md](docs/design.md) | why the language exists and the decisions behind it |

@@ -30,6 +30,8 @@ import (
 	"github.com/xiongnemo/anima/internal/sema"
 )
 
+var monotonicOrigin = time.Now()
+
 func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 	// 1. Instance method call (receiver is args[0])
 	if cm.IsMethod && len(args) >= 1 {
@@ -243,6 +245,15 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		return sockBindUDP(args[0].Str, args[1].Int), nil
 
 	// ─── std.requests ───
+	case "std.requests.get_headers":
+		return vm.httpRequest("GET", args[0].Str, "", int(args[2].Int), nil, args[1].Map, "", 0), nil
+	case "std.requests.post_headers":
+		return vm.httpRequest("POST", args[0].Str, args[1].Str, int(args[3].Int), nil, args[2].Map, "", 0), nil
+	case "std.requests.download":
+		if args[3].Int < 1 || args[3].Int > 1<<30 {
+			return VErr("invalid download limit"), nil
+		}
+		return vm.httpRequest("GET", args[0].Str, "", int(args[4].Int), nil, args[1].Map, args[2].Str, args[3].Int), nil
 	case "std.requests.get":
 		url := args[0].Str
 		ms := extractTimeoutMs(cm, args, 1, 5000)
@@ -378,6 +389,9 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return vm.jsonDecodeSchema(typeName, raw), nil
 
+	case "std.regex.fullmatch", "std.regex.is_match", "std.regex.search", "std.regex.find_all":
+		return regexCall(cm.CalleeName, args), nil
+
 	// ─── std.bytes & std.crypto ───
 	case "std.bytes.from_str":
 		return Value{Kind: ValHandle, Handle: &HandleValue{Kind: HandleByteView, Bytes: []byte(args[0].Str)}}, nil
@@ -387,6 +401,11 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 			b = nil
 		}
 		return Value{Kind: ValHandle, Handle: &HandleValue{Kind: HandleByteView, Bytes: b}}, nil
+	case "std.compress.lz4_compress":
+		return lz4Compress(args[0]), nil
+	case "std.compress.lz4_decompress":
+		return lz4Decompress(args[0], args[1]), nil
+
 	case "std.crypto.sha256":
 		sum := sha256.Sum256([]byte(args[0].Str))
 		return VStr(hex.EncodeToString(sum[:])), nil
@@ -537,6 +556,10 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return VList(out), nil
 
+	case "std.sort.ints", "std.sort.strings":
+		out := VList(*args[0].List)
+		sortValues(*out.List)
+		return out, nil
 	case "std.strings.trim":
 		return VStr(strings.Trim(args[0].Str, " \t\n\r\v\f")), nil
 	case "std.strings.starts_with":
@@ -629,6 +652,14 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		vm.printf("%s", args[0].Str)
 		return VVoid(), nil
 
+	case "std.io.write_err":
+		vm.outMu.Lock()
+		defer vm.outMu.Unlock()
+		_, err := io.WriteString(vm.opts.Stderr, args[0].Str)
+		return VVoid(), err
+
+	case "std.time.monotonic_ms":
+		return VInt(time.Since(monotonicOrigin).Milliseconds()), nil
 	case "std.time.now_ms":
 		return VInt(time.Now().UnixMilli()), nil
 
@@ -640,6 +671,19 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 	}
 
 	return VVoid(), fmt.Errorf("unknown runtime call %q", cm.CalleeName)
+}
+
+func sortValues(xs []Value) {
+	sort.Slice(xs, func(i, j int) bool {
+		switch xs[i].Kind {
+		case ValInt:
+			return xs[i].Int < xs[j].Int
+		case ValBool:
+			return !xs[i].Bool && xs[j].Bool
+		default:
+			return xs[i].Str < xs[j].Str
+		}
+	})
 }
 
 func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, error) {
@@ -680,15 +724,24 @@ func (vm *VM) dispatchMethod(cm CallMeta, recv Value, args []Value) (Value, erro
 			if recv.Map == nil {
 				return VList([]Value{}), nil
 			}
-			ks := make([]string, 0, len(recv.Map))
+			out := make([]Value, 0, len(recv.Map))
 			for k := range recv.Map {
-				ks = append(ks, k)
+				key := VStr(k)
+				if recv.mapKeyKind != nil {
+					switch *recv.mapKeyKind {
+					case ValInt:
+						n, err := strconv.ParseInt(k, 10, 64)
+						if err != nil {
+							return VVoid(), err
+						}
+						key = VInt(n)
+					case ValBool:
+						key = VBool(k == "True")
+					}
+				}
+				out = append(out, key)
 			}
-			sort.Strings(ks)
-			out := make([]Value, len(ks))
-			for i, k := range ks {
-				out[i] = VStr(k)
-			}
+			sortValues(out)
 			return VList(out), nil
 		}
 	}
@@ -1045,6 +1098,80 @@ func hostRefused(host string) string {
 }
 
 func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.Client) Value {
+	return vm.httpRequest(method, url, body, timeoutMs, baseClient, nil, "", 0)
+}
+
+func setHeaders(req *http.Request, headers map[string]Value) bool {
+	if len(headers) > 100 {
+		return false
+	}
+	size := 0
+	seen := make(map[string]bool)
+	for k, v := range headers {
+		size += len(k) + len(v.Str) + 4
+		if size > 65536 || k == "" || v.Kind != ValStr {
+			return false
+		}
+		for _, c := range k {
+			if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+				return false
+			}
+		}
+		for i := 0; i < len(v.Str); i++ {
+			if c := v.Str[i]; c < 32 && c != '\t' || c == 127 {
+				return false
+			}
+		}
+		name := http.CanonicalHeaderKey(k)
+		switch name {
+		case "Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer", "Upgrade", "Expect", "Te", "Proxy-Connection", "User-Agent":
+			return false
+		case "Authorization":
+			if req.URL.User != nil {
+				return false
+			}
+		}
+		if seen[name] {
+			return false
+		}
+		seen[name] = true
+		req.Header.Set(name, strings.Trim(v.Str, " \t"))
+	}
+	return true
+}
+
+func downloadResponse(resp *http.Response, path string, limit int64, late func() bool) Value {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return VErr(fmt.Sprintf("HTTP status %d", resp.StatusCode))
+	}
+	if resp.ContentLength > limit {
+		return VErr("download limit exceeded")
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".anima-tmp-*")
+	if err != nil {
+		return VErr("download write failed")
+	}
+	name := tmp.Name()
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	closeErr := tmp.Close()
+	message := "download write failed"
+	switch {
+	case late():
+		message = "context deadline exceeded (Client.Timeout or context cancellation while reading body)"
+	case n > limit:
+		message = "download limit exceeded"
+	case err != nil:
+		if !errors.Is(err, os.ErrClosed) && !errors.As(err, new(*os.PathError)) {
+			message = strings.ReplaceAll(err.Error(), "\x00", `\x00`)
+		}
+	case closeErr == nil && os.Rename(name, path) == nil:
+		return VOk(VInt(n))
+	}
+	_ = os.Remove(name)
+	return VErr(message)
+}
+
+func (vm *VM) httpRequest(method, url, body string, timeoutMs int, baseClient *http.Client, headers map[string]Value, path string, limit int64) Value {
 	var bodyReader io.Reader
 	if body != "" {
 		bodyReader = strings.NewReader(body)
@@ -1084,6 +1211,9 @@ func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.C
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if !setHeaders(req, headers) {
+		return VErr("invalid request headers")
+	}
 	var tr http.RoundTripper = plainTransport
 	if baseClient != nil {
 		tr = baseClient.Transport
@@ -1113,6 +1243,9 @@ func (vm *VM) httpDo(method, url, body string, timeoutMs int, baseClient *http.C
 		return VErr(strings.ReplaceAll(msg, "\x00", `\x00`))
 	}
 	defer resp.Body.Close()
+	if limit > 0 {
+		return downloadResponse(resp, path, limit, late)
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if late() {

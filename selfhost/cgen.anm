@@ -949,6 +949,25 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if full == "std.requests.get_headers":
+        return f"http_custom(\"GET\", {a0}, v_str(\"\"), {a1}, NULL, 0, {tmo})"
+    if full == "std.requests.post_headers":
+        return f"http_custom(\"POST\", {a0}, {a1}, {a2}, NULL, 0, {tmo})"
+    if full == "std.requests.download":
+        a3 = arg_at(arg_exprs, 3)
+        return f"http_custom(\"GET\", {a0}, v_str(\"\"), {a1}, ({a2}).u.s, ({a3}).u.i, {tmo})"
+    if mod_path == "std.regex":
+        if member == "fullmatch" or member == "is_match" or member == "search":
+            return f"regex_run(regex_{member}, {a0}, {a1}, v_void())"
+        if member == "find_all":
+            return f"regex_run(regex_find_all, {a0}, {a1}, {a2})"
+    if mod_path == "std.compress":
+        if member == "lz4_compress":
+            return f"compress_lz4_compress({a0})"
+        if member == "lz4_decompress":
+            return f"compress_lz4_decompress({a0}, {a1})"
+    if mod_path == "std.sort":
+        return f"sort_{member}({a0})"
     if mod_path == "std.strings" or mod_path == "std.utf8" or mod_path == "std.path":
         prefix = "strings_"
         if mod_path == "std.utf8":
@@ -1003,6 +1022,11 @@ def emit_stdlib_call(
     elif full == "std.io.write":
         _l = cg_line(mut g, f"io_write(({a0}).u.s);")
         return "v_void()"
+    elif full == "std.io.write_err":
+        _l = cg_line(mut g, f"io_write_err(({a0}).u.s);")
+        return "v_void()"
+    elif full == "std.time.monotonic_ms":
+        return "v_int(mono_ms())"
     elif full == "std.time.now_ms":
         return "time_now_ms()"
     elif full == "std.time.sleep_ms":
@@ -1351,12 +1375,8 @@ def emit_call_with_extra(
 # Expression Kind Helpers
 # ---------------------------------------------------------------------------
 
-def emit_binary_op_pure(op: str, lc: str, rc: str, is_str: bool, line: int) -> str:
-    if op == "+":
-        if is_str:
-            return f"v_str_cat({lc}, {rc})"
-        return f"v_int(({lc}).u.i + ({rc}).u.i)"
-    elif op == "-":
+def emit_binary_op_pure(op: str, lc: str, rc: str, line: int) -> str:
+    if op == "-":
         return f"v_int(({lc}).u.i - ({rc}).u.i)"
     elif op == "*":
         return f"v_int(({lc}).u.i * ({rc}).u.i)"
@@ -1368,22 +1388,8 @@ def emit_binary_op_pure(op: str, lc: str, rc: str, is_str: bool, line: int) -> s
         return f"v_bool(v_eq({lc}, {rc}))"
     elif op == "!=":
         return f"v_bool(!v_eq({lc}, {rc}))"
-    elif op == "<":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) < 0)"
-        return f"v_bool(({lc}).u.i < ({rc}).u.i)"
-    elif op == "<=":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) <= 0)"
-        return f"v_bool(({lc}).u.i <= ({rc}).u.i)"
-    elif op == ">":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) > 0)"
-        return f"v_bool(({lc}).u.i > ({rc}).u.i)"
-    elif op == ">=":
-        if is_str:
-            return f"v_bool(v_order({lc}, {rc}) >= 0)"
-        return f"v_bool(({lc}).u.i >= ({rc}).u.i)"
+    elif op == "<" or op == "<=" or op == ">" or op == ">=":
+        return f"v_bool(v_order({lc}, {rc}) {op} 0)"
     elif op == "in":
         return f"v_bool(v_in({lc}, {rc}))"
     elif op == "not in":
@@ -1451,7 +1457,7 @@ def emit_binary_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid:
         _l1 = cg_line(mut g, f"AnimaVal {tmp}_l = {lc}; AnimaVal {tmp}_r = {rc};")
         _l2 = cg_line(mut g, f"AnimaVal {tmp} = ({tmp}_l.kind == VAL_STR) ? v_str_cat({tmp}_l, {tmp}_r) : v_int({tmp}_l.u.i + {tmp}_r.u.i);")
         return tmp
-    return emit_binary_op_pure(op, lc, rc, False, ex.line)
+    return emit_binary_op_pure(op, lc, rc, ex.line)
 
 def emit_fstr_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast.ExprNode, fuel: CGenFuel) -> str:
     if fuel <= 0:
@@ -1513,7 +1519,7 @@ def emit_map_expr(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, ex: ast
                 en = a.map_entries[st + i]
                 kc = emit_expr(mut g, a, info, en.key, fuel - 1)
                 vc = emit_expr(mut g, a, info, en.val, fuel - 1)
-                _l1 = cg_line(mut g, f"{{ char *__ks = v_to_cstr({kc}); v_map_set({tmp}, __ks, {vc}); free(__ks); }}")
+                _l1 = cg_line(mut g, f"v_index_set({tmp}, {kc}, {vc});")
             i = i + 1
     return tmp
 
@@ -1617,8 +1623,7 @@ def emit_expr_inline(mut g: CGen, a: ast.ProgramArena, info: sema.SemaInfo, eid:
         ic = emit_expr(mut g, a, info, ex.left, fuel - 1)
         tmp = fresh_tmp(mut g, "try")
         _l1 = cg_line(mut g, f"AnimaVal {tmp} = {ic};")
-        _l2 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"Err\") == 0) return {tmp};")
-        _l3 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && strcmp({tmp}.u.var->name, \"None\") == 0) return {tmp};")
+        _l2 = cg_line(mut g, f"if (v_is_variant({tmp}, \"Err\") || v_is_variant({tmp}, \"None\")) return {tmp};")
         _l4 = cg_line(mut g, f"if ({tmp}.kind == VAL_VARIANT && {tmp}.u.var->len >= 1) {tmp} = {tmp}.u.var->fields[0];")
         return tmp
     elif ek == "lambda":

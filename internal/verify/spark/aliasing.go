@@ -230,6 +230,13 @@ func (v *verifier) readonlyNames(params []sema.FuncParamInfo, body any) map[stri
 			return roBelow
 		case *ast.PipeExpr:
 			if c, ok := x.Right.(*ast.CallExpr); ok {
+				// map allocates a fresh list. Scalar results cannot alias the input.
+				_, direct := c.Callee.(*ast.Ident)
+				if v.stageName(c) == "map" && (!direct || v.info.Funcs["map"] == nil) {
+					if lt, ok := v.info.ExprTypes[x].(*sema.ListType); ok && isScalar(lt.Elem) {
+						return roNone
+					}
+				}
 				if fe, ok := c.Callee.(*ast.FieldExpr); ok && fe.Field == "append" {
 					if lt, ok := v.info.ExprTypes[fe.Object].(*sema.ListType); ok {
 						if isScalar(lt.Elem) {

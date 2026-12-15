@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/xiongnemo/anima/internal/native"
@@ -144,6 +145,154 @@ def main() -> int:
 				t.Fatalf("stage2 verify %s missing PASS banner:\n%s", vc.name, string(out))
 			}
 		})
+	}
+
+	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
+	samples["csv_stages"] = csvShadowSource
+	samples["string_order"] = `import std.sort as s
+def main() -> int:
+    xs: list[str] = s.strings(["z", "a", "a"])
+    if len(xs) == 3:
+        print(xs[0] < xs[2], xs[2] > xs[0])
+        print(xs[0] <= xs[1], xs[0] >= xs[1])
+    return 0
+`
+	samples["piped"] = `import std.sort as s
+import std.fp as fp
+import std.regex as re
+import std.compress as z
+import std.bytes as b
+def unpack() -> Result[b.ByteView, str]:
+    data = (b.from_str("abcd") |> z.lz4_compress())?
+    return data |> z.lz4_decompress(4)
+def main() -> int:
+    print([2, 1] |> s.ints())
+    xs = [1, 2]
+    print(s.ints([1, xs |> sum()]))
+    print(s.ints([1, xs |> filter(x => x > 1) |> sum()]))
+    print(s.ints(fp.filter(xs, x => x > 0) |> drop(1) |> take(1) |> map(x => x)))
+    identity = n => n
+    print(s.ints(xs |> map(identity)))
+    print(7 |> identity())
+    cutoff = () => "b"
+    print(["a", "c"] |> filter(x => x > cutoff()))
+    prefix = "b"
+    label = n => prefix + prefix
+    print([1] |> map(prefix => label(prefix)))
+    value = () => 1
+    value = () => "s"
+    print(value() + "!")
+    options: list[Option[int]] = [Some(1), None]
+    print(options |> map(x => Some(x?)))
+    match Some(xs):
+        Some(values) -> print(values |> filter(x => x > 1))
+        None -> print(0)
+    match Ok(xs):
+        Ok(items) -> print(items |> take(1))
+        Err(_) -> print(0)
+    print("a" |> re.find_all("abb", 2))
+    match unpack():
+        Ok(raw) -> print(raw.to_hex())
+        Err(msg) -> print(msg)
+    return 0
+`
+	for _, name := range []string{"csv", "datetime", "decimal", "toml", "regex", "compress"} {
+		doc, err := os.ReadFile(filepath.Join("..", "docs", "stdlib", name+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, _ := strings.Cut(string(doc), "```anima\n")
+		src, _, ok := strings.Cut(rest, "```")
+		if !ok {
+			t.Fatalf("missing %s example", name)
+		}
+		samples[name] = src
+	}
+	for name, src := range samples {
+		t.Run("stage2_stdlib/"+name, func(t *testing.T) {
+			path := filepath.Join(tmpDir, name+".anm")
+			if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cFile := path + ".c"
+			out, err := exec.Command(stage2Bin, "verify-and-emit-c", path, cFile, runtimeHdr).CombinedOutput()
+			if err != nil || !bytes.Contains(out, []byte("ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")) {
+				t.Fatalf("verification failed: %v\n%s", err, out)
+			}
+			bin := path + ".native" + ext
+			if err := native.CompileCFile(cFile, bin); err != nil {
+				t.Fatal(err)
+			}
+			var vmErr, nativeErr bytes.Buffer
+			vmCmd := exec.Command(animaBin, "run", path)
+			vmCmd.Stderr = &vmErr
+			want, err := vmCmd.Output()
+			if err != nil {
+				t.Fatalf("VM: %v\n%s", err, vmErr.String())
+			}
+			nativeCmd := exec.Command(bin)
+			nativeCmd.Stderr = &nativeErr
+			if got, err := nativeCmd.Output(); err != nil || !bytes.Equal(got, want) || !bytes.Equal(nativeErr.Bytes(), vmErr.Bytes()) {
+				t.Fatalf("native: %v\n%s%s\nwant: %s%s", err, got, nativeErr.String(), want, vmErr.String())
+			}
+		})
+	}
+	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	for _, body := range []string{`text.parse_int(x)?`, `abs(text.parse_int(x)?)`, `abs(run_workflow W(text.parse_int(x)?))`} {
+		path := filepath.Join(tmpDir, "lambda_try.anm")
+		src := `import std.strings as text
+workflow W(n: int) -> int:
+    start -> Finish
+    step Finish -> done:
+        return n
+def main() -> int:
+    print(["bad"] |> map(x => ` + body + `) |> sum())
+    return 0
+`
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("must return Result")) {
+			t.Errorf("%s: %v\n%s", body, err, out)
+		}
+	}
+	for _, expr := range []string{`["a"] |> filter(x => True) |> sum()`, `[1] |> map(x => "a") |> sum()`} {
+		path := filepath.Join(tmpDir, "sum.anm")
+		src := "def main() -> int:\n    print(" + expr + ")\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("sum expects list[int]")) {
+			t.Errorf("%s: %v\n%s", expr, err, out)
+		}
+	}
+	for _, expr := range []string{`s.strings(["a", 1])`, `s.ints([1, "a"])`} {
+		path := filepath.Join(tmpDir, "sort.anm")
+		src := "import std.sort as s\ndef main() -> int:\n    print(" + expr + ")\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("mixed list")) {
+			t.Errorf("%s: %v\n%s", expr, err, out)
+		}
+	}
+	for _, tc := range []struct{ args, reason string }{
+		{`{}, "file", 10, timeout_ms=100`, pass},
+		{`{}, "file", 0, timeout_ms=100`, "max_bytes_bounds"},
+		{`{}, "file", 1, timeout_ms=300001`, "timeout_ms_bounds"},
+		{`{}, "file", 1`, "expects 5 arguments"},
+		{`{"x": 1}, "file", 1, timeout_ms=100`, "map[str,str]"},
+		{`{"x": "a", "y": 1}, "file", 1, timeout_ms=100`, "mixed map"},
+	} {
+		path := filepath.Join(tmpDir, "download.anm")
+		src := "import std.requests as r\ndef main() -> int:\n    print({\"result\": \"url\" |> r.download(" + tc.args + ")})\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput()
+		if (err == nil) != (tc.reason == pass) || !bytes.Contains(out, []byte(tc.reason)) {
+			t.Errorf("download(%s): %v\n%s", tc.args, err, out)
+		}
 	}
 
 	// Compile & run every example with Stage 2 and verify exact runtime parity with Go VM.

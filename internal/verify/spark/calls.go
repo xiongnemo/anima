@@ -25,6 +25,26 @@ import (
 //     it is a pipeline stage, which runs before the statement is over
 //     (checkMutCaptures).
 
+func (v *verifier) checkArgumentRanges(call *ast.CallExpr, env *symEnv, scope string) {
+	for _, r := range v.info.ArgRanges[call] {
+		v.checkIntRange(v.evalInt(r.Expr, env, scope, false), r.Expr, env, r.Range, scope+"."+r.Name+"_bounds", scope, r.Expr.GetSpan())
+	}
+}
+
+// Contracts are evaluated without executing statement side effects. Prove
+// call domains before assuming a precondition or using a result refinement.
+func (v *verifier) checkContractRanges(expr ast.Expr, env *symEnv, scope string) {
+	if len(v.info.ArgRanges) == 0 {
+		return
+	}
+	visitExprs(reflect.ValueOf(expr), func(e ast.Expr) bool {
+		if call, ok := e.(*ast.CallExpr); ok {
+			v.checkArgumentRanges(call, env, scope)
+		}
+		return true
+	})
+}
+
 // visitExprs calls fn on every expression under n, outermost first. When fn
 // returns false the expression's own children are skipped.
 func visitExprs(n reflect.Value, fn func(ast.Expr) bool) {

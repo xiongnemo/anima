@@ -1,0 +1,99 @@
+##! Sets backed by maps. `items` returns a sorted snapshot.
+
+entity StringSet:
+    entries: map[str, bool]
+
+## Create a set, ignoring duplicates.
+def strings(values: list[str]) -> StringSet:
+    s = StringSet(entries={})
+    for x in values:
+        s.entries[x] = True
+    return s
+
+## Return True if x was not already present.
+def add(mut s: StringSet, x: str) -> bool:
+    if x in s.entries:
+        return False
+    s.entries[x] = True
+    return True
+
+## Return True if x was removed.
+def remove(mut s: StringSet, x: str) -> bool:
+    return s.entries.delete(x)
+
+def contains(s: StringSet, x: str) -> bool:
+    return x in s.entries
+
+def items(s: StringSet) -> list[str]:
+    return s.entries.keys()
+
+def union(a: StringSet, b: StringSet) -> StringSet:
+    out = StringSet(entries={})
+    for x in a.entries.keys():
+        out.entries[x] = True
+    for x in b.entries.keys():
+        out.entries[x] = True
+    return out
+
+def intersection(a: StringSet, b: StringSet) -> StringSet:
+    out = StringSet(entries={})
+    for x in a.entries.keys():
+        if x in b.entries:
+            out.entries[x] = True
+    return out
+
+def difference(a: StringSet, b: StringSet) -> StringSet:
+    out = StringSet(entries={})
+    for x in a.entries.keys():
+        if not (x in b.entries):
+            out.entries[x] = True
+    return out
+
+entity IntSet:
+    entries: map[int, bool]
+
+## Create a set, ignoring duplicates.
+def ints(values: list[int]) -> IntSet:
+    s = IntSet(entries={})
+    for x in values:
+        s.entries[x] = True
+    return s
+
+## Return True if x was not already present.
+def add_int(mut s: IntSet, x: int) -> bool:
+    if x in s.entries:
+        return False
+    s.entries[x] = True
+    return True
+
+## Return True if x was removed.
+def remove_int(mut s: IntSet, x: int) -> bool:
+    return s.entries.delete(x)
+
+def contains_int(s: IntSet, x: int) -> bool:
+    return x in s.entries
+
+def items_int(s: IntSet) -> list[int]:
+    return s.entries.keys()
+
+def union_int(a: IntSet, b: IntSet) -> IntSet:
+    out = IntSet(entries={})
+    for x in a.entries.keys():
+        out.entries[x] = True
+    for x in b.entries.keys():
+        out.entries[x] = True
+    return out
+
+def intersection_int(a: IntSet, b: IntSet) -> IntSet:
+    out = IntSet(entries={})
+    for x in a.entries.keys():
+        if x in b.entries:
+            out.entries[x] = True
+    return out
+
+def difference_int(a: IntSet, b: IntSet) -> IntSet:
+    out = IntSet(entries={})
+    for x in a.entries.keys():
+        if not (x in b.entries):
+            out.entries[x] = True
+    return out

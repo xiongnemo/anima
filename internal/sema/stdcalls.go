@@ -25,6 +25,7 @@ const (
 	argList        // a list
 	argStrings
 	argInts
+	argHeaders
 	argFn0  // a function of no argument
 	argFn1  // a function of one argument
 	argElem // what the handle keeps: the T of a Channel[T] or of a Mutex
@@ -64,6 +65,9 @@ func (p stdParam) within(lo, hi int64) stdParam {
 // A port is a number of 16 bits; 0 asks the system for a free one.
 func portP() stdParam { return intP("port").within(0, 65535) }
 
+// MaxCompressBytes bounds the uncompressed size of one independent LZ4 block.
+const MaxCompressBytes = 1 << 24
+
 // MaxRecvText is the most bytes one recv_text asks for.
 const MaxRecvText = 1 << 20
 
@@ -85,6 +89,9 @@ func Within(v, lo, hi int64) int64 { return min(max(v, lo), hi) }
 
 // stdSigs is keyed by `std.module.function` and by `handle.method`.
 var stdSigs = map[string]stdSig{
+	"std.sort.ints":    sig(stdParam{name: "items", kind: argInts}),
+	"std.sort.strings": sig(stdParam{name: "items", kind: argStrings}),
+
 	"std.strings.split":       sig(strP("text"), strP("sep")),
 	"std.strings.join":        sig(stdParam{name: "parts", kind: argStrings}, strP("sep")),
 	"std.strings.trim":        sig(strP("text")),
@@ -100,10 +107,13 @@ var stdSigs = map[string]stdSig{
 	"std.socket.connect_tcp":  sig(strP("host"), portP()),
 	"std.socket.bind_udp":     sig(strP("host"), portP()),
 
-	"std.requests.get":     sig(strP("url")).withTimeout(),
-	"std.requests.post":    sig(strP("url"), strP("body")).withTimeout(),
-	"std.requests.Session": sig(intP("pool_size").within(1, MaxWorkers).maybe()),
-	"std.requests.gather":  sig(stdParam{name: "futures", kind: argList}),
+	"std.requests.get_headers":  sig(strP("url"), stdParam{name: "headers", kind: argHeaders}).withTimeout(),
+	"std.requests.post_headers": sig(strP("url"), strP("body"), stdParam{name: "headers", kind: argHeaders}).withTimeout(),
+	"std.requests.download":     sig(strP("url"), stdParam{name: "headers", kind: argHeaders}, strP("path"), intP("max_bytes").within(1, 1<<30)).withTimeout(),
+	"std.requests.get":          sig(strP("url")).withTimeout(),
+	"std.requests.post":         sig(strP("url"), strP("body")).withTimeout(),
+	"std.requests.Session":      sig(intP("pool_size").within(1, MaxWorkers).maybe()),
+	"std.requests.gather":       sig(stdParam{name: "futures", kind: argList}),
 
 	"std.concurrent.ThreadPool":   sig(intP("workers").within(1, MaxWorkers), intP("queue_cap").within(1, MaxQueueCap)),
 	"std.concurrent.Channel":      sig(intP("cap").within(1, MaxQueueCap).maybe()),
@@ -114,12 +124,20 @@ var stdSigs = map[string]stdSig{
 	"std.json.encode": sig(anyP("value")),
 	"std.json.decode": sig(strP("text")),
 
+	"std.regex.fullmatch": sig(strP("pattern"), strP("text")),
+	"std.regex.is_match":  sig(strP("pattern"), strP("text")),
+	"std.regex.search":    sig(strP("pattern"), strP("text")),
+	"std.regex.find_all":  sig(strP("pattern"), strP("text"), intP("limit").within(1, MaxRegexMatches)),
+
 	"std.bytes.from_str": sig(strP("text")),
 	"std.bytes.from_hex": sig(strP("hex")),
 	"std.bytes.u8":       sig(intP("value").within(0, 0xFF)),
 	"std.bytes.u16_be":   sig(intP("value").within(0, 0xFFFF)),
 	"std.bytes.u32_be":   sig(intP("value").within(0, 0xFFFFFFFF)),
 	"std.bytes.random":   sig(intP("n").within(0, MaxRandom)),
+
+	"std.compress.lz4_compress":   sig(viewP("data")),
+	"std.compress.lz4_decompress": sig(viewP("data"), intP("max_bytes").within(0, MaxCompressBytes)),
 
 	"std.crypto.sha256":           sig(strP("text")),
 	"std.crypto.hmac_sha256":      sig(strP("key"), strP("text")),
@@ -144,9 +162,11 @@ var stdSigs = map[string]stdSig{
 	"std.io.read_line": sig(),
 	"std.io.prompt":    sig(strP("text")),
 	"std.io.write":     sig(strP("text")),
+	"std.io.write_err": sig(strP("text")),
 
-	"std.time.now_ms":   sig(),
-	"std.time.sleep_ms": sig(intP("ms").within(0, MaxSleepMs)),
+	"std.time.now_ms":       sig(),
+	"std.time.monotonic_ms": sig(),
+	"std.time.sleep_ms":     sig(intP("ms").within(0, MaxSleepMs)),
 
 	"sock.TcpListener.port":   sig(),
 	"sock.TcpListener.accept": sig().withTimeout(),
@@ -338,6 +358,10 @@ func (c *checker) checkStdArg(a ast.CallArg, at Type, p stdParam, what string, n
 		if at.Kind() != KindList && !unknown {
 			return bad("a list")
 		}
+	case argHeaders:
+		if !c.assignable(&MapType{Key: StrType{}, Val: StrType{}}, at, a.Value) {
+			return bad("a map[str, str]")
+		}
 	case argStrings, argInts:
 		lt, ok := at.(*ListType)
 		if lit, empty := a.Value.(*ast.ListLit); empty && len(lit.Elems) == 0 {
@@ -428,6 +452,8 @@ func formatStdParam(p stdParam) string {
 		ty = "list[str]"
 	case argInts:
 		ty = "list[int]"
+	case argHeaders:
+		ty = "map[str, str]"
 	case argFn0:
 		ty = "fn()"
 	case argFn1:

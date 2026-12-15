@@ -125,6 +125,68 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 	}
 }
 
+func TestMapJoinKeyRepresentation(t *testing.T) {
+	for _, other := range []string{`"b"`, "1", "False"} {
+		p, err := parser.Parse("keys.anm", `def main() -> int:
+    a = {"a": 1}
+    b = {`+other+`: 2}
+    maps = [a, b]
+    m = maps[0]
+    m[`+other+`] = 2
+    print(a.keys())
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (other == `"b"`) {
+			t.Errorf("other key %s: %v", other, err)
+		}
+	}
+}
+
+func TestInferredCallbackAliases(t *testing.T) {
+	for _, groups := range []string{
+		"[[() => 1], [() => 2]]",
+		"{0: [() => 1], 1: [() => 2]}",
+		`[{"x": () => 1}, {"x": () => 2}]`,
+	} {
+		p, err := parser.Parse("fresh.anm", `def main() -> int:
+    groups = `+groups+`
+    return len(groups[0])
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err != nil {
+			t.Errorf("%s: %v", groups, err)
+		}
+	}
+	for _, outer := range []string{"[a, b]", "{0: a, 1: b}", "match Some(1):\n        Some(x) -> a\n        None -> b"} {
+		for _, value := range []string{"1", "0", `"text"`} {
+			alias := "items[0]"
+			if strings.HasPrefix(outer, "match") {
+				alias = "items"
+			}
+			p, err := parser.Parse("alias.anm", `def main() -> int:
+    a = {"x": () => 1}
+    b = {"x": () => `+value+`}
+    items = `+outer+`
+    m = `+alias+`
+    m["x"] = () => `+value+`
+    f = a["x"]
+    return 1 / f()
+`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = Check(p); (err == nil) != (value == "1") {
+				t.Errorf("%s, value %s: %v", outer, value, err)
+			}
+		}
+	}
+}
+
 func TestFreshMappedVariantRange(t *testing.T) {
 	for _, target := range []string{"int", "int[0..4]", "int[2..3]"} {
 		p, err := parser.Parse("mapped.anm", `def narrow() -> Option[int[1..3]]:
@@ -1800,9 +1862,9 @@ func TestSemaMapDeleteAndKeys(t *testing.T) {
 			want: "map.keys expects 0 arguments",
 		},
 		{
-			name: "keys on int map",
-			src:  "def main() -> int:\n    m: map[int, int] = {1: 2}\n    _ = m.keys()\n    return 0\n",
-			want: "keys() is only supported on map[str, V]",
+			name: "integer keys are not strings",
+			src:  "def main() -> list[str]:\n    m: map[int, int] = {1: 2}\n    return m.keys()\n",
+			want: "return type mismatch",
 		},
 		{
 			name: "piped delete with extra arg",

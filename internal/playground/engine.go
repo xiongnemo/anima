@@ -306,9 +306,11 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 		seed = 42
 	}
 	outBuf := &limitedWriter{limit: maxOutputBytes}
+	errBuf := &limitedWriter{limit: maxOutputBytes}
 	machine := vm.NewVM(cp, vm.RunOptions{
 		Seed:   seed,
 		Stdout: outBuf,
+		Stderr: errBuf,
 		Stdin:  strings.NewReader(req.Stdin),
 		Args:   []string{defaultFile},
 	})
@@ -320,7 +322,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 			Stage:       "run",
 			VerifyText:  vbuf.String(),
 			Stdout:      outBuf.String(),
-			Stderr:      fmt.Sprintf("runtime error: %v", err),
+			Stderr:      errBuf.String() + fmt.Sprintf("runtime error: %v", err),
 			Kernels:     kernels,
 			Diagnostics: rep.Diagnostics,
 		}
@@ -332,7 +334,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 			Stage:       "run",
 			VerifyText:  vbuf.String(),
 			Stdout:      outBuf.String(),
-			Stderr:      fmt.Sprintf("main returned %s", val.String()),
+			Stderr:      errBuf.String() + fmt.Sprintf("main returned %s", val.String()),
 			Kernels:     kernels,
 			Diagnostics: rep.Diagnostics,
 		}
@@ -344,7 +346,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 			Stage:       "run",
 			VerifyText:  vbuf.String(),
 			Stdout:      outBuf.String(),
-			Stderr:      fmt.Sprintf("main exited with status %d", val.Int),
+			Stderr:      errBuf.String() + fmt.Sprintf("main exited with status %d", val.Int),
 			Kernels:     kernels,
 			Diagnostics: rep.Diagnostics,
 		}
@@ -356,6 +358,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 		Stage:       "run",
 		VerifyText:  vbuf.String(),
 		Stdout:      outBuf.String(),
+		Stderr:      errBuf.String(),
 		Kernels:     kernels,
 		Diagnostics: rep.Diagnostics,
 	}

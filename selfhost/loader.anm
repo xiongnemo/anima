@@ -154,7 +154,7 @@ def dirname(raw: str) -> str:
         Err(_) -> return "."
 
 def is_std_import(imp_path: str) -> bool:
-    return starts_with(imp_path, "std.") and imp_path != "std.argparse"
+    return starts_with(imp_path, "std.") and not bundled.has_source(imp_path)
 
 def canonical_std_path(imp_path: str) -> str:
     if imp_path == "std.http":
@@ -162,7 +162,7 @@ def canonical_std_path(imp_path: str) -> str:
     return imp_path
 
 def resolve_local_import_path(from_file: str, imp_path: str) -> str:
-    if imp_path == "std.argparse":
+    if bundled.has_source(imp_path):
         return imp_path
     d = dirname(from_file)
     if ends_with(imp_path, ".anm"):
@@ -186,8 +186,8 @@ def resolve_local_import_path(from_file: str, imp_path: str) -> str:
 
 ## The linker and model collectors must inspect the same module text.
 def read_module(path: str) -> Result[str, str]:
-    if path == "std.argparse":
-        return Ok(bundled.argparse_source())
+    if bundled.has_source(path):
+        return bundled.source(path)
     return fs.read_text(path)
 
 def split_dot_once(s: str) -> list[str]:
@@ -995,7 +995,7 @@ def link_program(
     own_syms = collect_exports(prog)
     for d in prog.decls:
         if d.kind != "import" and d.name != "":
-            if mod_path != "std.argparse" or not starts_with(d.name, "_"):
+            if not bundled.has_source(mod_path) or not starts_with(d.name, "_"):
                 st.loaded_exports[f"{mod_path}|{d.name}"] = True
             if d.kind == "type_adt" and d.extra != "":
                 vnames = split_str(d.extra, 44)

@@ -705,6 +705,7 @@ func (v *verifier) verifyFunc(fn *ast.FuncDecl) {
 		}
 	}
 	for _, req := range fn.Requires {
+		v.checkContractRanges(req, env, scope)
 		env.assume(v.evalBool(req, env, scope))
 	}
 	if len(fn.Requires) > 0 {
@@ -713,6 +714,7 @@ func (v *verifier) verifyFunc(fn *ast.FuncDecl) {
 			"vacuous requires: no inputs can satisfy parameter bounds, entity invariants, and requires")
 	}
 	if fn.Decreases != nil {
+		v.checkContractRanges(fn.Decreases, env, scope)
 		v.curDecTerm = v.evalInt(fn.Decreases, env, scope, false)
 	}
 
@@ -737,6 +739,7 @@ func (v *verifier) checkFunctionExitContracts(env *symEnv, scope string, span as
 	v.proveMutInvariants(env, scope, span)
 	// 3. Ensures postconditions
 	for idx, ens := range v.curEnsures {
+		v.checkContractRanges(ens, env, scope)
 		b := v.evalBool(ens, env, scope)
 		v.prove(fmt.Sprintf("%s.ensures_%d", v.curFuncName, idx+1), scope, ens.GetSpan(), env, b)
 	}
@@ -1132,6 +1135,7 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 	case *ast.WhileStmt:
 		// 1. Prove invariant holds at entry
 		for i, inv := range s.Invariants {
+			v.checkContractRanges(inv, env, scope)
 			v.prove(fmt.Sprintf("%s.loop_inv_entry_%d", scope, i+1), scope, inv.GetSpan(), env, v.evalBool(inv, env, scope))
 		}
 		// 2. Inductive step from an arbitrary iteration: only the invariants are known there.
@@ -1148,14 +1152,17 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 
 		var decBefore smt.LinearTerm
 		if s.Decreases != nil {
+			v.checkContractRanges(s.Decreases, stepEnv, scope)
 			decBefore = v.evalInt(s.Decreases, stepEnv, scope, false)
 			v.prove(scope+".loop_decreases_nonneg", scope, s.Decreases.GetSpan(), stepEnv, smt.Ge(decBefore, smt.Const(0)))
 		}
 		if !v.execBlock(s.Body, stepEnv, scope) {
 			for i, inv := range s.Invariants {
+				v.checkContractRanges(inv, stepEnv, scope)
 				v.prove(fmt.Sprintf("%s.loop_inv_step_%d", scope, i+1), scope, inv.GetSpan(), stepEnv, v.evalBool(inv, stepEnv, scope))
 			}
 			if s.Decreases != nil {
+				v.checkContractRanges(s.Decreases, stepEnv, scope)
 				decAfter := v.evalInt(s.Decreases, stepEnv, scope, false)
 				v.prove(scope+".loop_decreases_strict", scope, s.Decreases.GetSpan(), stepEnv, smt.Lt(decAfter, decBefore))
 			}
@@ -1731,10 +1738,7 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 		if te := v.info.TimeoutArgs[e]; te != nil {
 			v.checkIntRange(v.evalInt(te, env, scope, false), te, env, sema.NewIntRange(1, 300_000, ""), scope+".timeout_bounds", scope, te.GetSpan())
 		}
-		// A port is one, and a count of bytes is one the runtime can hold.
-		for _, r := range v.info.ArgRanges[e] {
-			v.checkIntRange(v.evalInt(r.Expr, env, scope, false), r.Expr, env, r.Range, scope+"."+r.Name+"_bounds", scope, r.Expr.GetSpan())
-		}
+		v.checkArgumentRanges(e, env, scope)
 		// A variant is made with its fields in their declared ranges.
 		if v.isVariantConstructor(e) {
 			ty := v.info.LiteralTargets[e]

@@ -767,6 +767,7 @@ func (c *checker) checkProgram() error {
 func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	knownStd := map[string]bool{
 		"std.path":       true,
+		"std.sort":       true,
 		"std.strings":    true,
 		"std.utf8":       true,
 		"std.fp":         true,
@@ -775,7 +776,9 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.requests":   true,
 		"std.http":       true,
 		"std.json":       true,
+		"std.regex":      true,
 		"std.bytes":      true,
+		"std.compress":   true,
 		"std.crypto":     true,
 		"std.fs":         true,
 		"std.cli":        true,
@@ -1388,6 +1391,9 @@ func (c *checker) checkStmt(stmt ast.Stmt, sc *scope) error {
 		if err != nil {
 			return err
 		}
+		if opaque(lty) {
+			return unknownUse(s.Span, "an indexed write to")
+		}
 		ity, err := c.checkExpr(s.Index, sc)
 		if err != nil {
 			return err
@@ -1811,46 +1817,37 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		return &ListType{Elem: NewUnboundedInt()}, nil
 
 	case *ast.ListLit:
-		var elem Type = UnknownType{Empty: true}
 		for _, el := range e.Elems {
-			et, err := c.checkExpr(el, sc)
-			if err != nil {
+			if _, err := c.checkExpr(el, sc); err != nil {
 				return nil, err
 			}
-			// The element type covers every element: the ranges of ints
-			// are joined, as are the arguments of Result and Option.
-			elem = unifyTypes(elem, et)
 		}
 		// On its own a literal is a list of int: a narrower element range
 		// is one it is given where it goes (assignable).
-		elem = widenInt(elem)
+		elem := widenInt(c.joinValues(e.Elems))
 		return &ListType{Elem: elem, Cap: int64(len(e.Elems)), HasCap: false}, nil
 
 	case *ast.MapLit:
-		var kt, vt Type = StrType{}, UnknownType{Empty: true}
+		var kt Type = StrType{}
+		values := make([]ast.Expr, len(e.Entries))
 		for i, ent := range e.Entries {
 			k, err := c.checkExpr(ent.Key, sc)
 			if err != nil {
 				return nil, err
 			}
-			v, err := c.checkExpr(ent.Value, sc)
-			if err != nil {
+			if _, err := c.checkExpr(ent.Value, sc); err != nil {
 				return nil, err
 			}
 			if i > 0 && !isAssignable(kt, k) {
 				return nil, fmt.Errorf("%s: map keys must have one type, got %s and %s", e.Span, kt, k)
 			}
-			kt = k
-			if i == 0 {
-				vt = v
-			} else {
-				vt = unifyTypes(vt, v)
-			}
+			kt = widenInt(k)
+			values[i] = ent.Value
 		}
 		if !isMapKeyType(kt) {
 			return nil, fmt.Errorf("%s: a map key must be str, int or bool, got %s", e.Span, kt)
 		}
-		vt = widenInt(vt)
+		vt := widenInt(c.joinValues(values))
 		return &MapType{Key: kt, Val: vt}, nil
 
 	case *ast.WithExpr:
@@ -2029,8 +2026,8 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		var resTy Type = UnknownType{Empty: true}
-		for _, arm := range e.Arms {
+		values := make([]ast.Expr, len(e.Arms))
+		for i, arm := range e.Arms {
 			armSc := newScope(sc)
 			if err := patternNames(arm.Pattern, newOnce("bindings", "a pattern")); err != nil {
 				return nil, err
@@ -2043,13 +2040,12 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 					return nil, err
 				}
 			}
-			vt, err := c.checkExpr(arm.Value, armSc)
-			if err != nil {
+			if _, err := c.checkExpr(arm.Value, armSc); err != nil {
 				return nil, err
 			}
-			resTy = unifyTypes(resTy, vt)
+			values[i] = arm.Value
 		}
-		return resTy, nil
+		return c.joinValues(values), nil
 
 	case *ast.RunWorkflowExpr:
 		wi, ok := c.info.Workflows[e.Name]
@@ -2560,10 +2556,8 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 				if len(args) != 0 {
 					return nil, fmt.Errorf("%s: map.keys expects 0 arguments, got %d", e.Span, len(args))
 				}
-				if knownType(mt.Key) && mt.Key.Kind() != KindStr {
-					return nil, fmt.Errorf("%s: keys() is only supported on map[str, V], got %s", e.Span, mt)
-				}
-				ret := &ListType{Elem: StrType{}}
+				// Map writes enforce key kind, not integer key refinements.
+				ret := &ListType{Elem: widenInt(mt.Key)}
 				c.info.ExprTypes[e.Callee] = &FuncType{Return: ret}
 				return ret, nil
 			}
@@ -2580,7 +2574,7 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 		}
 		// Enforce std.requests explicit bounded timeout_ms contract!
 		if mt, ok := objTy.(*ModuleType); ok && mt.Path == "std.requests" {
-			if fe.Field == "get" || fe.Field == "post" {
+			if stdSigs["std.requests."+fe.Field].timeout {
 				if err := c.checkRequestsTimeout(e, fe.Field, sc); err != nil {
 					return nil, err
 				}
@@ -2744,6 +2738,19 @@ func (c *checker) checkCallExpr(e *ast.CallExpr, sc *scope) (Type, error) {
 			}
 			if len(e.Args) != len(ft.Params) {
 				return nil, fmt.Errorf("%s: this function takes %s, got %d", e.Span, plural(len(ft.Params), "argument"), len(e.Args))
+			}
+			var ranges []ArgRange
+			for i, arg := range e.Args {
+				want, got := ft.Params[i].Type, c.info.ExprTypes[arg.Value]
+				if !c.assignable(want, got, arg.Value) {
+					return nil, fmt.Errorf("%s: callback argument %d expects %s, got %s", arg.Span, i+1, want, got)
+				}
+				if it, ok := want.(*IntType); ok && it.IsBounded {
+					ranges = append(ranges, ArgRange{Expr: arg.Value, Name: fmt.Sprintf("callback_arg_%d", i+1), Range: it})
+				}
+			}
+			if len(ranges) > 0 {
+				c.info.ArgRanges[e] = ranges
 			}
 		} else if err := c.checkStdCall(e, e.Callee.(*ast.FieldExpr)); err != nil {
 			return nil, err
@@ -3646,9 +3653,7 @@ func (c *checker) foldType(fn ast.Expr, sc *scope, acc, elem Type) (Type, error)
 	return nil, fmt.Errorf("%s: fold callback has no stable return type", fn.GetSpan())
 }
 
-// stageFn checks the function a stage or a standard call is given, a lambda
-// or the name of one, with the types it is called with. ok is false for
-// anything else.
+// stageFn checks a lambda or a typed callback against the stage's inputs.
 func (c *checker) stageFn(fn ast.Expr, sc *scope, params ...Type) (Type, bool, error) {
 	if lam, ok := fn.(*ast.LambdaExpr); ok {
 		if len(lam.Params) != len(params) {
@@ -3670,6 +3675,15 @@ func (c *checker) stageFn(fn ast.Expr, sc *scope, params ...Type) (Type, bool, e
 		}
 		c.info.ExprTypes[fn] = &FuncType{Return: ret}
 		return ret, true, nil
+	}
+	if ft, ok := c.info.ExprTypes[fn].(*FuncType); ok && len(ft.Params) == len(params) {
+		for i, got := range params {
+			want := ft.Params[i].Type
+			if !isAssignable(want, got) || !withinRange(want, got) {
+				return nil, true, fmt.Errorf("%s: callback argument %d expects %s, got %s", fn.GetSpan(), i+1, want, got)
+			}
+		}
+		return ft.Return, true, nil
 	}
 	return nil, false, nil
 }
@@ -3843,7 +3857,9 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		}
 	case "std.requests":
 		switch member {
-		case "get", "post":
+		case "download":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{NewUnboundedInt(), StrType{}})}, nil
+		case "get", "post", "get_headers", "post_headers":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Entities["HttpResponse"], StrType{}})}, nil
 		case "Session":
 			return &FuncType{Return: &HandleType{Name: "req.Session", Protocol: c.info.StdHandles["req.Session"]}}, nil
@@ -3857,17 +3873,41 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "decode":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{UnknownType{}, StrType{}})}, nil
 		}
+	case "std.regex":
+		switch member {
+		case "fullmatch", "is_match":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{BoolType{}, StrType{}})}, nil
+		case "search":
+			match := c.instantiateADT("Option", []Type{StrType{}})
+			return &FuncType{Return: c.instantiateADT("Result", []Type{match, StrType{}})}, nil
+		case "find_all":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&ListType{Elem: StrType{}}, StrType{}})}, nil
+		}
+
 	case "std.bytes":
 		switch member {
 		case "from_str", "from_hex", "u8", "u16_be", "u32_be", "random":
 			return &FuncType{Return: c.info.Types["bytes.ByteView"]}, nil
 		}
+	case "std.compress":
+		switch member {
+		case "lz4_compress", "lz4_decompress":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], StrType{}})}, nil
+		}
+
 	case "std.crypto":
 		switch member {
 		case "sha256", "hmac_sha256":
 			return &FuncType{Return: StrType{}}, nil
 		case "constant_time_eq":
 			return &FuncType{Return: BoolType{}}, nil
+		}
+	case "std.sort":
+		switch member {
+		case "ints":
+			return &FuncType{Return: &ListType{Elem: intTy}}, nil
+		case "strings":
+			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
 		}
 	case "std.path":
 		switch member {
@@ -3920,12 +3960,12 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		switch member {
 		case "read_line", "prompt":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
-		case "write":
+		case "write", "write_err":
 			return &FuncType{Return: VoidType{}}, nil
 		}
 	case "std.time":
 		switch member {
-		case "now_ms":
+		case "now_ms", "monotonic_ms":
 			return &FuncType{Return: NewIntRange(0, math.MaxInt64, "")}, nil
 		case "sleep_ms":
 			return &FuncType{Return: VoidType{}}, nil
@@ -4178,6 +4218,9 @@ func sameParams(x, y *FuncType) bool {
 // by one name and as a list of int by another, a write through the second
 // breaks what the first relies on, so the two ranges have to be the same.
 func sameElemRange(expected, actual Type) bool {
+	if untyped(expected) && knownType(actual) {
+		return false
+	}
 	// A mutable slot can replace the entire variant, including its payload.
 	if e, ok := expected.(*ADTType); ok {
 		if a, ok := actual.(*ADTType); ok {
@@ -4430,6 +4473,24 @@ func (c *checker) assignable(expected, actual Type, expr ast.Expr) bool {
 	return isAssignable(expected, actual)
 }
 
+// Infer one target before checking its alternatives. Fresh literals take
+// that target recursively; an existing mutable slot cannot be widened.
+func (c *checker) joinValues(values []ast.Expr) Type {
+	var joined Type = UnknownType{Empty: true}
+	for _, value := range values {
+		joined = unifyTypes(joined, c.info.ExprTypes[value])
+	}
+	if len(values) > 1 && keepsType(joined) {
+		for _, value := range values {
+			actual := c.info.ExprTypes[value]
+			if !sameWhole(joined, actual) && !c.assignable(joined, actual, value) {
+				return UnknownType{}
+			}
+		}
+	}
+	return joined
+}
+
 func unifyTypes(a, b Type) Type {
 	// One of the two may be of unknown type, so the value is.
 	for _, t := range []Type{a, b} {
@@ -4447,6 +4508,11 @@ func unifyTypes(a, b Type) Type {
 		return UnknownType{}
 	}
 	switch x := a.(type) {
+	case *FuncType:
+		if joined, ok := callbackResult(x, b); ok {
+			return joined
+		}
+		return UnknownType{}
 	case *IntType:
 		// The smallest range that holds the values of both.
 		y, ok := b.(*IntType)
@@ -4468,7 +4534,13 @@ func unifyTypes(a, b Type) Type {
 		}
 	case *MapType:
 		if y, ok := b.(*MapType); ok {
-			return &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
+			// Key snapshots decode all keys using a single representation.
+			// A map with an unknown key kind cannot safely be written to.
+			key := widenInt(x.Key)
+			if !sameWhole(key, widenInt(y.Key)) {
+				return UnknownType{}
+			}
+			return &MapType{Key: key, Val: unifyTypes(x.Val, y.Val)}
 		}
 	}
 	if aa, ok := a.(*ADTType); ok {

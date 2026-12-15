@@ -458,7 +458,12 @@ See [docs/protocols.md](protocols.md).
 | `std.fp` (prelude) | `map`, `filter`, `fold`, `take`, `drop`, `any`, `all`, `sum`, `count`, `reverse`, `unwrap_or`, `and_then`, `len`, `str`, `abs`, `min`, `max`, `print`, `assert` |
 | `std.concurrent` | `ThreadPool`, `Future[T]`, `Mutex[T]` (`with_lock`), `parallel_map` |
 | `std.socket` | `TcpListener`, `TcpStream` (`send_text`, `recv_text`, `send_bytes`, `recv_bytes`), `UdpSocket` (`send_to`, `recv_from`) |
-| `std.requests` | HTTP/HTTPS client (`get`, `post`, `request`) |
+| `std.requests` | HTTP/HTTPS client (`get`, `post`, `get_headers`, `post_headers`, `download`, `Session`, `gather`) |
+| `std.sort`, `std.set`, `std.deque` | Sorted copies, sets and double-ended queues of strings or integers |
+| `std.context`, `std.log` | Cooperative cancellation and JSON lines on stderr |
+| `std.decimal`, `std.datetime` | Fixed-point arithmetic, RFC 3339 and selected time zones |
+| `std.csv`, `std.toml` | Rectangular tables and a TOML configuration subset |
+| `std.regex`, `std.compress` | Bounded UTF-8 matching and raw LZ4 blocks |
 | `std.json` | `encode`, `decode` (validates entity invariants & `rel` multiplicities on decode) |
 | `std.bytes` | Immutable `ByteView` (`from_str`, `u16_be`, `u32_be`, `concat`, `slice`, `read_u8`, `read_u16_be`, `read_u32_be`, `to_hex`, `to_base64`) |
 | `std.crypto` | `sha1`, `sha256`, `hmac_sha256`, `random_bytes` |
@@ -467,7 +472,7 @@ See [docs/protocols.md](protocols.md).
 | `std.cli` | `args()`, `env_get(name)`, `parse_int(text)` |
 | [`std.argparse`](stdlib.md#stdargparse) | `parse`, `parse_args`, `usage`, flags, string and integer options, positional arguments |
 | `std.io` | `read_line()`, `prompt(text)`, `write(text)` |
-| `std.time` | `now_ms()`, `sleep_ms(ms)` |
+| `std.time` | `now_ms()`, `monotonic_ms()`, `sleep_ms(ms)` |
 
 Run `anima stdlib` or see [docs/stdlib.md](stdlib.md) for every function signature and argument rule.
 

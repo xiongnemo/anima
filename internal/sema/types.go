@@ -376,9 +376,8 @@ type ProgramInfo struct {
 	// TimeoutArgs: the timeout_ms argument of a call that blocks on the
 	// network, which the kernel proves in 1..300_000.
 	TimeoutArgs map[*ast.CallExpr]ast.Expr
-	// ArgRanges: the arguments of a standard call that the runtime takes
-	// for a number of a few bits (a port, a count of bytes), which the
-	// kernel proves in their range.
+	// ArgRanges: bounded integer arguments to callbacks and standard calls
+	// (a port, a count of bytes) that the kernel must prove in range.
 	ArgRanges map[*ast.CallExpr][]ArgRange
 	// SyntheticLenCalls marks compiler-synthesized len(rel) calls for relation
 	// multiplicity invariants so an entity field named "len" never shadows them.

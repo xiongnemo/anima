@@ -93,6 +93,38 @@ def main() -> int:
 	}
 }
 
+func TestStdlibDownloadAndDecimalSignatures(t *testing.T) {
+	tc, cleanup := newTestServer(t)
+	defer cleanup()
+	tc.call("initialize", map[string]any{})
+	uri := PathToURI(filepath.Join(t.TempDir(), "app.anm"))
+	src := `import std.requests as req
+import std.decimal as dec
+def main() -> int:
+    print(req.download("url", {}, "file", 32, timeout_ms=50))
+    print(dec.parse("1.20", 2))
+    return 0
+`
+	tc.notify("textDocument/didOpen", DidOpenTextDocumentParams{TextDocument: TextDocumentItem{URI: uri, Version: 1, Text: src}})
+	if got := tc.readDiagnostics().Diagnostics; len(got) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", got)
+	}
+	for _, test := range []struct {
+		line         int
+		prefix, want string
+	}{
+		{3, `    print(req.download("url", `, "headers: map[str, str]"},
+		{4, `    print(dec.parse("1.20", `, "scale: int"},
+	} {
+		p := TextDocumentPositionParams{TextDocument: TextDocumentIdentifier{URI: uri}, Position: Position{Line: test.line, Character: len(test.prefix)}}
+		var sig SignatureHelp
+		decodeResult(t, tc.call("textDocument/signatureHelp", p).Result, &sig)
+		if len(sig.Signatures) != 1 || sig.ActiveParameter != 1 || !strings.Contains(sig.Signatures[0].Label, test.want) {
+			t.Errorf("wanted %s, got %+v", test.want, sig)
+		}
+	}
+}
+
 func TestLSPFullCapabilities(t *testing.T) {
 	tc, cleanup := newTestServer(t)
 	defer cleanup()

@@ -35,6 +35,29 @@ func verifySrc(t *testing.T, src string) *Report {
 	return Verify(info)
 }
 
+func TestCallbackArgumentBounds(t *testing.T) {
+	for _, clause := range []string{"requires", "ensures"} {
+		src := `def use(f: fn(int[0..10]) -> int[1..1]) -> int:
+    ` + clause + `: f(3) == 1
+    return 1
+`
+		if !verifySrc(t, src).OK() || verifySrc(t, strings.Replace(src, "f(3)", "f(11)", 1)).OK() {
+			t.Errorf("%s: expected only the in-range callback call to verify", clause)
+		}
+	}
+	for _, call := range []string{"f(n)", "n |> f", "n |> f()"} {
+		src := `def use(f: fn(int[0..10]) -> int) -> int:
+    n = 3
+    return ` + call + "\n"
+		if !verifySrc(t, src).OK() {
+			t.Errorf("%s: expected proof for n = 3", call)
+		}
+		if verifySrc(t, strings.Replace(src, "n = 3", "n = 11", 1)).OK() {
+			t.Errorf("%s: accepted n = 11", call)
+		}
+	}
+}
+
 func TestFoldCallbackAccumulator(t *testing.T) {
 	const src = `def main() -> int:
     f = [1, 2] |> fold(() => 1, (acc, x) => () => (0 / acc()))
@@ -1824,12 +1847,27 @@ func TestSPARKWriteThroughAnAliasForgetsFacts(t *testing.T) {
 	}
 }
 
+func TestUserMapMayReturnReadonlyInput(t *testing.T) {
+	src := `def map(xs: list[int], arg: int) -> list[int]:
+    return xs
+def change(xs: list[int]) -> int:
+    ys = xs |> map(1)
+    if len(ys) > 0:
+        ys[0] = 2
+    return 0
+`
+	if failed := strings.Join(failedVCs(verifySrc(t, src)), "\n"); !strings.Contains(failed, "readonly_ys") {
+		t.Fatalf("expected readonly_ys, got %s", failed)
+	}
+}
+
 // What a function received without mut cannot be written through another name.
 func TestSPARKReadonlyParameterThroughAnotherName(t *testing.T) {
 	bodies := map[string]string{
 		"second name":     "readonly_c\x00    c = a\n    c.x = 0\n    return 0",
 		"loop variable":   "readonly_r\x00    for r in rows:\n        r.x = 0\n    return 0",
 		"element":         "readonly_r\x00    if len(rows) > 0:\n        r = rows[0]\n        r.x = 0\n    return 0",
+		"mapped element":  "readonly_r\x00    copy = rows |> map(p => p)\n    for r in copy:\n        r.x = 0\n    return 0",
 		"matched payload": "readonly_v\x00    match o:\n        Some(v) ->\n            v.x = 0\n            return 0\n        None -> return 0",
 		"mut argument":    "readonly_c\x00    c = a\n    return zero(mut c)",
 		"through a field": "readonly_c\x00    c = h.inner\n    c.x = 0\n    return 0",

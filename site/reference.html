@@ -366,13 +366,16 @@ model FileSystem:  # Alloy-style bounded relational model
             <tr><td><code>std.fp</code> (prelude)</td><td><code>map</code>, <code>filter</code>, <code>fold</code>, <code>sum</code>, <code>zip</code>, <code>take</code>, <code>drop</code>, <code>find</code>, <code>any</code>, <code>all</code>, <code>flat_map</code>, <code>filter_ok</code>, <code>unwrap_or</code>, <code>and_then</code>, <code>abs</code>, <code>min</code>, <code>max</code>, <code>str</code>, <code>len</code>, <code>assert</code>, <code>print</code></td></tr>
             <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>, <code>Channel</code>, <code>Mutex</code> (<code>with_lock</code>), <code>Semaphore</code>, <code>Future</code>, <code>parallel_map</code></td></tr>
             <tr><td><code>std.socket</code></td><td><code>listen_tcp</code>, <code>connect_tcp</code>, <code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>, <code>bind_udp</code>, <code>send_to</code>/<code>recv_from</code></td></tr>
-            <tr><td><code>std.requests</code></td><td>HTTP/HTTPS client (<code>get</code>, <code>post</code>, <code>Session</code>, <code>get_async</code>, <code>gather</code>)</td></tr>
+            <tr><td><a href="./stdlib.html#requests">std.requests</a></td><td>HTTP/HTTPS client (<code>get</code>, <code>post</code>, <code>Session</code>, <code>get_async</code>, <code>gather</code>, <code>download</code>)</td></tr>
             <tr><td><code>std.json</code></td><td><code>encode</code>, <code>decode</code>, <code>decode[Entity]</code> (checks entity invariants &amp; <code>rel</code> bounds)</td></tr>
             <tr><td><code>std.bytes</code></td><td>Immutable <code>ByteView</code> (<code>from_str</code>, <code>from_hex</code>, <code>u8</code>/<code>u16_be</code>/<code>u32_be</code>, <code>random</code>, <code>concat</code>, <code>slice</code>, <code>read_u8</code>/<code>u16_be</code>/<code>u32_be</code>, <code>to_hex</code>, <code>to_str</code>)</td></tr>
             <tr><td><code>std.crypto</code></td><td><code>sha256</code>, <code>hmac_sha256</code>, <code>constant_time_eq</code></td></tr>
             <tr><td><a href="./stdlib.html#fs">std.fs, std.path</a></td><td>Text and binary streams, atomic writes, sync, directories and slash paths</td></tr>
+            <tr><td><a href="./stdlib.html#collections">std.sort, std.set, std.deque</a></td><td>Sorting, sets and deques</td></tr>
+            <tr><td><a href="./stdlib.html#context">std.context, std.log</a></td><td>Cancellation and logging</td></tr>
+            <tr><td><a href="./stdlib.html#data">std.decimal, std.csv, std.toml, std.datetime, std.regex, std.compress</a></td><td>Data formats, dates and matching</td></tr>
             <tr><td><a href="./stdlib.html#strings">std.strings, std.utf8</a></td><td>Split, join, trim, search, ASCII case, integer parsing, strict UTF-8</td></tr>
-            <tr><td><code>std.cli</code>, <code>std.time</code></td><td><code>cli.args()</code>, <code>cli.env_get(name)</code>, <code>cli.parse_int(text)</code>, <code>time.now_ms()</code>, <code>time.sleep_ms(ms)</code></td></tr>
+            <tr><td><code>std.cli</code>, <code>std.time</code></td><td><code>cli.args()</code>, <code>cli.env_get(name)</code>, <code>cli.parse_int(text)</code>, <code>time.now_ms()</code>, <code>time.monotonic_ms()</code>, <code>time.sleep_ms(ms)</code></td></tr>
             <tr><td><a href="./stdlib.html#argparse"><code>std.argparse</code></a></td><td><code>parse</code>, <code>parse_args</code>, <code>usage</code>: flags, options, positionals and automatic help</td></tr>
           </tbody>
         </table>

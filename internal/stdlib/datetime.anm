@@ -1,0 +1,357 @@
+##! Gregorian dates with explicit offsets. Unix time counts seconds since 1970-01-01T00:00:00Z.
+
+import std.bytes as _dt_bytes
+import std.strings as _dt_strings
+
+## Local civil time. Positive offsets are east of UTC.
+entity DateTime:
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+    nanosecond: int
+    offset_minutes: int
+
+def is_leap_year(year: int) -> bool:
+    return year >= 1 and year <= 9999 and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+
+## Returns zero for an unsupported year or month.
+def days_in_month(year: int, month: int) -> int[0..31]:
+    if year < 1 or year > 9999 or month < 1 or month > 12:
+        return 0
+    if month == 2:
+        if is_leap_year(year):
+            return 29
+        return 28
+    if month == 4 or month == 6 or month == 9 or month == 11:
+        return 30
+    return 31
+
+def valid_date(year: int, month: int, day: int) -> bool:
+    return day >= 1 and day <= days_in_month(year, month)
+
+## Construct and check every field, including the day of the month.
+def make(year: int, month: int, day: int, hour: int, minute: int, second: int, nanosecond: int, offset_minutes: int) -> Result[DateTime, str]:
+    d = DateTime(year=year, month=month, day=day, hour=hour, minute=minute, second=second, nanosecond=nanosecond, offset_minutes=offset_minutes)
+    _ = to_unix(d)?
+    return Ok(d)
+
+# Count days from Monday 0001-01-01. 1970-01-01 is day 719162.
+def _year_start(year: int[1..10_000]) -> int:
+    y = year - 1
+    fourths = y / 4
+    centuries = y / 100
+    cycles = y / 400
+    if fourths < 0 or fourths > 2499 or centuries < 0 or centuries > 99 or cycles < 0 or cycles > 24:
+        return -1
+    return y * 365 + fourths - centuries + cycles
+
+def _ordinal(year: int, month: int, day: int) -> Result[int, str]:
+    if year < 1 or year > 9999 or month < 1 or month > 12 or day < 1 or day > 31 or day > days_in_month(year, month):
+        return Err("invalid Gregorian date")
+    days = _year_start(year)
+    for m in 1..month:
+        if days < 0 or days > 3_652_058:
+            return Err("date out of range")
+        length = days_in_month(year, m)
+        if length < 28 or length > 31:
+            return Err("invalid Gregorian date")
+        days += length
+    if days < 0 or days > 3_652_058:
+        return Err("date out of range")
+    return Ok(days + day - 1)
+
+## ISO weekday, Monday = 1 through Sunday = 7.
+def weekday(year: int, month: int, day: int) -> Result[int, str]:
+    days = _ordinal(year, month, day)?
+    index = days % 7
+    if index < 0 or index > 6:
+        return Err("date out of range")
+    return Ok(index + 1)
+
+def _unix_seconds(days: int[0..3_652_058], clock: int[-86_340..172_739]) -> int:
+    return (days - 719_162) * 86_400 + clock
+
+## Whole Unix seconds, rounding down for subsecond instants.
+def to_unix(d: DateTime) -> Result[int, str]:
+    days = _ordinal(d.year, d.month, d.day)?
+    if d.nanosecond < 0 or d.nanosecond > 999_999_999:
+        return Err("invalid nanosecond")
+    if days < 0 or days > 3_652_058:
+        return Err("date out of range")
+    if d.hour < 0 or d.hour > 23 or d.minute < 0 or d.minute > 59 or d.second < 0 or d.second > 59:
+        return Err("invalid clock time")
+    if d.offset_minutes < -1439 or d.offset_minutes > 1439:
+        return Err("invalid UTC offset")
+    return Ok(_unix_seconds(days, d.hour * 3600 + (d.minute - d.offset_minutes) * 60 + d.second))
+
+## Whole Unix milliseconds, rounding down.
+def to_unix_ms(d: DateTime) -> Result[int, str]:
+    seconds = to_unix(d)?
+    # Scale days and the signed remainder separately so both products
+    # fit the standalone verifier's bounded multiplication model.
+    days = seconds / 86_400
+    rest = seconds % 86_400
+    if days < -719_163 or days > 2_932_897 or rest < -86_399 or rest > 86_399:
+        return Err("date out of range")
+    ms = d.nanosecond / 1_000_000
+    if ms < 0 or ms > 999:
+        return Err("invalid millisecond")
+    return Ok(days * 86_400_000 + rest * 1000 + ms)
+
+def _local_seconds(seconds: int[-62_135_683_200..253_402_387_200], offset: int[-1439..1439]) -> int:
+    return seconds + offset * 60 + 62_135_596_800
+
+# The calendar spans 3,652,059 days (315,537,897,600 seconds) and the
+# epoch is 62,135,596,800 seconds after 0001-01-01. First allow one extra
+# day at each end for offsets, then check the exact shifted local time.
+# Shifting before division also handles negative Unix times.
+def _from_unix(seconds: int, ns: int, offset: int) -> Result[DateTime, str]:
+    if offset < -1439 or offset > 1439:
+        return Err("invalid UTC offset")
+    if seconds < -62_135_683_200 or seconds >= 253_402_387_200:
+        return Err("date out of range")
+    local = _local_seconds(seconds, offset)
+    if local < 0 or local >= 315_537_897_600:
+        return Err("date out of range")
+    days = local / 86_400
+    clock = local % 86_400
+    # Each Gregorian 400-year cycle has 146097 days. Estimate the year
+    # using its mean length, then correct at a nearby January boundary.
+    if days < 0 or days > 3_652_058:
+        return Err("date out of range")
+    estimate = days * 400 / 146_097
+    if estimate < 0 or estimate >= 9999:
+        return Err("date out of range")
+    year = estimate + 1
+    if days < _year_start(year):
+        year -= 1
+    elif days >= _year_start(year + 1):
+        year += 1
+    if year < 1 or year > 9999:
+        return Err("date out of range")
+    first = _year_start(year)
+    if first < 0 or first > 3_652_058:
+        return Err("date out of range")
+    remaining = days - first
+    for month in 1..13:
+        length = days_in_month(year, month)
+        if remaining < 0 or remaining > 365 or length < 28 or length > 31:
+            return Err("date out of range")
+        if remaining < length:
+            return make(year, month, remaining + 1, clock / 3600, clock / 60 % 60, clock % 60, ns, offset)
+        remaining -= length
+    return Err("date out of range")
+
+def from_unix(seconds: int, offset_minutes: int) -> Result[DateTime, str]:
+    return _from_unix(seconds, 0, offset_minutes)
+
+def from_unix_ms(ms: int, offset_minutes: int) -> Result[DateTime, str]:
+    if ms < -62_135_683_200_000 or ms >= 253_402_387_200_000:
+        return Err("date out of range")
+    # Shift by the same lower bound as _from_unix, including the extra day.
+    shifted = ms + 62_135_683_200_000
+    fraction = shifted % 1000
+    if fraction < 0 or fraction > 999:
+        return Err("invalid millisecond")
+    whole = shifted / 1000
+    if whole < 0 or whole >= 315_538_070_400:
+        return Err("date out of range")
+    return _from_unix(whole - 62_135_683_200, fraction * 1_000_000, offset_minutes)
+
+## Preserve the instant, including the fractional second, at another offset.
+def at_offset(d: DateTime, offset_minutes: int) -> Result[DateTime, str]:
+    seconds = to_unix(d)?
+    return _from_unix(seconds, d.nanosecond, offset_minutes)
+
+# Every field is ASCII decimal. In particular a leading sign is not a digit.
+def _digits(v: _dt_bytes.ByteView, start: int, end: int) -> Result[int, str]:
+    if start < 0 or start >= end or end > v.len():
+        return Err("invalid RFC3339 field")
+    for i in start..end:
+        b = v.read_u8(i)
+        if b < 48 or b > 57:
+            return Err("expected RFC3339 digits")
+    text = v.slice(start, end).to_str()?
+    return _dt_strings.parse_int(text)
+
+def _parse_offset(v: _dt_bytes.ByteView, start: int) -> Result[int, str]:
+    if start < 19 or start > 29 or start + 6 != v.len():
+        return Err("expected RFC3339 offset")
+    sign = v.read_u8(start)
+    if (sign != 43 and sign != 45) or v.read_u8(start + 3) != 58:
+        return Err("expected RFC3339 offset")
+    hours = _digits(v, start + 1, start + 3)?
+    minutes = _digits(v, start + 4, start + 6)?
+    if hours < 0 or hours > 23 or minutes < 0 or minutes > 59:
+        return Err("invalid UTC offset")
+    offset = hours * 60 + minutes
+    if sign == 45:
+        if offset == 0:
+            return Err("unknown UTC offset")
+        return Ok(-offset)
+    return Ok(offset)
+
+def _parse_fraction(v: _dt_bytes.ByteView, end: int) -> Result[int, str]:
+    if end == 19:
+        return Ok(0)
+    if end < 21 or end > 29 or end > v.len() or v.read_u8(19) != 46:
+        return Err("invalid RFC3339 fraction")
+    ns = _digits(v, 20, end)?
+    for i in end..29:
+        if ns < 0 or ns > 99_999_999:
+            return Err("invalid RFC3339 fraction")
+        ns = ns * 10
+    return Ok(ns)
+
+## Parse YYYY-MM-DDThh:mm:ss[.fffffffff] followed by Z or a known ±hh:mm.
+def parse_rfc3339(text: str) -> Result[DateTime, str]:
+    v = _dt_bytes.from_str(text)
+    n = v.len()
+    if n < 20 or n > 35:
+        return Err("invalid RFC3339 length")
+    sep = v.read_u8(10)
+    if v.read_u8(4) != 45 or v.read_u8(7) != 45 or (sep != 84 and sep != 116) or v.read_u8(13) != 58 or v.read_u8(16) != 58:
+        return Err("invalid RFC3339 punctuation")
+    year = _digits(v, 0, 4)?
+    month = _digits(v, 5, 7)?
+    day = _digits(v, 8, 10)?
+    hour = _digits(v, 11, 13)?
+    minute = _digits(v, 14, 16)?
+    second = _digits(v, 17, 19)?
+    last = v.read_u8(n - 1)
+    end = n - 1
+    offset = 0
+    if last != 90 and last != 122:
+        end = n - 6
+        offset = _parse_offset(v, end)?
+    ns = _parse_fraction(v, end)?
+    return make(year, month, day, hour, minute, second, ns, offset)
+
+def _two(n: int) -> str:
+    if n < 10:
+        return f"0{n}"
+    return str(n)
+
+def _fraction(ns: int) -> Result[str, str]:
+    if ns == 0:
+        return Ok("")
+    if ns < 0 or ns > 999_999_999:
+        return Err("invalid nanosecond")
+    # A leading 1 pads the decimal fraction to nine digits.
+    digits = _dt_bytes.from_str(str(1_000_000_000 + ns))
+    n = digits.len()
+    end = 1
+    for i in 1..n:
+        if digits.read_u8(i) != 48 and i < 10:
+            end = i + 1
+    if end < 1 or end > n:
+        return Err("invalid nanosecond")
+    text = digits.slice(1, end).to_str()?
+    return Ok(f".{text}")
+
+## Canonical RFC3339 with Z for UTC and no trailing fractional zeros.
+def format_rfc3339(d: DateTime) -> Result[str, str]:
+    _ = to_unix(d)?
+    year = f"{_two(d.year / 100)}{_two(d.year % 100)}"
+    date = f"{year}-{_two(d.month)}-{_two(d.day)}"
+    clock = f"{_two(d.hour)}:{_two(d.minute)}:{_two(d.second)}"
+    fraction = _fraction(d.nanosecond)?
+    zone = "Z"
+    offset = d.offset_minutes
+    if offset < -1439 or offset > 1439:
+        return Err("invalid UTC offset")
+    if offset != 0:
+        sign = "+"
+        if offset < 0:
+            sign = "-"
+        magnitude = abs(offset)
+        zone = f"{sign}{_two(magnitude / 60)}:{_two(magnitude % 60)}"
+    return Ok(f"{date}T{clock}{fraction}{zone}")
+
+# Transition on the first Sunday on or after 'earliest'. The clock and
+# offset arguments describe the time just before the change takes effect.
+def _sunday(year: int, month: int, earliest: int, hour: int, offset: int) -> Result[int, str]:
+    wd = weekday(year, month, earliest)?
+    if wd < 1 or wd > 7 or earliest < 1 or earliest > 25:
+        return Err("invalid transition")
+    day = earliest + 7 - wd
+    transition = make(year, month, day, hour, 0, 0, 0, offset)?
+    return to_unix(transition)
+
+def _us_offset(seconds: int, year: int, standard: int[-480..-300]) -> Result[int, str]:
+    start = _sunday(year, 3, 8, 2, standard)?
+    end = _sunday(year, 11, 1, 2, standard + 60)?
+    if seconds >= start and seconds < end:
+        return Ok(standard + 60)
+    return Ok(standard)
+
+def _eu_offset(seconds: int, year: int, standard: int[0..120]) -> Result[int, str]:
+    start = _sunday(year, 3, 25, 1, 0)?
+    end = _sunday(year, 10, 25, 1, 0)?
+    if seconds >= start and seconds < end:
+        return Ok(standard + 60)
+    return Ok(standard)
+
+# In the southern hemisphere the summer interval straddles January.
+def _southern_offset(seconds: int, year: int, standard: int[570..720], month: int, earliest: int) -> Result[int, str]:
+    start = _sunday(year, month, earliest, 2, standard)?
+    end = _sunday(year, 4, 1, 3, standard + 60)?
+    if seconds >= start or seconds < end:
+        return Ok(standard + 60)
+    return Ok(standard)
+
+## Return minutes east of UTC for an instant. The supported region names
+## follow fixed modern rules for UTC years 2010 through 2035 inclusive.
+def zone_offset(seconds: int, zone: str) -> Result[int, str]:
+    if zone == "UTC" or zone == "Etc/UTC":
+        return Ok(0)
+    # 2010-01-01T00:00:00Z through 2036-01-01T00:00:00Z (exclusive).
+    if seconds < 1_262_304_000 or seconds >= 2_082_758_400:
+        return Err("named zone outside 2010..2035")
+    if zone == "Asia/Shanghai" or zone == "Asia/Hong_Kong" or zone == "Asia/Singapore" or zone == "Australia/Perth":
+        return Ok(480)
+    if zone == "Asia/Tokyo" or zone == "Asia/Seoul":
+        return Ok(540)
+    if zone == "Asia/Kolkata":
+        return Ok(330)
+    if zone == "Asia/Kathmandu":
+        return Ok(345)
+    if zone == "Asia/Dubai":
+        return Ok(240)
+    if zone == "Australia/Brisbane":
+        return Ok(600)
+    if zone == "America/Phoenix":
+        return Ok(-420)
+    if zone == "Pacific/Honolulu":
+        return Ok(-600)
+    utc = from_unix(seconds, 0)?
+    if zone == "America/New_York" or zone == "America/Toronto":
+        return _us_offset(seconds, utc.year, -300)
+    if zone == "America/Chicago":
+        return _us_offset(seconds, utc.year, -360)
+    if zone == "America/Denver":
+        return _us_offset(seconds, utc.year, -420)
+    if zone == "America/Los_Angeles":
+        return _us_offset(seconds, utc.year, -480)
+    if zone == "Europe/London" or zone == "Europe/Dublin":
+        return _eu_offset(seconds, utc.year, 0)
+    if zone == "Europe/Berlin" or zone == "Europe/Paris" or zone == "Europe/Rome" or zone == "Europe/Madrid":
+        return _eu_offset(seconds, utc.year, 60)
+    if zone == "Europe/Athens" or zone == "Europe/Helsinki":
+        return _eu_offset(seconds, utc.year, 120)
+    if zone == "Australia/Sydney" or zone == "Australia/Melbourne":
+        return _southern_offset(seconds, utc.year, 600, 10, 1)
+    if zone == "Australia/Adelaide":
+        return _southern_offset(seconds, utc.year, 570, 10, 1)
+    if zone == "Pacific/Auckland":
+        return _southern_offset(seconds, utc.year, 720, 9, 24)
+    return Err("unsupported time zone")
+
+## Convert an instant to local civil time without consulting the host.
+def in_zone(d: DateTime, zone: str) -> Result[DateTime, str]:
+    seconds = to_unix(d)?
+    offset = zone_offset(seconds, zone)?
+    return _from_unix(seconds, d.nanosecond, offset)
