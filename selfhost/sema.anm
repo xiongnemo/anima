@@ -320,7 +320,9 @@ def resolve_type_node(a: ast.ProgramArena, info: SemaInfo, tid: int, fuel: SemaF
                     acc = f"{acc}{arg_ty}"
             i = i + 1
         if tn.kind == "func":
-            rty = resolve_type_node(a, info, tn.ret, fuel - 1)
+            rty = "void"
+            if tn.ret >= 0:
+                rty = resolve_type_node(a, info, tn.ret, fuel - 1)
             if ln > 0:
                 acc = f"{acc},"
             acc = f"{acc}{rty}"

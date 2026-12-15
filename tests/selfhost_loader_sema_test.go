@@ -179,6 +179,7 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"typed_pipe_nested", "def use(f: fn(Result[int, str]) -> int, n: Result[int, str]) -> int:\n    return n |> f\n"},
 		{"typed_map", "def use(f: fn(int) -> str) -> list[str]:\n    return [1] |> map(f)\n"},
 		{"callback_alias", "def main() -> int:\n    f = () => 7\n    g = f\n    return g()\n"},
+		{"void_callback", "def use(f: fn(int)):\n    f(1)\ndef apply(g: fn(int) -> void):\n    use(g)\n"},
 		{"map_workflow_try", `workflow W(n: int) -> Result[int, str]:
     start -> Finish
     step Finish -> done:
