@@ -861,8 +861,12 @@ def check_expr(
                         elem_ty = et
                     elif not types_compatible(elem_ty, et):
                         _ = add_err(mut info, ex.line, f"mixed list elements: {elem_ty} and {et}")
-                    elif str_starts_with(elem_ty, "fn->[") and str_starts_with(et, "fn->["):
-                        elem_ty = join_callbacks(elem_ty, et)
+                    elif elem_ty != et and (str_starts_with(elem_ty, "fn->[") or str_starts_with(elem_ty, "Option[") or str_starts_with(elem_ty, "Result[")):
+                        joined = join_callback_parts(elem_ty, et, 128)
+                        if joined != "":
+                            elem_ty = joined
+                        else:
+                            elem_ty = "any"
                     elif et == "any":
                         elem_ty = "any"
                 i = i + 1
@@ -1310,7 +1314,7 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
     return 0
 
 def is_checked_stage(name: str) -> bool:
-    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then" or name == "fold"
+    return name == "filter" or name == "find" or name == "take" or name == "drop" or name == "map" or name == "sum" or name == "unwrap_or" or name == "flat_map" or name == "and_then" or name == "fold" or name == "filter_ok"
 
 def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
     decreases: fuel
@@ -1416,6 +1420,11 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
         _ = add_err(mut info, ex.line, f"{name} expects a list")
         return "any"
     items = args[0]
+    if name == "filter_ok":
+        if len(args) != 1:
+            _ = add_err(mut info, ex.line, "filter_ok expects one list")
+        payload = result_ok_type(list_elem_type(items))
+        return f"list[{payload}]"
     start = ex.items_start
     if name == "sum":
         source = piped
@@ -1583,7 +1592,7 @@ def check_call_expr(
             ty = check_fp_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
             return ty
-        if nm == "zip" or nm == "any" or nm == "all" or nm == "filter_ok" or nm == "range":
+        if nm == "zip" or nm == "any" or nm == "all" or nm == "range":
             _s = set_expr_type(mut info, eid, "any")
             return "any"
         _e = add_err(mut info, ex.line, f"undefined function \"{nm}\"")
