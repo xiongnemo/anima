@@ -1407,6 +1407,14 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
         fallback = args[1]
         if held == "<empty>":
             return fallback
+        # An empty literal is fresh. A variable of unknown element type
+        # could alias a populated collection and cannot be specialized.
+        default_id = fp_second_arg(a, ex, piped)
+        if default_id >= 0 and default_id < len(a.exprs):
+            value = a.exprs[default_id]
+            if value.items_len == 0 and ((value.kind == "list" and str_starts_with(held, "list[")) or (value.kind == "map" and str_starts_with(held, "map["))):
+                _ = set_expr_type(mut info, default_id, held)
+                return held
         joined = join_callback_parts(held, fallback, 128)
         if joined == "":
             _ = add_err(mut info, ex.line, f"unwrap_or cannot combine {held} with {fallback}")
