@@ -4534,7 +4534,13 @@ func unifyTypes(a, b Type) Type {
 		}
 	case *MapType:
 		if y, ok := b.(*MapType); ok {
-			return &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
+			// Key snapshots decode all keys using a single representation.
+			// A map with an unknown key kind cannot safely be written to.
+			key := widenInt(x.Key)
+			if !sameWhole(key, widenInt(y.Key)) {
+				return UnknownType{}
+			}
+			return &MapType{Key: key, Val: unifyTypes(x.Val, y.Val)}
 		}
 	}
 	if aa, ok := a.(*ADTType); ok {

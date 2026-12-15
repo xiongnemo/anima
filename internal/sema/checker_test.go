@@ -125,6 +125,26 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 	}
 }
 
+func TestMapJoinKeyRepresentation(t *testing.T) {
+	for _, other := range []string{`"b"`, "1", "False"} {
+		p, err := parser.Parse("keys.anm", `def main() -> int:
+    a = {"a": 1}
+    b = {`+other+`: 2}
+    maps = [a, b]
+    m = maps[0]
+    m[`+other+`] = 2
+    print(a.keys())
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (other == `"b"`) {
+			t.Errorf("other key %s: %v", other, err)
+		}
+	}
+}
+
 func TestInferredCallbackAliases(t *testing.T) {
 	for _, groups := range []string{
 		"[[() => 1], [() => 2]]",
