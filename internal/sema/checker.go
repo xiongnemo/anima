@@ -4233,7 +4233,10 @@ func widenInt(t Type) Type {
 
 // isMapStage reports whether e is a pipeline that ends in map(lambda): its
 // value is a new list.
-func isMapStage(e ast.Expr) bool {
+func (c *checker) isMapStage(e ast.Expr) bool {
+	if _, user := c.info.Funcs["map"]; user {
+		return false
+	}
 	pe, ok := e.(*ast.PipeExpr)
 	if !ok {
 		return false
@@ -4383,8 +4386,14 @@ func (c *checker) assignable(expected, actual Type, expr ast.Expr) bool {
 		// yields in the expected element range.
 		el, ok := expected.(*ListType)
 		al, ok2 := actual.(*ListType)
-		if !ok || !ok2 || !isMapStage(lit) {
+		if !ok || !ok2 || !c.isMapStage(lit) {
 			break
+		}
+		// Only the outer slots are fresh. Keep any references inside
+		// a variant invariant by checking normal element assignment.
+		if el.Elem.Kind() != KindInt && isAssignable(el.Elem, al.Elem) {
+			c.info.ExprTypes[lit] = expected
+			return true
 		}
 		ei, ok := el.Elem.(*IntType)
 		ai, ok2 := al.Elem.(*IntType)

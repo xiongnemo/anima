@@ -125,6 +125,23 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 	}
 }
 
+func TestFreshMappedVariantRange(t *testing.T) {
+	for _, target := range []string{"int", "int[0..4]", "int[2..3]"} {
+		p, err := parser.Parse("mapped.anm", `def narrow() -> Option[int[1..3]]:
+    return Some(2)
+def main() -> int:
+    values: list[Option[`+target+`]] = [1, 2] |> map(x => narrow())
+    return len(values)
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (target != "int[2..3]") {
+			t.Errorf("target %s: %v", target, err)
+		}
+	}
+}
+
 func TestCallbackListInference(t *testing.T) {
 	for _, body := range []string{
 		"items = []\n    return size(items)",
