@@ -110,6 +110,22 @@ def main() -> int:
 	}
 }
 
+func TestFoldCallbackInference(t *testing.T) {
+	for _, step := range []string{"step", "(acc, x) => (Some(() => -acc()) |> unwrap_or(() => 2))"} {
+		p, err := parser.Parse("fold.anm", `def main() -> int:
+    step = (acc, x) => () => 2
+    cb = [1, 2] |> fold(() => 1, `+step+`)
+    return cb()
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err != nil {
+			t.Errorf("step %s: %v", step, err)
+		}
+	}
+}
+
 func TestCallbackCapturesGenericParameter(t *testing.T) {
 	for _, arg := range []string{"2", `"bad"`} {
 		p, err := parser.Parse("capture.anm", `def main() -> int:

@@ -3227,31 +3227,7 @@ func (c *checker) checkPipeExpr(e *ast.PipeExpr, sc *scope) (Type, error) {
 			if err != nil {
 				return nil, err
 			}
-			rty, ok, err := c.stageFn(callArgs[1].Value, sc, accTy, elemTy)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				// The start when the list is empty, else what the
-				// function gave last.
-				ty, ok := eitherOf(accTy, rty)
-				if !ok {
-					return nil, fmt.Errorf("%s: the function of fold gives %s as fold starts with, got %s", stageBody(callArgs[1].Value).GetSpan(), accTy, rty)
-				}
-				// On subsequent iterations a callback need not be the initializer.
-				// Check the step under the joined signature and require it to be inductive.
-				if _, callback := accTy.(*FuncType); callback && !sameWhole(accTy, ty) {
-					next, _, err := c.stageFn(callArgs[1].Value, sc, ty, elemTy)
-					if err != nil {
-						return nil, err
-					}
-					if joined, ok := eitherOf(ty, next); !ok || !sameWhole(ty, joined) {
-						return nil, fmt.Errorf("%s: fold callback has no stable return type", e.Span)
-					}
-				}
-				return ty, nil
-			}
-			return accTy, nil
+			return c.foldType(callArgs[1].Value, sc, accTy, elemTy)
 		}
 	case "sum":
 		return NewUnboundedInt(), nil
@@ -3629,6 +3605,45 @@ func namedLambdaOf(e ast.Expr, sc *scope) (*namedLambda, string) {
 		}
 	}
 	return nil, ""
+}
+
+// For a callback accumulator, check the step under successive joins until
+// its output is contained in its input. Only that use fixes a named step.
+func (c *checker) foldType(fn ast.Expr, sc *scope, acc, elem Type) (Type, error) {
+	nl, name := namedLambdaOf(fn, sc)
+	_, callback := acc.(*FuncType)
+	for range 16 {
+		var trial namedLambda
+		var ret Type
+		var err error
+		probe := callback && nl != nil && !nl.fixed
+		if probe {
+			trial = *nl
+			ret, err = c.useLambda(&trial, name, []Type{acc, elem}, fn.GetSpan())
+		} else {
+			var checked bool
+			ret, checked, err = c.stageFn(fn, sc, acc, elem)
+			if !checked {
+				return acc, err
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		joined, ok := eitherOf(acc, ret)
+		if !ok {
+			return nil, fmt.Errorf("%s: the function of fold gives %s as fold starts with, got %s", stageBody(fn).GetSpan(), acc, ret)
+		}
+		if !callback || sameWhole(acc, joined) {
+			if probe {
+				*nl = trial
+				c.info.ExprTypes[fn] = &FuncType{Return: ret}
+			}
+			return joined, nil
+		}
+		acc = joined
+	}
+	return nil, fmt.Errorf("%s: fold callback has no stable return type", fn.GetSpan())
 }
 
 // stageFn checks the function a stage or a standard call is given, a lambda
