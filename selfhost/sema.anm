@@ -646,6 +646,15 @@ def method_return_type(obj_ty: str, mname: str) -> str:
 # Expression Type Inference & Checking
 # ---------------------------------------------------------------------------
 
+def fresh_type(a: ast.ProgramArena, eid: int, ty: str) -> str:
+    if eid >= 0 and eid < len(a.exprs):
+        value = a.exprs[eid]
+        if value.items_len == 0 and value.kind == "list":
+            return "list[<empty>]"
+        if value.items_len == 0 and value.kind == "map":
+            return "map[<empty>,<empty>]"
+    return ty
+
 def stored_type(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], eid: int, fuel: SemaFuel) -> str:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(a.exprs):
@@ -1345,7 +1354,7 @@ def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot
                 _ = add_err(mut info, fn.line, "a lambda propagating an error must return Result")
         else:
             _ = add_err(mut info, fn.line, "cannot determine the propagated lambda type")
-    return result
+    return fresh_type(a, fn.right, result)
 
 def callback_result(mut info: SemaInfo, ty: str, args: list[str], line: int) -> str:
     # A declared fn->[A,B,R] has one more component than arguments.
@@ -1513,15 +1522,9 @@ def check_call_expr(
             if st + i >= 0 and st + i < len(a.call_args):
                 ca = a.call_args[st + i]
                 at = "any"
-                if stores_value:
+                if stores_value or (ce.op == "fold" and len(arg_tys) == 1):
                     at = stored_type(a, mut info, env, ca.val, fuel - 1)
-                    # Only a fresh literal is known to contain no values.
-                    if ca.val >= 0 and ca.val < len(a.exprs):
-                        value = a.exprs[ca.val]
-                        if value.items_len == 0 and value.kind == "list":
-                            at = "list[<empty>]"
-                        if value.items_len == 0 and value.kind == "map":
-                            at = "map[<empty>,<empty>]"
+                    at = fresh_type(a, ca.val, at)
                 else:
                     at = check_expr(a, mut info, env, ca.val, fuel - 1)
                 arg_tys = arg_tys.append(at)
