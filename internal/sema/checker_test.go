@@ -125,6 +125,26 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 	}
 }
 
+func TestCallbackListInference(t *testing.T) {
+	for _, body := range []string{
+		"items = []\n    return size(items)",
+		"count = (f) => size([f])\n    return count(() => 1)",
+		"count = (f) => size([f])\n    return count(() => 0)",
+	} {
+		p, err := parser.Parse("callbacks.anm", `def size(items: list[fn() -> int[1..1]]) -> int:
+    return len(items)
+def main() -> int:
+    `+body+`
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err != nil) != strings.Contains(body, "=> 0") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
 func TestFoldCallbackInference(t *testing.T) {
 	for _, step := range []string{"step", "(acc, x) => (Some(() => -acc()) |> unwrap_or(() => 2))"} {
 		p, err := parser.Parse("fold.anm", `def main() -> int:

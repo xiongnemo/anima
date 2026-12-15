@@ -4189,7 +4189,7 @@ func sameElemRange(expected, actual Type) bool {
 		}
 	}
 	if _, callback := expected.(*FuncType); callback {
-		return sameWhole(expected, actual)
+		return vacuous(actual) || generic(actual) || sameWhole(expected, actual)
 	}
 	e, ok := expected.(*IntType)
 	a, ok2 := actual.(*IntType)
