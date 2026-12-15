@@ -173,6 +173,7 @@ def main() -> int:
     print(s.ints(fp.filter(xs, x => x > 0) |> drop(1) |> take(1) |> map(x => x)))
     identity = n => n
     print(s.ints(xs |> map(identity)))
+    print(7 |> identity())
     cutoff = () => "b"
     print(["a", "c"] |> filter(x => x > cutoff()))
     prefix = "b"

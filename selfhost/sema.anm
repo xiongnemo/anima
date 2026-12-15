@@ -1067,6 +1067,11 @@ def check_pipe_expr(
     rid = ex.right
     if rid >= 0 and rid < len(a.exprs):
         re = a.exprs[rid]
+        if re.kind == "ident" and re.op in env:
+            ret = local_result(a, mut info, env[re.op], [lt], fuel - 1)
+            _ = set_expr_type(mut info, rid, env[re.op].ty)
+            _ = set_expr_type(mut info, eid, ret)
+            return ret
         if re.kind == "ident" and (re.op in info.funcs):
             nm = re.op
             empty_tys: list[str] = []
@@ -1079,7 +1084,7 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
-            if ce.kind == "ident" and is_list_stage(ce.op) and not (ce.op in info.funcs) and not (ce.op in env):
+            if ce.kind == "ident" and (ce.op in env or (is_list_stage(ce.op) and not (ce.op in info.funcs))):
                 result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
                 _ = set_expr_type(mut info, eid, result_ty)
                 return result_ty
