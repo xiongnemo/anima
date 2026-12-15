@@ -148,6 +148,21 @@ def main() -> int:
 	}
 
 	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
+	samples["piped"] = `import std.sort as s
+import std.regex as re
+import std.compress as z
+import std.bytes as b
+def unpack() -> Result[b.ByteView, str]:
+    data = (b.from_str("abcd") |> z.lz4_compress())?
+    return data |> z.lz4_decompress(4)
+def main() -> int:
+    print([2, 1] |> s.ints())
+    print("a" |> re.find_all("abb", 2))
+    match unpack():
+        Ok(raw) -> print(raw.to_hex())
+        Err(msg) -> print(msg)
+    return 0
+`
 	for _, name := range []string{"csv", "datetime", "decimal", "toml", "regex", "compress"} {
 		doc, err := os.ReadFile(filepath.Join("..", "docs", "stdlib", name+".md"))
 		if err != nil {
@@ -209,7 +224,7 @@ def main() -> int:
 		{`{"x": "a", "y": 1}, "file", 1, timeout_ms=100`, "mixed map"},
 	} {
 		path := filepath.Join(tmpDir, "download.anm")
-		src := "import std.requests as r\ndef main() -> int:\n    print({\"result\": r.download(\"url\", " + tc.args + ")})\n    return 0\n"
+		src := "import std.requests as r\ndef main() -> int:\n    print({\"result\": \"url\" |> r.download(" + tc.args + ")})\n    return 0\n"
 		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
 			t.Fatal(err)
 		}
