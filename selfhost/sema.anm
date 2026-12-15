@@ -1475,6 +1475,10 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
             _ = add_err(mut info, ex.line, f"{name} expects a callback")
     if name == "fold":
         joined = join_callback_parts(args[1], result, 128)
+        # Without a contextual map type, {} has string keys, as in Stage 0.
+        if args[1] != result and (args[1] == "map[<empty>,<empty>]" or result == "map[<empty>,<empty>]"):
+            if not str_starts_with(joined, "map[str,"):
+                joined = ""
         if joined == "":
             _ = add_err(mut info, ex.line, f"fold cannot combine {args[1]} and {result}")
             return "any"
@@ -1624,6 +1628,11 @@ def check_call_expr(
             return "any"
         ot = check_expr(a, mut info, env, ce.left, fuel - 1)
         mty = method_return_type(ot, ce.op)
+        if ot == "list[<empty>]" and len(arg_tys) == 1:
+            if ce.op == "append":
+                mty = f"list[{arg_tys[0]}]"
+            elif ce.op == "concat" and str_starts_with(arg_tys[0], "list["):
+                mty = arg_tys[0]
         _s = set_expr_type(mut info, eid, mty)
         return mty
 

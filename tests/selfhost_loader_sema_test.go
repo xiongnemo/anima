@@ -177,7 +177,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
 		{"fold_flat", "def use() -> list[int]:\n    return [1] |> fold([1], (a, x) => a) |> flat_map(y => [y])\n"},
 		{"fold_empty_seed", "def use() -> list[int]:\n    return [1] |> fold([], (a, x) => [x])\n"},
-		{"fold_empty_map", "import std.fp as fp\ndef use() -> map[int, int]:\n    return fp.fold([1], {}, (a, x) => {1: x})\n"},
+		{"fold_empty_map", "import std.fp as fp\ndef use() -> map[str, int]:\n    return fp.fold([1], {}, (a, x) => {\"key\": x})\n"},
+		{"fold_empty_append", "def use() -> list[int]:\n    return [1] |> fold([], (a, x) => a.append(x))\n"},
 		{"fold_empty_step", "def use() -> list[int]:\n    return [1] |> fold([1], (a, x) => [])\n"},
 		{"filter_ok_fold", "def main() -> int:\n    return [Err(\"bad\"), Ok(1)] |> filter_ok() |> fold(0, (a, x) => x)\n"},
 		{"filter_some_fold", "import std.fp as fp\ndef main() -> int:\n    return fp.filter_ok([None, Some(1)]) |> fold(0, (a, x) => x)\n"},
@@ -297,6 +298,7 @@ def main() -> int:
 		{"wrong_empty_default", "def use(xs: Option[map[int, str]]) -> map[int, str]:\n    return xs |> unwrap_or([])\n"},
 		{"flat_find_type", "def main() -> int:\n    return [1] |> flat_map(x => [\"a\"]) |> find(y => True) |> unwrap_or(0)\n"},
 		{"fold_wrong_acc", "def main() -> int:\n    return [1] |> fold(0, (a, x) => \"s\")\n"},
+		{"fold_wrong_key", "def use() -> map[int, int]:\n    return [1] |> fold({}, (a, x) => {1: x})\n"},
 		{"filter_ok_wrong_acc", "def main() -> int:\n    return [Ok(\"x\")] |> filter_ok() |> fold(0, (a, x) => x)\n"},
 		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"wrong_default_callback", `import std.fp as fp
