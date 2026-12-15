@@ -1391,6 +1391,9 @@ func (c *checker) checkStmt(stmt ast.Stmt, sc *scope) error {
 		if err != nil {
 			return err
 		}
+		if opaque(lty) {
+			return unknownUse(s.Span, "an indexed write to")
+		}
 		ity, err := c.checkExpr(s.Index, sc)
 		if err != nil {
 			return err
@@ -4516,11 +4519,12 @@ func unifyTypes(a, b Type) Type {
 		if y, ok := b.(*ListType); ok {
 			cp := *x
 			cp.Elem = unifyTypes(x.Elem, y.Elem)
-			return &cp
+			return sharedCollectionType(&cp, x, y)
 		}
 	case *MapType:
 		if y, ok := b.(*MapType); ok {
-			return &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
+			joined := &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
+			return sharedCollectionType(joined, x, y)
 		}
 	}
 	if aa, ok := a.(*ADTType); ok {
@@ -4546,6 +4550,16 @@ func unifyTypes(a, b Type) Type {
 		}
 	}
 	return a
+}
+
+// Joining references does not allocate new slots. A write through the
+// inferred type must preserve both original collections' guarantees.
+func sharedCollectionType(joined, a, b Type) Type {
+	if isAssignable(joined, a) && isAssignable(joined, b) &&
+		isAssignable(a, joined) && isAssignable(b, joined) {
+		return joined
+	}
+	return UnknownType{}
 }
 
 func (c *checker) addUnique(slice *[]string, val string) {

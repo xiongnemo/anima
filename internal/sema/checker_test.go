@@ -125,6 +125,32 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 	}
 }
 
+func TestInferredCallbackAliases(t *testing.T) {
+	for _, outer := range []string{"[a, b]", "{0: a, 1: b}", "match Some(1):\n        Some(x) -> a\n        None -> b"} {
+		for _, value := range []string{"1", "0"} {
+			alias := "items[0]"
+			if strings.HasPrefix(outer, "match") {
+				alias = "items"
+			}
+			p, err := parser.Parse("alias.anm", `def main() -> int:
+    a = {"x": () => 1}
+    b = {"x": () => `+value+`}
+    items = `+outer+`
+    m = `+alias+`
+    m["x"] = () => `+value+`
+    f = a["x"]
+    return 1 / f()
+`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = Check(p); (err == nil) != (value == "1") {
+				t.Errorf("%s, value %s: %v", outer, value, err)
+			}
+		}
+	}
+}
+
 func TestFreshMappedVariantRange(t *testing.T) {
 	for _, target := range []string{"int", "int[0..4]", "int[2..3]"} {
 		p, err := parser.Parse("mapped.anm", `def narrow() -> Option[int[1..3]]:
