@@ -4852,3 +4852,409 @@ static AnimaVal json_encode(AnimaVal v) {
     free(b.p);
     return r;
 }
+
+// ─── std.regex ───
+// Same reverse Thompson NFA, syntax and work accounting as stdlib_regex.go.
+// All indexing is bounded by the byte and state caps, including on Windows.
+enum {
+    regex_max_pattern = 1024, regex_max_text = 1 << 20,
+    regex_max_depth = 32, regex_max_states = 2048, regex_max_repeat = 255,
+    regex_max_work = 1 << 24, regex_max_matches = 4096
+};
+typedef enum { regex_fullmatch, regex_is_match, regex_search, regex_find_all } regex_mode;
+
+typedef struct {
+    int lo, hi, shorthand;
+} regex_range;
+
+typedef struct {
+    int op, out, other;
+    int first, count;
+    bool negate;
+} regex_state;
+
+typedef struct {
+    const unsigned char *pattern;
+    int pos;
+    const char *err;
+    int error_pos;
+    regex_state *states;
+    int len, cap;
+    regex_range *ranges;
+    int nranges;
+} regex_parser;
+
+static bool regex_matches(regex_range r, int c) {
+    bool digit = c >= '0' && c <= '9';
+    switch (r.shorthand) {
+        case 'd': case 'D': return digit != (r.shorthand == 'D');
+        case 's': case 'S': {
+            bool space = c == ' ' || (c >= '\t' && c <= '\r');
+            return space != (r.shorthand == 'S');
+        }
+        case 'w': case 'W': {
+            bool word = digit || c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+            return word != (r.shorthand == 'W');
+        }
+        default: return c >= r.lo && c <= r.hi;
+    }
+}
+
+// Use only after checking lengths. utf8_seq_len stops at the first bad
+// continuation (including the terminator of a truncated code point).
+static bool regex_valid(const unsigned char *s) {
+    while (*s) {
+        int n = utf8_seq_len(s);
+        if (!n) return false;
+        s += n;
+    }
+    return true;
+}
+
+static int regex_rune(const unsigned char *s, int n) {
+    if (n == 1) return *s;
+    int c = *s & (0x7f >> n);
+    for (int i = 1; i < n; i++) c = (c << 6) | (s[i] & 63);
+    return c;
+}
+
+static void regex_fail(regex_parser *p, const char *why) {
+    if (!p->err) {
+        p->err = why;
+        p->error_pos = p->pos;
+    }
+}
+
+static int regex_peek(regex_parser *p) {
+    return p->pattern[p->pos];
+}
+
+static bool regex_take(regex_parser *p, int c) {
+    if (regex_peek(p) != c) return false;
+    p->pos++;
+    return true;
+}
+
+static int regex_emit(regex_parser *p, regex_state state) {
+    if (p->len == regex_max_states) {
+        regex_fail(p, "too many states");
+        return 0;
+    }
+    if (p->len == p->cap) {
+        p->cap = p->cap ? 2 * p->cap : 16;
+        p->states = realloc(p->states, (size_t)p->cap * sizeof(regex_state));
+    }
+    p->states[p->len] = state;
+    return p->len++;
+}
+
+static regex_range regex_item(regex_parser *p) {
+    bool escaped = regex_take(p, '\\');
+    if (!regex_peek(p)) {
+        regex_fail(p, "trailing escape");
+        return (regex_range){0};
+    }
+    const unsigned char *s = p->pattern + p->pos;
+    int width = utf8_seq_len(s);
+    int c = regex_rune(s, width);
+    p->pos += width;
+    if (escaped) {
+        switch (c) {
+            case 'd': case 's': case 'w': case 'D': case 'S': case 'W':
+                return (regex_range){.shorthand = c};
+            case 'n': c = '\n'; break;
+            case 'r': c = '\r'; break;
+            case 't': c = '\t'; break;
+            case 'f': c = '\f'; break;
+            case 'v': c = '\v'; break;
+            default:
+                if (c > 127 || !strchr("\\.^$|()[]{}*+?-", c)) regex_fail(p, "unsupported escape");
+        }
+    }
+    return (regex_range){.lo = c, .hi = c};
+}
+
+static int regex_class(regex_parser *p, int out) {
+    regex_state state = {.op = '[', .out = out, .first = p->nranges, .negate = regex_take(p, '^')};
+    while (!p->err && regex_peek(p) && regex_peek(p) != ']') {
+        if (regex_peek(p) == '[') {
+            regex_fail(p, "unescaped [ in class");
+            return 0;
+        }
+        regex_range r = regex_item(p);
+        if (regex_peek(p) == '-' && p->pattern[p->pos + 1] != ']') {
+            p->pos++;
+            if (!regex_peek(p) || regex_peek(p) == '[') {
+                regex_fail(p, "invalid range");
+                return 0;
+            }
+            regex_range end = regex_item(p);
+            if (r.shorthand || end.shorthand || r.lo > end.lo) {
+                regex_fail(p, "invalid range");
+                return 0;
+            }
+            r.hi = end.lo;
+        }
+        p->ranges[p->nranges++] = r;
+        state.count++;
+    }
+    if (!state.count || !regex_take(p, ']')) regex_fail(p, "empty or unclosed class");
+    return regex_emit(p, state);
+}
+
+static int regex_count(regex_parser *p) {
+    if (regex_peek(p) < '0' || regex_peek(p) > '9') {
+        regex_fail(p, "expected repeat count");
+        return 0;
+    }
+    int n = 0;
+    while (regex_peek(p) >= '0' && regex_peek(p) <= '9') {
+        n = n * 10 + regex_peek(p) - '0';
+        p->pos++;
+        if (n > regex_max_repeat) {
+            regex_fail(p, "repeat count exceeds 255");
+            return 0;
+        }
+    }
+    return n;
+}
+
+static void regex_quantifier(regex_parser *p, int *lo, int *hi) {
+    *lo = *hi = 1;
+    if (regex_take(p, '*')) {
+        *lo = 0;
+        *hi = -1;
+    } else if (regex_take(p, '+')) {
+        *hi = -1;
+    } else if (regex_take(p, '?')) {
+        *lo = 0;
+    } else if (regex_take(p, '{')) {
+        *lo = *hi = regex_count(p);
+        if (regex_take(p, ',')) {
+            *hi = regex_peek(p) == '}' ? -1 : regex_count(p);
+        }
+        if (!regex_take(p, '}') || (*hi >= 0 && *hi < *lo)) regex_fail(p, "invalid repetition");
+    }
+}
+
+// Relocate edges within the atom by offset and redirect its exit to the
+// previous copy. For an open repeat the last copy loops through a split.
+static int regex_repeat(regex_parser *p, int first, int head, int out, int lo, int hi) {
+    if (hi == 0 || head == out) {
+        p->len = first;
+        return out;
+    }
+    int stop = p->len;
+    int copies = hi == -1 ? (lo > 0 ? lo : 1) : hi;
+    int start = out;
+    for (int i = 0; i < copies; i++) {
+        int offset = 0;
+        if (i > 0) {
+            offset = p->len - first;
+            if (p->len + stop - first > regex_max_states) {
+                regex_fail(p, "too many states");
+                return 0;
+            }
+            for (int j = first; j < stop; j++) regex_emit(p, p->states[j]);
+        }
+        int next = head + offset;
+        bool loop = hi == -1 && i + 1 == copies;
+        int target = start;
+        if (loop || i >= lo) {
+            int split = regex_emit(p, (regex_state){.op = '|', .out = start, .other = next});
+            if (loop) target = split;
+            if (i >= lo) next = split;
+        }
+        if (i > 0 || loop) {
+            for (int j = first + offset; j < stop + offset; j++) {
+                regex_state *s = &p->states[j];
+                s->out = s->out == out ? target : s->out + offset;
+                if (s->op == '|') s->other = s->other == out ? target : s->other + offset;
+            }
+        }
+        start = next;
+    }
+    return start;
+}
+
+static int regex_expression(regex_parser *p, int depth, int out) {
+    if (depth > regex_max_depth) {
+        regex_fail(p, "group nesting exceeds 32");
+        return 0;
+    }
+    int alternatives = -1;
+    for (;;) {
+        int start = out;
+        while (!p->err && regex_peek(p) && regex_peek(p) != ')' && regex_peek(p) != '|') {
+            int first = p->len;
+            int head;
+            int c = regex_peek(p);
+            switch (c) {
+                case '(':
+                    p->pos++;
+                    head = regex_expression(p, depth + 1, start);
+                    if (!regex_take(p, ')')) regex_fail(p, "unclosed group");
+                    break;
+                case '[':
+                    p->pos++;
+                    head = regex_class(p, start);
+                    break;
+                case '^': case '$':
+                    p->pos++;
+                    start = regex_emit(p, (regex_state){.op = c, .out = start});
+                    continue;
+                case '.':
+                    p->pos++;
+                    head = regex_emit(p, (regex_state){.op = c, .out = start});
+                    break;
+                case '*': case '+': case '?': case '{': case '}': case ']':
+                    regex_fail(p, "unexpected metacharacter");
+                    return 0;
+                default:
+                    p->ranges[p->nranges++] = regex_item(p);
+                    head = regex_emit(p, (regex_state){.op = '[', .out = start, .first = p->nranges - 1, .count = 1});
+            }
+            int lo, hi;
+            regex_quantifier(p, &lo, &hi);
+            if (p->err) return 0;
+            start = regex_repeat(p, first, head, start, lo, hi);
+        }
+        if (alternatives >= 0) {
+            start = regex_emit(p, (regex_state){.op = '|', .out = alternatives, .other = start});
+        }
+        if (p->err || !regex_take(p, '|')) return start;
+        alternatives = start;
+    }
+}
+
+typedef struct { int state, end; } regex_thread;
+typedef struct {
+    int *seen, *stack;
+    int top;
+} regex_closure;
+
+static void regex_push(regex_closure *q, int state, int pos) {
+    if (q->seen[state] != pos + 1) {
+        q->seen[state] = pos + 1;
+        q->stack[q->top++] = state;
+    }
+}
+
+// Seeds are ordered by decreasing end offset. The first visit to a state
+// wins at each boundary, so epsilon cycles terminate and the first accept
+// gives the longest match. Each state adds at most one seed for the next
+// boundary. Leave one more slot for starting a new match there.
+static int *regex_scan(regex_parser *p, int head, const unsigned char *text, int len, bool full) {
+    int *ends = an_bytes(sizeof(int) * (size_t)(len + 1));
+    regex_closure q = {.seen = an_bytes(sizeof(int) * (size_t)p->len),
+                       .stack = an_bytes(sizeof(int) * (size_t)p->len)};
+    regex_thread *current = an_bytes(sizeof(regex_thread) * (size_t)(p->len + 1));
+    regex_thread *next = an_bytes(sizeof(regex_thread) * (size_t)(p->len + 1));
+    int count = 0, work = regex_max_work;
+    for (int pos = len; ; ) {
+        int prev = pos;
+        if (pos) {
+            do { prev--; } while ((text[prev] & 0xc0) == 0x80);
+        }
+        int c = pos ? regex_rune(text + prev, pos - prev) : 0;
+        if (!full || pos == len) current[count++] = (regex_thread){head, pos};
+        int nnext = 0;
+        for (int j = 0; j < count; j++) {
+            regex_thread t = current[j];
+            regex_push(&q, t.state, pos);
+            while (q.top) {
+                regex_state s = p->states[q.stack[--q.top]];
+                work -= 1 + s.count;
+                if (work < 0) return NULL;
+                switch (s.op) {
+                    case 0:
+                        ends[pos] = t.end + 1;
+                        break;
+                    case '|':
+                        regex_push(&q, s.out, pos);
+                        regex_push(&q, s.other, pos);
+                        break;
+                    case '^':
+                        if (!pos) regex_push(&q, s.out, pos);
+                        break;
+                    case '$':
+                        if (pos == len) regex_push(&q, s.out, pos);
+                        break;
+                    case '.': case '[': {
+                        if (!pos) break;
+                        bool matched = c != '\n';
+                        if (s.op == '[') {
+                            matched = s.negate;
+                            for (int k = 0; k < s.count; k++) {
+                                if (regex_matches(p->ranges[s.first + k], c)) {
+                                    matched = !s.negate;
+                                    break;
+                                }
+                            }
+                        }
+                        if (matched) next[nnext++] = (regex_thread){s.out, t.end};
+                        break;
+                    }
+                }
+            }
+        }
+        if (!pos || (full && !nnext)) break;
+        regex_thread *tmp = current;
+        current = next;
+        next = tmp;
+        count = nnext;
+        pos = prev;
+    }
+    return ends;
+}
+
+static AnimaVal regex_run(regex_mode mode, AnimaVal pattern, AnimaVal text, AnimaVal limit) {
+    if (pattern.kind != VAL_STR || text.kind != VAL_STR) return v_err("regex: expected strings");
+    int max_matches = 1;
+    if (mode == regex_find_all) {
+        if (limit.kind != VAL_INT || limit.u.i < 1 || limit.u.i > regex_max_matches) {
+            return v_err("regex: invalid match limit");
+        }
+        max_matches = (int)limit.u.i;
+    }
+    const unsigned char *pat = (const unsigned char *)pattern.u.s;
+    const unsigned char *s = (const unsigned char *)text.u.s;
+    int bytes = 0, len = 0;
+    while (bytes <= regex_max_pattern && pat[bytes]) bytes++;
+    while (len <= regex_max_text && s[len]) len++;
+    if (bytes > regex_max_pattern || len > regex_max_text) return v_err("regex: input too long");
+    if (!regex_valid(pat) || !regex_valid(s)) return v_err("regex: invalid UTF-8");
+
+    // Each new range consumes at least one byte. Repetition shares ranges.
+    regex_parser p = {.pattern = pat, .ranges = an_bytes(sizeof(regex_range) * (size_t)bytes)};
+    regex_emit(&p, (regex_state){0});
+    int head = regex_expression(&p, 0, 0);
+    if (regex_peek(&p)) regex_fail(&p, "unmatched )");
+    if (p.err) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "regex at byte %d: %s", p.error_pos, p.err);
+        return v_err(msg);
+    }
+
+    int *ends = regex_scan(&p, head, s, len, mode == regex_fullmatch);
+    if (!ends) return v_err("regex: work limit exceeded");
+    if (mode == regex_fullmatch) return v_ok(v_bool(ends[0] != 0));
+    AnimaVal matches = mode == regex_find_all ? v_list_new(0, NULL) : v_void();
+    int count = 0;
+    for (int i = 0; i <= len && count < max_matches; ) {
+        int end = ends[i] - 1;
+        if (end >= i) {
+            if (mode == regex_is_match) return v_ok(v_bool(true));
+            AnimaVal match = {.kind = VAL_STR};
+            match.u.s = strndup((const char *)s + i, (size_t)(end - i));
+            if (mode == regex_search) return v_ok(v_some(match));
+            v_list_push(matches, match);
+            count++;
+        }
+        // Only code point boundaries have a match. Always advance past empty ones.
+        i = end > i ? end : i + 1;
+    }
+    if (mode == regex_is_match) return v_ok(v_bool(false));
+    if (mode == regex_search) return v_ok(v_none());
+    return v_ok(matches);
+}

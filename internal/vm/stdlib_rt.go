@@ -377,6 +377,9 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return vm.jsonDecodeSchema(typeName, raw), nil
 
+	case "std.regex.fullmatch", "std.regex.is_match", "std.regex.search", "std.regex.find_all":
+		return regexCall(cm.CalleeName, args), nil
+
 	// ─── std.bytes & std.crypto ───
 	case "std.bytes.from_str":
 		return Value{Kind: ValHandle, Handle: &HandleValue{Kind: HandleByteView, Bytes: []byte(args[0].Str)}}, nil

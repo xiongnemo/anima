@@ -101,6 +101,11 @@ var stdSigs = map[string]stdSig{
 	"std.json.encode": sig(anyP("value")),
 	"std.json.decode": sig(strP("text")),
 
+	"std.regex.fullmatch": sig(strP("pattern"), strP("text")),
+	"std.regex.is_match":  sig(strP("pattern"), strP("text")),
+	"std.regex.search":    sig(strP("pattern"), strP("text")),
+	"std.regex.find_all":  sig(strP("pattern"), strP("text"), intP("limit").within(1, MaxRegexMatches)),
+
 	"std.bytes.from_str": sig(strP("text")),
 	"std.bytes.from_hex": sig(strP("hex")),
 	"std.bytes.u8":       sig(intP("value").within(0, 0xFF)),

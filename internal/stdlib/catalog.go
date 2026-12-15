@@ -47,6 +47,12 @@ var Modules = []ModuleSpec{
 		VerificationGuarantee: "Runtime boundary sanitization enforcing every refinement int[lo..hi] range and SPARK entity invariant",
 	},
 	{
+		Path:                  "std.regex",
+		Description:           "Portable UTF-8 regular expressions (fullmatch, is_match, search, find_all)",
+		VerificationGuarantee: "Typed Result errors for syntax and runtime budgets, proven find_all limit in 1..4096, bounded non-backtracking NFA",
+	},
+
+	{
 		Path:                  "std.bytes",
 		Description:           "Immutable byte views for binary protocols: read (len, read_u8, read_u16_be, read_u32_be, slice) and build (from_str, from_hex, u8, u16_be, u32_be, random, concat, to_hex)",
 		VerificationGuarantee: "AoRTE static bounds proofs via AnimaSMT eliminating out-of-bounds buffer reads; the length of every view that is built is known, and every number written is proved to fit its bytes",

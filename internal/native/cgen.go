@@ -1630,6 +1630,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 			}
 		}
 		return fmt.Sprintf("json_decode_raw((%s).u.s)", args[0])
+	case "std.regex.fullmatch", "std.regex.is_match", "std.regex.search":
+		return fmt.Sprintf("regex_run(regex_%s, %s, %s, v_void())", member, args[0], args[1])
+	case "std.regex.find_all":
+		return fmt.Sprintf("regex_run(regex_find_all, %s, %s, %s)", args[0], args[1], args[2])
+
 	case "std.bytes.from_str":
 		return fmt.Sprintf("bytes_from_str((%s).u.s)", args[0])
 	case "std.bytes.from_hex":

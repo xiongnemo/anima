@@ -949,6 +949,11 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if mod_path == "std.regex":
+        if member == "fullmatch" or member == "is_match" or member == "search":
+            return f"regex_run(regex_{member}, {a0}, {a1}, v_void())"
+        if member == "find_all":
+            return f"regex_run(regex_find_all, {a0}, {a1}, {a2})"
 
     r1 = emit_stdlib_net_conc(full, n, a0, a1, tmo)
     if r1 != "":

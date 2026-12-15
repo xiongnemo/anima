@@ -249,6 +249,8 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
+    if path == "std.regex":
+        return True
     return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
 
 def canonical_std(path: str) -> str:
@@ -425,6 +427,14 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "int"
         if fn_name == "sleep_ms":
             return "void"
+        return "any"
+    if mod_path == "std.regex":
+        if fn_name == "fullmatch" or fn_name == "is_match":
+            return "Result[bool,str]"
+        if fn_name == "search":
+            return "Result[Option[str],str]"
+        if fn_name == "find_all":
+            return "Result[list[str],str]"
         return "any"
     if mod_path == "std.bytes":
         if fn_name == "to_hex":

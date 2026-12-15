@@ -754,6 +754,7 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.requests":   true,
 		"std.http":       true,
 		"std.json":       true,
+		"std.regex":      true,
 		"std.bytes":      true,
 		"std.crypto":     true,
 		"std.fs":         true,
@@ -3732,6 +3733,17 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "decode":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{UnknownType{}, StrType{}})}, nil
 		}
+	case "std.regex":
+		switch member {
+		case "fullmatch", "is_match":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{BoolType{}, StrType{}})}, nil
+		case "search":
+			match := c.instantiateADT("Option", []Type{StrType{}})
+			return &FuncType{Return: c.instantiateADT("Result", []Type{match, StrType{}})}, nil
+		case "find_all":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&ListType{Elem: StrType{}}, StrType{}})}, nil
+		}
+
 	case "std.bytes":
 		switch member {
 		case "from_str", "from_hex", "u8", "u16_be", "u32_be", "random":
