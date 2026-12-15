@@ -58,6 +58,42 @@ func TestLambdaErrorCallbackJoin(t *testing.T) {
 	}
 }
 
+func TestCallbackReturnAlternatives(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		wantErr string
+	}{
+		{`def bad() -> Result[int, int]:
+    cb = Some(() => Ok(1)) |> unwrap_or(() => Err("oops"))
+    return cb()
+`, "str"},
+		{`def good() -> Result[int, str]:
+    cb = Some(() => Err("oops")) |> unwrap_or(() => Ok(1))
+    return cb()
+`, ""},
+		{`import std.concurrent as c
+def main() -> int:
+    cb = Some(() => c.Mutex(1)) |> unwrap_or(() => c.Semaphore(1))
+    m = cb()
+    print(m.get())
+    return 0
+`, "unwrap_or"},
+		{`def emit():
+    cb = Some(() => print(1)) |> unwrap_or(() => print(2))
+    return cb()
+`, ""},
+	} {
+		p, err := parser.Parse("alternatives.anm", tc.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%s: expected %q, got %v", tc.src, tc.wantErr, err)
+		}
+	}
+}
+
 func TestLambdaCallbackDefaultInference(t *testing.T) {
 	for _, arg := range []string{"(x) => 2", "(x, y) => 2"} {
 		p, err := parser.Parse("default.anm", `def main() -> int:

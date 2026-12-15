@@ -2984,11 +2984,44 @@ func eitherOf(a, b Type) (Type, bool) {
 		if !ok || !sameParams(x, y) {
 			return nil, false
 		}
-		// The same call may return either result, including distinct integer ranges.
-		ret, compatible := eitherOf(x.Return, y.Return)
+		ret, compatible := callbackResult(x.Return, y.Return)
 		return &FuncType{Params: x.Params, Return: ret}, compatible
 	}
 	return unifyTypes(a, b), true
+}
+
+// A callback may return either variant. Join live payloads, but never
+// reinterpret a returned reference through another type.
+func callbackResult(a, b Type) (Type, bool) {
+	if sameWhole(a, b) || vacuous(b) {
+		return a, true
+	}
+	if vacuous(a) {
+		return b, true
+	}
+	if a.Kind() != b.Kind() {
+		return nil, false
+	}
+	switch x := a.(type) {
+	case *IntType, *FuncType:
+		return eitherOf(a, b)
+	case *ADTType:
+		y := b.(*ADTType)
+		if x.Name != y.Name || len(x.TypeArgs) != len(y.TypeArgs) {
+			return nil, false
+		}
+		out := *x
+		out.TypeArgs = make([]Type, len(x.TypeArgs))
+		for i, t := range x.TypeArgs {
+			arg, ok := callbackResult(t, y.TypeArgs[i])
+			if !ok {
+				return nil, false
+			}
+			out.TypeArgs[i] = arg
+		}
+		return &out, true
+	}
+	return nil, false
 }
 
 // stageShape is what a pipeline stage takes after the piped value.
