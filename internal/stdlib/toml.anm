@@ -72,7 +72,7 @@ def get_bools(doc: Document, path: str) -> Result[list[bool], str]:
 # ByteView.to_str checks NUL only. Validate UTF-8 even in comments, excluding
 # overlong sequences, surrogates and values beyond U+10FFFF.
 def _valid_text(src: _toml_bytes.ByteView) -> bool:
-    pending = 0
+    pending: int[0..3] = 0
     lo = 128
     hi = 191
     cr = False
@@ -150,7 +150,7 @@ def _unescape(v: _toml_bytes.ByteView) -> Result[str, str]:
     out = _toml_bytes.from_str("")
     start = 0
     escaped = False
-    escapes = 0
+    escapes: int[0..256] = 0
     for i in 0..n:
         b = v.read_u8(i)
         if escaped:
@@ -277,7 +277,7 @@ def _entry(mut doc: Document, table: str, row: list[_Token]) -> Result[str, str]
 def parse(text: str) -> Result[Document, str]:
     raw = _toml_bytes.from_str(text)
     size = raw.len()
-    if size > 65536:
+    if size < 0 or size > 65536:
         return Err("configuration exceeds 65536 bytes")
     if not _valid_text(raw):
         return Err("invalid UTF-8, control character or line ending")
@@ -285,7 +285,7 @@ def parse(text: str) -> Result[Document, str]:
     src = raw.concat(_toml_bytes.u8(10))
     table = ""
     row: list[_Token] = []
-    entries = 0
+    entries: int[0..1024] = 0
     start = 0
     quote = 0
     escaped = False
