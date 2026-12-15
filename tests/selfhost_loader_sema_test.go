@@ -173,6 +173,7 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		src  string
 	}{
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
+		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
 		{"pipe_user_call", "def inc(x: int) -> int:\n    return x + 1\ndef add(x: int, y: int) -> int:\n    return x + y\ndef main() -> int:\n    a: int = 1 |> inc()\n    b: int = a |> inc\n    return b |> add(2)\n"},
 		{"fs_write_atomic_int", "import std.fs as fs\ndef main() -> Result[int, str]:\n    return fs.write_atomic(\"a.txt\", \"hi\")\n"},
 		{"gather_int_futures", "import std.concurrent as conc\nimport std.requests as req\ndef work(x: int) -> int:\n    return x\ndef main() -> list[int]:\n    pool = conc.ThreadPool(1, 4)\n    f = pool.submit(() => work(1))\n    res: list[int] = req.gather([f])\n    pool.shutdown()\n    return res\n"},

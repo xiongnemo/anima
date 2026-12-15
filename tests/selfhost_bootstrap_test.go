@@ -171,6 +171,10 @@ def main() -> int:
     print(s.ints([1, xs |> sum()]))
     print(s.ints([1, xs |> filter(x => x > 1) |> sum()]))
     print(s.ints(fp.filter(xs, x => x > 0) |> drop(1) |> take(1) |> map(x => x)))
+    identity = n => n
+    print(s.ints(xs |> map(identity)))
+    cutoff = () => "b"
+    print(["a", "c"] |> filter(x => x > cutoff()))
     match Some(xs):
         Some(values) -> print(values |> filter(x => x > 1))
         None -> print(0)

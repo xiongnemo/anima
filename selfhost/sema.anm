@@ -14,6 +14,10 @@ entity TypeSlot:
 
 entity EnvSlot:
     ty: str
+    source: int
+
+def binding(ty: str) -> EnvSlot:
+    return EnvSlot(ty=ty, source=-1)
 
 entity SemaErr:
     msg: str
@@ -1182,6 +1186,27 @@ def check_std_args(a: ast.ProgramArena, mut info: SemaInfo, ex: ast.ExprNode, pa
 def is_list_stage(name: str) -> bool:
     return name == "filter" or name == "take" or name == "drop" or name == "map" or name == "sum"
 
+def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], fn: ast.ExprNode, args: list[str], fuel: SemaFuel) -> str:
+    decreases: fuel
+    start = fn.items_start
+    count = fn.items_len
+    if fuel == 0 or count != len(args) or count > 64 or (count > 0 and (start < 0 or start > len(a.str_pool) or count > len(a.str_pool) - start)):
+        _ = add_err(mut info, fn.line, "invalid lambda arguments or nesting depth")
+        return "any"
+    local: map[str, EnvSlot] = {}
+    _ = copy_env_into(env, mut local)
+    i: int[0..64] = 0
+    while i < count:
+        invariant: i >= 0 and i <= count
+        decreases: count - i
+        if start >= 0 and start <= len(a.str_pool) and i < len(a.str_pool) - start and i < len(args):
+            local[a.str_pool[start + i]] = binding(args[i])
+        i = i + 1
+    result = check_expr(a, mut info, local, fn.right, fuel - 1)
+    if not str_starts_with(result, "Result[") and ast.expr_has_try(a, fn.right, 128):
+        _ = add_err(mut info, fn.line, "a lambda propagating an error must return Result")
+    return result
+
 def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
     decreases: fuel
     if fuel == 0:
@@ -1213,17 +1238,17 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
         if start >= 0 and start < len(a.call_args):
             cb = a.call_args[start].val
             if cb >= 0 and cb < len(a.exprs):
+                ref = a.exprs[cb]
+                key = ref.op
+                if ref.kind == "ident" and key in env:
+                    src = env[key].source
+                    if src >= 0 and src < len(a.exprs) and a.exprs[src].kind == "lambda":
+                        cb = src
+            if cb >= 0 and cb < len(a.exprs):
                 fn = a.exprs[cb]
-                param = fn.items_start
-                if fn.kind == "lambda" and fn.items_len == 1 and param >= 0 and param < len(a.str_pool):
-                    pname = a.str_pool[param]
-                    local: map[str, EnvSlot] = {}
-                    _ = copy_env_into(env, mut local)
-                    local[pname] = EnvSlot(ty=list_elem_type(items))
-                    result = check_expr(a, mut info, local, fn.right, fuel - 1)
-                    if not str_starts_with(result, "Result[") and ast.expr_has_try(a, fn.right, 128):
-                        _ = add_err(mut info, ex.line, "a lambda propagating an error must return Result")
-                elif str_starts_with(args[1], "fn->") and fn.kind != "lambda":
+                if fn.kind == "lambda":
+                    result = lambda_result(a, mut info, env, fn, [list_elem_type(items)], fuel - 1)
+                elif str_starts_with(args[1], "fn->"):
                     sig = bytes.from_str(args[1])
                     if sig.len() > 4:
                         match sig.slice(4, sig.len()).to_str():
@@ -1330,8 +1355,12 @@ def check_call_expr(
             _s = set_expr_type(mut info, eid, rty)
             return rty
         if nm in env:
-            _s = set_expr_type(mut info, eid, "any")
-            return "any"
+            src = env[nm].source
+            ret = "any"
+            if src >= 0 and src < len(a.exprs) and a.exprs[src].kind == "lambda":
+                ret = lambda_result(a, mut info, env, a.exprs[src], arg_tys, fuel - 1)
+            _s = set_expr_type(mut info, eid, ret)
+            return ret
         if is_list_stage(nm):
             ty = check_list_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
@@ -1389,7 +1418,7 @@ def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, subj
         return 0
     pt = a.pats[pid]
     if pt.kind == "var" and pt.name != "" and pt.name != "_":
-        out[pt.name] = EnvSlot(ty=subject)
+        out[pt.name] = binding(subject)
         return 0
     if pt.kind == "variant":
         st = pt.fields_start
@@ -1456,7 +1485,7 @@ def check_stmt(
             if not types_compatible(ann, vt):
                 _e = add_err(mut info, st.line, f"assignment to \"{sname}\" expects {ann}, got {vt}")
             if sname != "" and sname != "_":
-                cur[sname] = EnvSlot(ty=ann)
+                cur[sname] = EnvSlot(ty=ann, source=st.expr1)
         else:
             if sname != "" and sname != "_":
                 if sname in cur:
@@ -1464,7 +1493,7 @@ def check_stmt(
                     if not types_compatible(existing_ty, vt):
                         _e = add_err(mut info, st.line, f"reassignment to \"{sname}\" expects {existing_ty}, got {vt}")
                 else:
-                    cur[sname] = EnvSlot(ty=vt)
+                    cur[sname] = EnvSlot(ty=vt, source=st.expr1)
         return 0
 
     if sk == "field_assign":
@@ -1557,7 +1586,7 @@ def check_stmt(
         b_env: map[str, EnvSlot] = {}
         _cp = copy_env_into(cur, mut b_env)
         if st.name != "" and st.name != "_":
-            b_env[st.name] = EnvSlot(ty=list_elem_type(it))
+            b_env[st.name] = binding(list_elem_type(it))
         _env = check_stmt_list(a, mut info, mut b_env, ret_ty, st.body_start, st.body_len, fuel - 1)
         return 0
 
@@ -1714,7 +1743,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         fl = a.fields[fst + i]
                         fkey = f"{d.name}.{fl.name}"
                         if fkey in info.entity_fields:
-                            e_env[fl.name] = EnvSlot(ty=info.entity_fields[fkey])
+                            e_env[fl.name] = binding(info.entity_fields[fkey])
                     i = i + 1
             rst = d.rels_start
             rln = d.rels_len
@@ -1725,7 +1754,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                     decreases: rln - j
                     if rst + j >= 0 and rst + j < len(a.fields):
                         rl = a.fields[rst + j]
-                        e_env[rl.name] = EnvSlot(ty=f"list[{rl.target}]")
+                        e_env[rl.name] = binding(f"list[{rl.target}]")
                     j = j + 1
             ist = d.req_start
             iln = d.req_len
@@ -1750,9 +1779,9 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                         pm = a.params[pst + i]
                         pkey = f"{d.name}#{i}"
                         if pkey in info.func_param_types:
-                            f_env[pm.name] = EnvSlot(ty=info.func_param_types[pkey])
+                            f_env[pm.name] = binding(info.func_param_types[pkey])
                         else:
-                            f_env[pm.name] = EnvSlot(ty="any")
+                            f_env[pm.name] = binding("any")
                     i = i + 1
             rty = "void"
             dname = d.name
@@ -1772,7 +1801,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
             # Check ensures (with `result` bound to return type)
             ens_env: map[str, EnvSlot] = {}
             _cp = copy_env_into(f_env, mut ens_env)
-            ens_env["result"] = EnvSlot(ty=rty)
+            ens_env["result"] = binding(rty)
             est = d.ens_start
             eln = d.ens_len
             if est >= 0 and eln >= 0 and est <= len(a.expr_ids) and eln <= len(a.expr_ids) - est and eln <= 1000:
