@@ -400,6 +400,10 @@ def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
         return right
     if right == "<empty>":
         return left
+    if (left == "list[<empty>]" and str_starts_with(right, "list[")) or (left == "map[<empty>,<empty>]" and str_starts_with(right, "map[")):
+        return right
+    if (right == "list[<empty>]" and str_starts_with(left, "list[")) or (right == "map[<empty>,<empty>]" and str_starts_with(left, "map[")):
+        return left
     if str_starts_with(left, "fn->[") and str_starts_with(right, "fn->["):
         sig = join_callback_parts(strip_generic_inner(left, 5), strip_generic_inner(right, 5), fuel - 1)
         if sig != "":
@@ -1405,16 +1409,6 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
             return "any"
         held = result_ok_type(args[0])
         fallback = args[1]
-        if held == "<empty>":
-            return fallback
-        # An empty literal is fresh. A variable of unknown element type
-        # could alias a populated collection and cannot be specialized.
-        default_id = fp_second_arg(a, ex, piped)
-        if default_id >= 0 and default_id < len(a.exprs):
-            value = a.exprs[default_id]
-            if value.items_len == 0 and ((value.kind == "list" and str_starts_with(held, "list[")) or (value.kind == "map" and str_starts_with(held, "map["))):
-                _ = set_expr_type(mut info, default_id, held)
-                return held
         joined = join_callback_parts(held, fallback, 128)
         if joined == "":
             _ = add_err(mut info, ex.line, f"unwrap_or cannot combine {held} with {fallback}")
@@ -1501,6 +1495,13 @@ def check_call_expr(
                 at = "any"
                 if stores_value:
                     at = stored_type(a, mut info, env, ca.val, fuel - 1)
+                    # Only a fresh literal is known to contain no values.
+                    if ca.val >= 0 and ca.val < len(a.exprs):
+                        value = a.exprs[ca.val]
+                        if value.items_len == 0 and value.kind == "list":
+                            at = "list[<empty>]"
+                        if value.items_len == 0 and value.kind == "map":
+                            at = "map[<empty>,<empty>]"
                 else:
                     at = check_expr(a, mut info, env, ca.val, fuel - 1)
                 arg_tys = arg_tys.append(at)
