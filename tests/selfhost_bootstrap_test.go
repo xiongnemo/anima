@@ -171,6 +171,12 @@ def main() -> int:
     print(s.ints([1, xs |> sum()]))
     print(s.ints([1, xs |> filter(x => x > 1) |> sum()]))
     print(s.ints(fp.filter(xs, x => x > 0) |> drop(1) |> take(1) |> map(x => x)))
+    match Some(xs):
+        Some(values) -> print(values |> filter(x => x > 1))
+        None -> print(0)
+    match Ok(xs):
+        Ok(items) -> print(items |> take(1))
+        Err(_) -> print(0)
     print("a" |> re.find_all("abb", 2))
     match unpack():
         Ok(raw) -> print(raw.to_hex())

@@ -832,7 +832,7 @@ def check_expr(
         return bt
 
     if ek == "match":
-        _t = check_expr(a, mut info, env, ex.left, fuel - 1)
+        subject = check_expr(a, mut info, env, ex.left, fuel - 1)
         st = ex.items_start
         ln = ex.items_len
         res_ty = "any"
@@ -845,7 +845,7 @@ def check_expr(
                     arm = a.match_arms[st + i]
                     arm_env: map[str, EnvSlot] = {}
                     _cp = copy_env_into(env, mut arm_env)
-                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, subject, fuel - 1)
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
                     vt = check_expr(a, mut info, arm_env, arm.val, fuel - 1)
@@ -1383,24 +1383,32 @@ def copy_env_into(src: map[str, EnvSlot], mut dst: map[str, EnvSlot]) -> int:
             dst[k] = src[k]
     return 0
 
-def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, fuel: SemaFuel) -> int:
+def bind_pat_mut(a: ast.ProgramArena, mut out: map[str, EnvSlot], pid: int, subject: str, fuel: SemaFuel) -> int:
     decreases: fuel
     if fuel == 0 or pid < 0 or pid >= len(a.pats):
         return 0
     pt = a.pats[pid]
     if pt.kind == "var" and pt.name != "" and pt.name != "_":
-        out[pt.name] = EnvSlot(ty="any")
+        out[pt.name] = EnvSlot(ty=subject)
         return 0
     if pt.kind == "variant":
         st = pt.fields_start
         ln = pt.fields_len
+        payload = "any"
+        if ln == 1:
+            if (pt.name == "Some" and str_starts_with(subject, "Option[")) or (pt.name == "Ok" and str_starts_with(subject, "Result[")):
+                payload = result_ok_type(subject)
+            elif pt.name == "Err" and str_starts_with(subject, "Result["):
+                parts = split_top_comma(strip_generic_inner(subject, 7))
+                if len(parts) == 2:
+                    payload = parts[1]
         if st >= 0 and ln >= 0 and st <= len(a.pat_ids) and ln <= len(a.pat_ids) - st and ln <= 64:
             i: int[0..64] = 0
             while i < ln:
                 invariant: i >= 0 and i <= ln
                 decreases: ln - i
                 if st + i >= 0 and st + i < len(a.pat_ids):
-                    _b = bind_pat_mut(a, mut out, a.pat_ids[st + i], fuel - 1)
+                    _b = bind_pat_mut(a, mut out, a.pat_ids[st + i], payload, fuel - 1)
                 i = i + 1
     return 0
 
@@ -1554,7 +1562,7 @@ def check_stmt(
         return 0
 
     if sk == "match":
-        _t = check_expr(a, mut info, cur, st.expr1, fuel - 1)
+        subject = check_expr(a, mut info, cur, st.expr1, fuel - 1)
         ast_s = st.body_start
         aln = st.body_len
         if ast_s >= 0 and aln >= 0 and ast_s <= len(a.match_arms) and aln <= len(a.match_arms) - ast_s and aln <= 10_000:
@@ -1566,7 +1574,7 @@ def check_stmt(
                     arm = a.match_arms[ast_s + i]
                     arm_env: map[str, EnvSlot] = {}
                     _cp = copy_env_into(cur, mut arm_env)
-                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, fuel - 1)
+                    _bp = bind_pat_mut(a, mut arm_env, arm.pat, subject, fuel - 1)
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
                     _env = check_stmt_list(a, mut info, mut arm_env, ret_ty, arm.body_start, arm.body_len, fuel - 1)
