@@ -8,6 +8,21 @@ import (
 	"github.com/xiongnemo/anima/internal/parser"
 )
 
+func TestLambdaTryHasIndependentReturn(t *testing.T) {
+	p, err := parser.Parse("lambda.anm", `import std.fs as fs
+def outer() -> Result[int, str]:
+    read = () => Ok(fs.read_bytes("data", 1)?)
+    print(read())
+    return Ok(0)
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Check(p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSemaValidPipelineAndFrameInference(t *testing.T) {
 	src := `
 import std.socket as sock

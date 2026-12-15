@@ -3365,7 +3365,11 @@ func (c *checker) checkLambdaWith(lam *ast.LambdaExpr, sc *scope, types []Type) 
 		lsc.defineLocal(pname, varBinding{ty: types[i], span: lam.Span})
 		ps[i] = FuncParamInfo{Name: pname, Type: types[i]}
 	}
+	// A ? in this expression returns from the lambda, not its caller.
+	outer := c.curReturn
+	c.curReturn = nil
 	rt, err := c.checkExpr(lam.Body, lsc)
+	c.curReturn = outer
 	if err != nil {
 		return nil, err
 	}
