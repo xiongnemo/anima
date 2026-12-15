@@ -977,6 +977,8 @@ def emit_stdlib_call(
         tmp = fresh_tmp(mut g, "cargs")
         _l = cg_line(mut g, f"AnimaVal {tmp} = v_list_new(0, NULL); for (int _ai = 0; _ai < g_argc; _ai++) v_list_push({tmp}, v_str(g_argv[_ai]));")
         return tmp
+    elif full == "std.cli.parse_int":
+        return f"cli_parse_int(({a0}).u.s)"
     elif full == "std.cli.env_get":
         tmp = fresh_tmp(mut g, "env")
         _l = cg_line(mut g, f"const char *{tmp}_p = getenv(({a0}).u.s); AnimaVal {tmp} = {tmp}_p ? v_some(v_str({tmp}_p)) : v_none();")

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima 标准库参考</title>
-  <meta name="description" content="Anima 标准库完整参考：std.fp、std.concurrent、std.socket（TCP/UDP）、std.requests、std.json、std.bytes、std.crypto、std.fs、std.cli、std.time 与 std.io，附带形式化验证保证。" />
+  <meta name="description" content="Anima 标准库完整参考：std.fp、std.concurrent、std.socket（TCP/UDP）、std.requests、std.json、std.bytes、std.crypto、std.fs、std.cli、std.argparse、std.time 与 std.io，附带形式化验证保证。" />
   <link rel="stylesheet" href="../styles.css" />
 </head>
 <body>
@@ -47,14 +47,15 @@
         <li><a href="#fs">8. std.fs</a></li>
         <li><a href="#cli-time">9. std.cli 与 std.time</a></li>
         <li><a href="#io">10. std.io</a></li>
-        <li><a href="#nul-rules">11. 通用规则与双后端一致性</a></li>
+        <li><a href="#argparse">11. std.argparse</a></li>
+        <li><a href="#nul-rules">12. 通用规则与双后端一致性</a></li>
       </ul>
     </aside>
 
     <main class="docs-content">
       <h1>Anima 标准库参考</h1>
       <p class="section-sub">
-        共 8 组经过形式化验证的标准模块，在字节码 VM 与原生 C11 后端上语义完全一致。命令行运行 <code>anima stdlib</code> 可快速查看摘要。Markdown 原文：<a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">docs/stdlib.md</a>。
+        运行 <code>anima stdlib</code> 可查看字节码 VM 与原生 C11 后端共同支持的标准模块。Markdown 原文：<a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">docs/stdlib.md</a>。
       </p>
 
       <div class="search-empty" data-search-empty>
@@ -72,6 +73,7 @@ import std.bytes as bytes  # 字节缓冲区与大小端工具
 import std.crypto as crypto  # 哈希与 HMAC
 import std.fs as fs  # 文件系统访问
 import std.cli as cli  # 命令行参数
+import std.argparse as ap  # 参数解析与帮助
 import std.time as time  # 时钟与休眠</code></pre>
         <div class="callout">
           <strong>编译期证明义务：</strong>资源上限参数（<code>workers</code>、<code>queue_cap</code>、<code>cap</code>、<code>permits</code>、<code>port</code>、<code>max_bytes</code>、<code>timeout_ms</code>、<code>ms</code> 以及 <code>ByteView</code> 偏移/位宽）均由 SPARK 验证核静态证明在合法范围内。所有权句柄（<code>ThreadPool</code>、<code>TcpListener</code>、<code>TcpStream</code>、<code>UdpSocket</code>、<code>File</code>、<code>Session</code>、<code>Future</code>）均受单所有权检查，必须在每条路径上正确关闭或消费。
@@ -270,6 +272,7 @@ def main():
           <tbody>
             <tr><td><code>cli.args</code></td><td>—</td><td>返回 <code>list[str]</code>：首元素为程序路径，其后为命令行参数（<code>anima run f.anm -- a -b</code> 与原生 <code>./f a -b</code> 一致）。</td></tr>
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>返回 <code>Option[str]</code>（存在返回 <code>Some(val)</code>，否则 <code>None</code>）。</td></tr>
+            <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>将带可选正负号的 ASCII 十进制数字转为 <code>Result[int, str]</code>，拒绝空白和 64 位有符号整数溢出。</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>当前 Unix 毫秒时间戳（<code>int</code>）。</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code>（最长 24 小时，由 <code>ms_bounds</code> 静态证明）。</td></tr>
           </tbody>
@@ -308,8 +311,35 @@ def main() -&gt; int:  # 程序入口，返回值即退出码
     return 0  # 成功</code></pre>
       </section>
 
+      <section id="argparse" class="section-block">
+        <h2>11. <code>std.argparse</code></h2>
+        <p>声明一次参数，自动生成帮助。在在线试玩中修改下面的参数列表，或把它换成 <code>["--help"]</code>。实际写命令行程序时，换用 <code>ap.parse("copy", specs)</code>，它会自动跳过程序路径。</p>
+<pre><code data-lang="anima">import std.argparse as ap
+
+## 读取一个开关、一个整数和文件名。
+def main() -&gt; int:
+    specs = [
+        ap.flag("verbose", "v", "显示详情"),
+        ap.integer("count", "n", 1, "复制份数"),
+        ap.positional("file", "输入文件")
+    ]
+    argv = ["-v", "--count=3", "data.txt"]
+    match ap.parse_args("copy", specs, argv):
+        Err(msg) -&gt;
+            print(msg)
+            return 2
+        Ok(args) -&gt;
+            if args.help != "":
+                print(args.help)
+                return 0
+            print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
+    return 0</code></pre>
+        <p>字符串选项用 <code>option(name, short, fallback, desc)</code>，必填选项用 <code>required(name, short, desc)</code>，剩余位置参数用 <code>remaining(name, desc)</code> 收集到 <code>args.rest</code>。不需要短名时传 <code>""</code>。用 <code>--</code> 结束选项解析。未知或重复选项、缺值和整数溢出返回 <code>Err</code>，库不会自行退出程序。</p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">完整 API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">试用订单对账命令行程序</a></p>
+      </section>
+
       <section id="nul-rules" class="section-block">
-        <h2>11. 通用规则与双后端一致性</h2>
+        <h2>12. 通用规则与双后端一致性</h2>
         <ul>
           <li><strong><code>str</code> 绝不含 NUL 字节：</strong>为确保 VM 与原生 C11 语义完全一致，<code>fs.read_text</code>、<code>file.read_text</code>、<code>stream.recv_text</code>、<code>bv.to_str</code>、HTTP 响应体与 <code>json.decode</code>（<code>\u0000</code>）遇 NUL 一律返回 <code>Err</code>。任意二进制数据请使用 <code>ByteView</code>（<code>stream.recv_bytes</code> / <code>std.bytes</code>）。</li>
           <li><strong>双后端错误文案一致：</strong>网络、TLS、HTTP 与 JSON 的错误字符串在 VM 与原生 C11 上保持与 Go 一致。</li>

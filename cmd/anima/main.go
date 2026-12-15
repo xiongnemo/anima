@@ -568,7 +568,7 @@ func writeJSON(v any) {
 }
 
 func cmdStdlib() int {
-	fmt.Println("=== Anima Verified Standard Library (8 Modules) ===")
+	fmt.Printf("=== Anima Verified Standard Library (%d Modules) ===\n", len(stdlib.Modules))
 	for _, m := range stdlib.Modules {
 		fmt.Printf("- %-16s %s\n    Formal Guarantee: %s\n", m.Path, m.Description, m.VerificationGuarantee)
 	}

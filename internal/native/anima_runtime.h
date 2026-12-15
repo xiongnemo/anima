@@ -760,6 +760,19 @@ static AnimaVal v_variant(const char *name, size_t n, AnimaVal *fields) {
 
 static AnimaVal v_ok(AnimaVal val) { return v_variant("Ok", 1, &val); }
 static AnimaVal v_err(const char *msg) { AnimaVal s = v_str(msg); return v_variant("Err", 1, &s); }
+
+static AnimaVal cli_parse_int(const char *text) {
+    const char *p = text;
+    if (*p == '+' || *p == '-') p++;
+    if (!*p) return v_err("expected an integer");
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9') return v_err("expected an integer");
+    }
+    errno = 0;
+    long long n = strtoll(text, NULL, 10);
+    if (errno == ERANGE || n < INT64_MIN || n > INT64_MAX) return v_err("integer out of range");
+    return v_ok(v_int((int64_t)n));
+}
 static AnimaVal v_some(AnimaVal val) { return v_variant("Some", 1, &val); }
 
 static bool v_is_variant(AnimaVal v, const char *name) {

@@ -14,6 +14,38 @@ import (
 	"github.com/xiongnemo/anima/internal/vm"
 )
 
+func TestBundledArgparse(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "specs.anm"), []byte(`import std.argparse as args
+def verbose() -> args.Spec:
+    return args.flag("verbose", "v", "Verbose")
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "main.anm")
+	prog, err := LoadSourceConfined(file, `import specs as s
+import std.argparse as ap
+def main() -> int:
+    print(ap.usage("demo", [s.verbose()]))
+    return 0
+`, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sema.Check(prog); err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range []string{
+		"import std.cli as ap\nimport std.argparse as ap\n",
+		"import std.argparse as ap\nimport std.cli as ap\n",
+		"import std.argparse as ap\ndef main() -> int:\n    print(ap._is_option(\"-v\"))\n    return 0\n",
+	} {
+		if _, err := LoadSource(file, src); err == nil {
+			t.Fatalf("unexpectedly linked: %s", src)
+		}
+	}
+}
+
 func TestLoadLocalModulesAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	utilSrc := `import std.bytes as x

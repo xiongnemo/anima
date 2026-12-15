@@ -1662,6 +1662,8 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		tmp := g.freshTmp("cargs")
 		g.line("AnimaVal %s = v_list_new(0, NULL); for (int _ai = 0; _ai < g_argc; _ai++) v_list_push(%s, v_str(g_argv[_ai]));", tmp, tmp)
 		return tmp
+	case "std.cli.parse_int":
+		return fmt.Sprintf("cli_parse_int((%s).u.s)", args[0])
 	case "std.cli.env_get":
 		tmp := g.freshTmp("env")
 		g.line("const char *%s_p = getenv((%s).u.s); AnimaVal %s = %s_p ? v_some(v_str(%s_p)) : v_none();", tmp, args[0], tmp, tmp, tmp)

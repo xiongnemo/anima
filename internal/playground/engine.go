@@ -11,6 +11,7 @@ import (
 	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lint"
+	"github.com/xiongnemo/anima/internal/loader"
 	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/verify/dist"
@@ -219,6 +220,11 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 		}
 	}
 
+	prog, err = loader.Link(prog, "")
+	if err != nil {
+		return Response{Action: action, Stage: "parse", Stderr: fmt.Sprintf("import error: %v", err),
+			Diagnostics: []diag.Diagnostic{diag.FrontendDiagnostic(diag.KernelParser, "import_error", err)}}
+	}
 	info, err := sema.Check(prog)
 	if err != nil {
 		return Response{

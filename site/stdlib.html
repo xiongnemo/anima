@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima Standard Library Reference</title>
-  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, std.time, and std.io — with formal verification guarantees." />
+  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, std.argparse, std.time, and std.io — with formal verification guarantees." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -47,14 +47,15 @@
         <li><a href="#fs">8. std.fs</a></li>
         <li><a href="#cli-time">9. std.cli &amp; std.time</a></li>
         <li><a href="#io">10. std.io</a></li>
-        <li><a href="#nul-rules">11. Cross-cutting rules</a></li>
+        <li><a href="#argparse">11. std.argparse</a></li>
+        <li><a href="#nul-rules">12. Cross-cutting rules</a></li>
       </ul>
     </aside>
 
     <main class="docs-content">
       <h1>Anima Standard Library Reference</h1>
       <p class="section-sub">
-        Eight verified module groups with identical semantics across the Bytecode VM and Native C11 backends. Run <code>anima stdlib</code> in the CLI for a quick summary. Markdown source: <a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">docs/stdlib.md</a>.
+        Run <code>anima stdlib</code> for the modules available on both the Bytecode VM and Native C11 backends. Markdown source: <a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md" target="_blank" rel="noopener">docs/stdlib.md</a>.
       </p>
 
       <div class="search-empty" data-search-empty>
@@ -72,6 +73,7 @@ import std.bytes as bytes  # byte buffers and big/little-endian helpers
 import std.crypto as crypto  # hashes and HMAC
 import std.fs as fs  # file system access
 import std.cli as cli  # command-line arguments
+import std.argparse as ap  # options and help
 import std.time as time  # clocks and sleeping</code></pre>
         <div class="callout">
           <strong>Compile-time proof obligations:</strong> Resource bounds (<code>workers</code>, <code>queue_cap</code>, <code>cap</code>, <code>permits</code>, <code>port</code>, <code>max_bytes</code>, <code>timeout_ms</code>, <code>ms</code>, and <code>ByteView</code> offsets/widths) are proved in range by the SPARK kernel before execution. Owned handles (<code>ThreadPool</code>, <code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>Session</code>, <code>Future</code>) are checked for single-owner cleanup on every path.
@@ -270,6 +272,7 @@ def main():
           <tbody>
             <tr><td><code>cli.args</code></td><td>—</td><td>Returns <code>list[str]</code>: program path followed by arguments (identical under <code>anima run f.anm -- a -b</code> and <code>./f a -b</code>).</td></tr>
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>Returns <code>Option[str]</code> (<code>Some(val)</code> if set, <code>None</code> otherwise).</td></tr>
+            <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>Signed decimal to <code>Result[int, str]</code>. Optional sign, ASCII digits only; rejects whitespace and 64-bit overflow.</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>Current Unix timestamp in milliseconds (<code>int</code>).</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code> (at most 24 hours, proved by <code>ms_bounds</code>).</td></tr>
           </tbody>
@@ -308,8 +311,35 @@ def main() -&gt; int:  # entry point; the exit code is the return value
     return 0  # success</code></pre>
       </section>
 
+      <section id="argparse" class="section-block">
+        <h2>11. <code>std.argparse</code></h2>
+        <p>Declare flags, values and positionals once. In the Playground, edit the list below or replace it with <code>["--help"]</code>. For a real CLI, use <code>ap.parse("copy", specs)</code> instead: it skips the program path automatically.</p>
+<pre><code data-lang="anima">import std.argparse as ap
+
+## Read a switch, an integer and a filename.
+def main() -&gt; int:
+    specs = [
+        ap.flag("verbose", "v", "Print details"),
+        ap.integer("count", "n", 1, "Number of copies"),
+        ap.positional("file", "Input file")
+    ]
+    argv = ["-v", "--count=3", "data.txt"]
+    match ap.parse_args("copy", specs, argv):
+        Err(msg) -&gt;
+            print(msg)
+            return 2
+        Ok(args) -&gt;
+            if args.help != "":
+                print(args.help)
+                return 0
+            print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
+    return 0</code></pre>
+        <p>Use <code>option(name, short, fallback, desc)</code> for strings, <code>required(name, short, desc)</code> for required options and <code>remaining(name, desc)</code> for trailing arguments in <code>args.rest</code>. Use <code>""</code> for no short alias and <code>--</code> to stop parsing options. Unknown or repeated options, missing values and integer overflow return <code>Err</code>; the library never exits.</p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">Full API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">Try the order reconciliation CLI</a></p>
+      </section>
+
       <section id="nul-rules" class="section-block">
-        <h2>11. Cross-cutting rules</h2>
+        <h2>12. Cross-cutting rules</h2>
         <ul>
           <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
           <li><strong>Identical error strings:</strong> Network, TLS, HTTP, and JSON error texts match Go's wording on both VM and Native C11 backends.</li>

@@ -1,5 +1,18 @@
 package stdlib
 
+import _ "embed"
+
+//go:embed argparse.anm
+var argparse string
+
+// Source returns Anima modules bundled with the compiler, not runtime intrinsics.
+func Source(path string) (string, bool) {
+	if path == "std.argparse" {
+		return argparse, true
+	}
+	return "", false
+}
+
 // ModuleSpec describes each formally-verified standard library modules.
 type ModuleSpec struct {
 	Path                  string
@@ -45,8 +58,23 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.fs",
-		Description:           "File I/O (open, read_text, write_atomic), std.cli (args, env_get), and std.time (now_ms, sleep_ms)",
+		Description:           "File I/O (open, read_text, write_atomic)",
 		VerificationGuarantee: "Linear File Typestate close checks + atomic temp-rename writes",
+	},
+	{
+		Path:                  "std.cli",
+		Description:           "Process arguments (args), decimal integers (parse_int) and environment (env_get)",
+		VerificationGuarantee: "Missing variables use Option[str]; invalid or out-of-range integers return Err",
+	},
+	{
+		Path:                  "std.argparse",
+		Description:           "Declarative command-line flags, string and integer options, positionals and automatic help",
+		VerificationGuarantee: "Anima source verified with the caller; checked indexing; parse errors returned as Result",
+	},
+	{
+		Path:                  "std.time",
+		Description:           "Wall clock (now_ms) and bounded sleep (sleep_ms)",
+		VerificationGuarantee: "Sleep duration proved in 0..86_400_000 ms",
 	},
 	{
 		Path:                  "std.io",

@@ -89,6 +89,7 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
 | File | Docs | Shows |
 |---|---|---|
+| `examples/orders_check.anm` | [docs/example/orders_check.md](docs/example/orders_check.md) | a CLI with `std.argparse`: check a JSON order batch against an expected total in cents |
 | `examples/escrow_service.anm` | [docs/example/escrow_service.md](docs/example/escrow_service.md) | entities with invariants, a port protocol, a monitor with a safety property and progress, a sound workflow |
 | `examples/secure_gateway.anm` | [docs/example/secure_gateway.md](docs/example/secure_gateway.md) | a network service: sockets, JSON decoding into entities, byte views, pipelines |
 | `examples/concurrent_http.anm` | [docs/example/concurrent_http.md](docs/example/concurrent_http.md) | a concurrent HTTP server: each connection is moved into a worker of a thread pool |

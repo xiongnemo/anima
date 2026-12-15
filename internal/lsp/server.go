@@ -422,11 +422,9 @@ func (s *Server) handleHover(p TextDocumentPositionParams) *Hover {
 	// Qualified reference: alias.symbol
 	if qual != "" {
 		if imp, ok := snap.Imports[qual]; ok {
-			if imp.IsLocal && imp.TargetFS != "" {
-				if modSnap := s.getImportedDoc(imp.TargetFS); modSnap != nil {
-					if sym, ok := modSnap.Symbols[word]; ok {
-						return &Hover{Contents: MarkupContent{Kind: "markdown", Value: sym.Doc}}
-					}
+			if modSnap := s.importedSymbols(imp); modSnap != nil {
+				if sym, ok := modSnap.Symbols[word]; ok {
+					return &Hover{Contents: MarkupContent{Kind: "markdown", Value: sym.Doc}}
 				}
 			} else {
 				for _, ms := range sema.StdlibMemberSigs(imp.RawPath) {

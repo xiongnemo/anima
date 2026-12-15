@@ -9,6 +9,7 @@ import (
 	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/pkg"
+	"github.com/xiongnemo/anima/internal/stdlib"
 )
 
 type loadedModule struct {
@@ -61,14 +62,20 @@ func loadSourceWithRoot(filePath, src, allowedRoot string) (*ast.Program, error)
 	if err != nil {
 		return nil, err
 	}
-	hasLocalImport := false
+	return Link(prog, allowedRoot)
+}
+
+// Link resolves imports in a parsed program. It rewrites the AST in place.
+func Link(prog *ast.Program, allowedRoot string) (*ast.Program, error) {
+	filePath := prog.File
+	needsLink := false
 	for _, d := range prog.Decls {
-		if imp, ok := d.(*ast.ImportDecl); ok && !isStdImport(imp.Path) {
-			hasLocalImport = true
+		if imp, ok := d.(*ast.ImportDecl); ok && !isIntrinsic(imp.Path) {
+			needsLink = true
 			break
 		}
 	}
-	if !hasLocalImport {
+	if !needsLink {
 		return prog, nil
 	}
 
@@ -108,8 +115,9 @@ func isWithinRoot(root, target string) bool {
 	return true
 }
 
-func isStdImport(path string) bool {
-	return strings.HasPrefix(path, "std.")
+func isIntrinsic(path string) bool {
+	_, bundled := stdlib.Source(path)
+	return strings.HasPrefix(path, "std.") && !bundled
 }
 
 func canonicalStdPath(path string) string {
@@ -183,6 +191,7 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 	}
 
 	localAliases := map[string]*loadedModule{}
+	aliases := map[string]bool{}
 	stdAliasRewrite := map[string]string{}
 	var bodyDecls []ast.Decl
 
@@ -192,7 +201,11 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 			bodyDecls = append(bodyDecls, d)
 			continue
 		}
-		if isStdImport(imp.Path) {
+		if aliases[imp.Alias] {
+			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
+		}
+		aliases[imp.Alias] = true
+		if isIntrinsic(imp.Path) {
 			canon := canonicalStdPath(imp.Path)
 			alias := imp.Alias
 			if existing, exists := l.stdImports[alias]; exists {
@@ -217,19 +230,20 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 			continue
 		}
 
-		if _, dup := localAliases[imp.Alias]; dup {
-			return nil, fmt.Errorf("%s: duplicate import alias %q", imp.Span, imp.Alias)
-		}
-		target, err := l.resolveImportPath(absPath, imp.Path)
-		if err != nil {
-			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
-		}
-		absTarget, err := filepath.Abs(target)
-		if err != nil {
-			return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
-		}
-		if l.allowedRoot != "" && !isWithinRoot(l.allowedRoot, absTarget) {
-			return nil, fmt.Errorf("%s: import %q escapes allowed project root", imp.Span, imp.Path)
+		src, bundled := stdlib.Source(imp.Path)
+		absTarget := imp.Path
+		if !bundled {
+			target, err := l.resolveImportPath(absPath, imp.Path)
+			if err != nil {
+				return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
+			}
+			absTarget, err = filepath.Abs(target)
+			if err != nil {
+				return nil, fmt.Errorf("%s: resolve import %q: %w", imp.Span, imp.Path, err)
+			}
+			if l.allowedRoot != "" && !isWithinRoot(l.allowedRoot, absTarget) {
+				return nil, fmt.Errorf("%s: import %q escapes allowed project root", imp.Span, imp.Path)
+			}
 		}
 		if l.visiting[absTarget] {
 			return nil, fmt.Errorf("%s: circular import involving %q", imp.Span, imp.Path)
@@ -238,11 +252,14 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 			localAliases[imp.Alias] = mod
 			continue
 		}
-		raw, err := os.ReadFile(absTarget)
-		if err != nil {
-			return nil, fmt.Errorf("%s: cannot load module %q (%s): %w", imp.Span, imp.Path, absTarget, err)
+		if !bundled {
+			raw, err := os.ReadFile(absTarget)
+			if err != nil {
+				return nil, fmt.Errorf("%s: cannot load module %q (%s): %w", imp.Span, imp.Path, absTarget, err)
+			}
+			src = string(raw)
 		}
-		subProg, err := parser.Parse(absTarget, string(raw))
+		subProg, err := parser.Parse(absTarget, src)
 		if err != nil {
 			return nil, fmt.Errorf("in imported module %s: %w", imp.Path, err)
 		}
@@ -251,6 +268,13 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 		delete(l.visiting, absTarget)
 		if err != nil {
 			return nil, err
+		}
+		if bundled {
+			for name := range mod.exports {
+				if strings.HasPrefix(name, "_") {
+					delete(mod.exports, name)
+				}
+			}
 		}
 		l.loaded[absTarget] = mod
 		localAliases[imp.Alias] = mod

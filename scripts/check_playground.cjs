@@ -39,6 +39,13 @@ async function check() {
   const msg = await ready;
   assert.equal(msg.type, 'ready', msg.error);
   assert.equal(msg.schema, 'anima.diagnostics/v2');
+  for (const page of ['stdlib.html', 'zh/stdlib.html']) {
+    const ref = readFileSync(resolve(root, page), 'utf8');
+    const code = ref.match(/id="argparse"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>');
+    const parsed = await run(code);
+    assert.equal(parsed.ok, true, parsed.stderr);
+    assert.equal(parsed.stdout.trim(), 'data.txt 3 True');
+  }
   const expected = ['proved', 'proved', 'proved', 'bounded_pass', 'bounded_pass'];
   const result = await run(source);
   assert.equal(result.ok, true, result.stderr);

@@ -2,7 +2,6 @@
 # Used for differential parity testing against Go's internal/verify/petri and internal/verify/lts.
 
 import std.cli as cli
-import std.fs as fs
 import "./ast.anm" as ast
 import "./lexer.anm" as lex
 import "./parser_ast.anm" as par
@@ -33,7 +32,7 @@ def collect_local_files(
     if cp in mc.visited:
         return Ok(0)
     mc.visited[cp] = True
-    src = fs.read_text(cp)?
+    src = ldr.read_module(cp)?
     toks = lex.lex_source(src)?
     prog = par.parse_tokens(toks)?
     for d in prog.decls:
@@ -59,7 +58,7 @@ def run_file(mode: str, path: str) -> int:
                 all_wfs: list[petri.WorkflowResult] = []
                 all_ok = True
                 for fp in mc.ordered:
-                    sres = fs.read_text(fp)
+                    sres = ldr.read_module(fp)
                     match sres:
                         Err(e) ->
                             print(f"READ_ERR {e}")
@@ -94,7 +93,7 @@ def run_file(mode: str, path: str) -> int:
                 all_sys: list[lts.SystemResult] = []
                 all_ok = True
                 for fp in mc.ordered:
-                    sres = fs.read_text(fp)
+                    sres = ldr.read_module(fp)
                     match sres:
                         Err(e) ->
                             print(f"READ_ERR {e}")

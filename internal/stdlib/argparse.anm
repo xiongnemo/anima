@@ -1,0 +1,210 @@
+##! Declarative command-line parsing. No printing or process exits.
+import std.bytes as _ap_bytes
+import std.cli as _ap_cli
+
+## One argument declaration. Use the constructors below; omit dashes from names.
+entity Spec:
+    name: str
+    short: str
+    kind: str
+    fallback: str
+    desc: str
+
+## On `-h` or `--help`, print `help` and stop before using the values.
+entity Args:
+    help: str
+    seen: map[str, bool]
+    strings: map[str, str]
+    numbers: map[str, int]
+    rest: list[str]
+
+## A switch, off unless present. Pass "" for no short alias.
+def flag(name: str, short: str, desc: str) -> Spec:
+    return Spec(name=name, short=short, kind="flag", fallback="", desc=desc)
+
+## A string option with a default.
+def option(name: str, short: str, fallback: str, desc: str) -> Spec:
+    return Spec(name=name, short=short, kind="option", fallback=fallback, desc=desc)
+
+## A required string option.
+def required(name: str, short: str, desc: str) -> Spec:
+    return Spec(name=name, short=short, kind="required", fallback="", desc=desc)
+
+## A signed decimal int option with a default.
+def integer(name: str, short: str, fallback: int, desc: str) -> Spec:
+    return Spec(name=name, short=short, kind="integer", fallback=str(fallback), desc=desc)
+
+## One required positional string, assigned in declaration order.
+def positional(name: str, desc: str) -> Spec:
+    return Spec(name=name, short="", kind="positional", fallback="", desc=desc)
+
+## Collect zero or more trailing positional strings in `args.rest`.
+def remaining(name: str, desc: str) -> Spec:
+    return Spec(name=name, short="", kind="remaining", fallback="", desc=desc)
+
+## Was the named argument explicitly supplied, rather than defaulted?
+def has(args: Args, name: str) -> bool:
+    return name in args.seen
+
+## Read a string option or positional by name; absent keys return "".
+def text(args: Args, name: str) -> str:
+    if name in args.strings:
+        return args.strings[name]
+    return ""
+
+## Read an integer option by name; absent keys return 0.
+def number(args: Args, name: str) -> int:
+    if name in args.numbers:
+        return args.numbers[name]
+    return 0
+
+def _valid_name(s: str, short: bool) -> bool:
+    v = _ap_bytes.from_str(s)
+    n = v.len()
+    if n == 0 or (short and n != 1):
+        return False
+    for i in 0..n:
+        b = v.read_u8(i)
+        letter = (65 <= b and b <= 90) or (97 <= b and b <= 122)
+        if not letter and (i == 0 or (b != 45 and b != 95 and (b < 48 or b > 57))):
+            return False
+    return True
+
+## Render usage and descriptions without reading the command line.
+def usage(program: str, specs: list[Spec]) -> str:
+    synopsis = f"Usage: {program} [options]"
+    lines = "\n  -h, --help  Show this help"
+    for spec in specs:
+        label = spec.name
+        if spec.kind == "positional":
+            synopsis = f"{synopsis} <{label}>"
+        elif spec.kind == "remaining":
+            synopsis = f"{synopsis} [{label}...]"
+        else:
+            label = f"--{label}"
+            if spec.short != "":
+                label = f"-{spec.short}, {label}"
+            if spec.kind == "integer":
+                label = f"{label} INT (default: {spec.fallback})"
+            elif spec.kind == "required":
+                label = f"{label} VALUE (required)"
+            elif spec.kind == "option":
+                label = f"{label} VALUE"
+                if spec.fallback != "":
+                    label = f"{label} (default: {spec.fallback})"
+        lines = f"{lines}\n  {label}  {spec.desc}"
+    return f"{synopsis}{lines}"
+
+def _is_option(s: str) -> bool:
+    v = _ap_bytes.from_str(s)
+    return v.len() > 1 and v.read_u8(0) == 45
+
+def _option_parts(s: str) -> Result[list[str], str]:
+    v = _ap_bytes.from_str(s)
+    n = v.len()
+    for i in 0..n:
+        if v.read_u8(i) == 61:
+            key = v.slice(0, i).to_str()?
+            val = v.slice(i + 1, n).to_str()?
+            return Ok([key, val])
+    return Ok([s])
+
+## Parse explicit arguments WITHOUT argv[0]. Use `--` to end option processing.
+def parse_args(program: str, specs: list[Spec], argv: list[str]) -> Result[Args, str]:
+    args = Args(help="", seen={}, strings={}, numbers={}, rest=[])
+    names: map[str, bool] = {}
+    options: map[str, Spec] = {}
+    positions: list[str] = []
+    tail = ""
+    for spec in specs:
+        name = spec.name
+        if not _valid_name(name, False) or name == "help" or name in names:
+            return Err(f"invalid, reserved or duplicate name: {name}")
+        names[name] = True
+        if spec.kind == "positional" or spec.kind == "remaining":
+            if tail != "" or spec.short != "":
+                return Err(f"invalid positional declaration: {name}")
+            if spec.kind == "remaining":
+                tail = name
+            else:
+                positions = positions.append(name)
+        else:
+            options[f"--{name}"] = spec
+            if spec.short != "":
+                alias = f"-{spec.short}"
+                if not _valid_name(spec.short, True) or alias == "-h" or alias in options:
+                    return Err(f"invalid, reserved or duplicate alias: {alias}")
+                options[alias] = spec
+            if spec.kind == "integer":
+                args.numbers[name] = _ap_cli.parse_int(spec.fallback)?
+            elif spec.kind == "option":
+                args.strings[name] = spec.fallback
+            elif spec.kind != "flag" and spec.kind != "required":
+                return Err(f"unknown argument kind: {spec.kind}")
+    literal = False
+    pos = 0
+    consumed = False
+    for i in 0..len(argv):
+        word = argv[i]
+        if consumed:
+            consumed = False
+        elif not literal and word == "--":
+            literal = True
+        elif not literal and (word == "--help" or word == "-h"):
+            args.help = usage(program, specs)
+            return Ok(args)
+        elif not literal and _is_option(word):
+            parts: list[str] = _option_parts(word)?
+            if len(parts) == 0:
+                return Err("empty option")
+            key = parts[0]
+            if not (key in options):
+                return Err(f"unknown option: {key}")
+            opt = options[key]
+            if opt.name in args.seen:
+                return Err(f"duplicate option: {key}")
+            args.seen[opt.name] = True
+            if opt.kind == "flag":
+                if len(parts) > 1:
+                    return Err(f"{key} does not take a value")
+            else:
+                val = ""
+                if len(parts) > 1:
+                    val = parts[1]
+                else:
+                    if i + 1 >= len(argv):
+                        return Err(f"missing value for {key}")
+                    val = argv[i + 1]
+                    if _is_option(val) and (opt.kind != "integer" or val == "--" or val in options or val == "--help" or val == "-h"):
+                        return Err(f"missing value for {key}")
+                    consumed = True
+                if opt.kind == "integer":
+                    match _ap_cli.parse_int(val):
+                        Ok(num) -> args.numbers[opt.name] = num
+                        Err(msg) -> return Err(f"{key}: {msg}")
+                else:
+                    args.strings[opt.name] = val
+        elif pos >= 0 and pos < len(positions) and pos < 9223372036854775807:
+            pname = positions[pos]
+            args.strings[pname] = word
+            args.seen[pname] = True
+            pos += 1
+        elif tail != "":
+            args.rest = args.rest.append(word)
+            args.seen[tail] = True
+        else:
+            return Err(f"unexpected argument: {word}")
+    if pos >= 0 and pos < len(positions):
+        return Err(f"missing argument: {positions[pos]}")
+    for spec in specs:
+        if spec.kind == "required" and not (spec.name in args.seen):
+            return Err(f"missing required option: --{spec.name}")
+    return Ok(args)
+
+## Parse the current process's arguments, skipping the program name.
+def parse(program: str, specs: list[Spec]) -> Result[Args, str]:
+    raw: list[str] = _ap_cli.args()
+    argv: list[str] = []
+    for i in 1..len(raw):
+        argv = argv.append(raw[i])
+    return parse_args(program, specs, argv)

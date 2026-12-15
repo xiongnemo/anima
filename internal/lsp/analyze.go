@@ -628,16 +628,42 @@ func loadImportedSymbols(targetFS string) *docSnapshot {
 	if err != nil {
 		return nil
 	}
-	uri := PathToURI(targetFS)
-	prog, err := parser.Parse(targetFS, string(raw))
+	return sourceSymbols(targetFS, PathToURI(targetFS), string(raw))
+}
+
+func (s *Server) importedSymbols(imp importEntry) *docSnapshot {
+	if imp.IsLocal && imp.TargetFS != "" {
+		return s.getImportedDoc(imp.TargetFS)
+	}
+	src, ok := stdlib.Source(imp.RawPath)
+	if !ok {
+		return nil
+	}
+	snap := sourceSymbols(imp.RawPath, "", src)
+	if snap != nil {
+		public := snap.SymbolOrder[:0]
+		for _, name := range snap.SymbolOrder {
+			if strings.HasPrefix(name, "_") {
+				delete(snap.Symbols, name)
+			} else {
+				public = append(public, name)
+			}
+		}
+		snap.SymbolOrder = public
+	}
+	return snap
+}
+
+func sourceSymbols(targetFS, uri, src string) *docSnapshot {
+	prog, err := parser.Parse(targetFS, src)
 	if prog == nil && err != nil {
 		return nil
 	}
 	snap := &docSnapshot{
 		URI:     uri,
 		Path:    targetFS,
-		Text:    string(raw),
-		Lines:   strings.Split(string(raw), "\n"),
+		Text:    src,
+		Lines:   strings.Split(src, "\n"),
 		Symbols: map[string]symbolEntry{},
 		Imports: map[string]importEntry{},
 	}
