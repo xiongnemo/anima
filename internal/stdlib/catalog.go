@@ -5,8 +5,14 @@ import _ "embed"
 //go:embed argparse.anm
 var argparse string
 
+//go:embed toml.anm
+var toml string
+
 // Source returns Anima modules bundled with the compiler, not runtime intrinsics.
 func Source(path string) (string, bool) {
+	if path == "std.toml" {
+		return toml, true
+	}
 	if path == "std.argparse" {
 		return argparse, true
 	}
@@ -40,6 +46,11 @@ var Modules = []ModuleSpec{
 		Path:                  "std.requests",
 		Description:           "Synchronous & async pooled HTTP/HTTPS client (get, post, Session, get_async, gather)",
 		VerificationGuarantee: "Mandatory bounded timeout_ms: int[1..300_000] liveness contract + Petri Future consumption checks",
+	},
+	{
+		Path:                  "std.toml",
+		Description:           "TOML configuration subset: tables, strings, decimal integers, booleans and arrays",
+		VerificationGuarantee: "Anima source verified with the caller; checked indexing and Result errors for malformed input, duplicate keys and typed lookup failures",
 	},
 	{
 		Path:                  "std.json",
