@@ -597,6 +597,34 @@ def method_return_type(obj_ty: str, mname: str) -> str:
 # Expression Type Inference & Checking
 # ---------------------------------------------------------------------------
 
+def stored_type(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], eid: int, fuel: SemaFuel) -> str:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(a.exprs):
+        return "any"
+    fn = a.exprs[eid]
+    ty = check_expr(a, mut info, env, eid, fuel - 1)
+    if ty != "fn->any":
+        return ty
+    # Container lookups retain the signature, not the source binding.
+    name = fn.op
+    if fn.kind == "ident" and name in env:
+        ret = local_result(a, mut info, env[name], [], fn.line, fuel - 1)
+        return f"fn->[{ret}]"
+    if fn.kind != "lambda" or fn.items_len < 0 or fn.items_len > 64:
+        _ = add_err(mut info, fn.line, "invalid stored callback")
+        return "any"
+    params: list[str] = []
+    sig = "fn->["
+    i: int[0..64] = 0
+    while i < fn.items_len:
+        invariant: i >= 0 and i <= fn.items_len
+        decreases: fn.items_len - i
+        params = params.append("any")
+        sig = f"{sig}any,"
+        i = i + 1
+    result = lambda_result(a, mut info, env, fn, params, fuel - 1)
+    return f"{sig}{result}]"
+
 def check_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -777,7 +805,7 @@ def check_expr(
                 invariant: i >= 0 and i <= ln
                 decreases: ln - i
                 if st + i >= 0 and st + i < len(a.expr_ids):
-                    et = check_expr(a, mut info, env, a.expr_ids[st + i], fuel - 1)
+                    et = stored_type(a, mut info, env, a.expr_ids[st + i], fuel - 1)
                     if i == 0:
                         elem_ty = et
                     elif not types_compatible(elem_ty, et):
@@ -802,7 +830,7 @@ def check_expr(
                 if st + i >= 0 and st + i < len(a.map_entries):
                     me = a.map_entries[st + i]
                     kt = check_expr(a, mut info, env, me.key, fuel - 1)
-                    vt = check_expr(a, mut info, env, me.val, fuel - 1)
+                    vt = stored_type(a, mut info, env, me.val, fuel - 1)
                     if i == 0:
                         kty = kt
                         vty = vt
@@ -1464,7 +1492,11 @@ def check_call_expr(
         _s = set_expr_type(mut info, eid, mty)
         return mty
 
-    _t = check_expr(a, mut info, env, cid, fuel - 1)
+    callee = check_expr(a, mut info, env, cid, fuel - 1)
+    if str_starts_with(callee, "fn->["):
+        ret = callback_result(mut info, callee, arg_tys, ex.line)
+        _ = set_expr_type(mut info, eid, ret)
+        return ret
     _s = set_expr_type(mut info, eid, "any")
     return "any"
 

@@ -179,6 +179,8 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		{"typed_pipe_nested", "def use(f: fn(Result[int, str]) -> int, n: Result[int, str]) -> int:\n    return n |> f\n"},
 		{"typed_map", "def use(f: fn(int) -> str) -> list[str]:\n    return [1] |> map(f)\n"},
 		{"callback_alias", "def main() -> int:\n    f = () => 7\n    g = f\n    return g()\n"},
+		{"stored_callback", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f()\n"},
+		{"stored_unary", "def main() -> int:\n    fs = [x => 7]\n    f = fs[0]\n    return f(1)\n"},
 		{"void_callback", "def use(f: fn(int)):\n    f(1)\ndef apply(g: fn(int) -> void):\n    use(g)\n"},
 		{"map_workflow_try", `workflow W(n: int) -> Result[int, str]:
     start -> Finish
@@ -247,6 +249,8 @@ def main() -> int:
 	}{
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
+		{"stored_callback_arity", "def main() -> int:\n    fs = [() => 7]\n    f = fs[0]\n    return f(1)\n"},
+		{"stored_callback_return", "def main() -> int:\n    fs = [() => \"s\"]\n    f = fs[0]\n    return f()\n"},
 		{"typed_pipe_type", "def use(f: fn(str) -> int) -> int:\n    return 1 |> f\n"},
 		{"typed_pipe_no_params", "def use(f: fn() -> int) -> int:\n    return 1 |> f()\n"},
 		{"typed_call_type", "def use(f: fn(int) -> int) -> int:\n    return f(\"x\")\n"},
