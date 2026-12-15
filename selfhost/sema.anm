@@ -1215,6 +1215,22 @@ def lambda_result(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot
         _ = add_err(mut info, fn.line, "a lambda propagating an error must return Result")
     return result
 
+def callback_result(ty: str) -> str:
+    if str_starts_with(ty, "fn->"):
+        sig = bytes.from_str(ty)
+        if sig.len() > 4:
+            match sig.slice(4, sig.len()).to_str():
+                Ok(ret) -> return ret
+                Err(_) -> return "any"
+    return "any"
+
+def local_result(a: ast.ProgramArena, mut info: SemaInfo, slot: EnvSlot, args: list[str], fuel: SemaFuel) -> str:
+    decreases: fuel
+    src = slot.source
+    if fuel > 0 and src >= 0 and src < len(a.exprs):
+        return lambda_result(a, mut info, slot.captured, a.exprs[src], args, fuel - 1)
+    return callback_result(slot.ty)
+
 def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlot], ex: ast.ExprNode, name: str, args: list[str], piped: int, fuel: SemaFuel) -> str:
     decreases: fuel
     if fuel == 0:
@@ -1250,16 +1266,10 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
                 key = ref.op
                 if ref.kind == "lambda":
                     result = lambda_result(a, mut info, env, ref, [list_elem_type(items)], fuel - 1)
-                elif ref.kind == "ident" and key in env and env[key].source >= 0:
-                    src = env[key].source
-                    if src >= 0 and src < len(a.exprs):
-                        result = lambda_result(a, mut info, env[key].captured, a.exprs[src], [list_elem_type(items)], fuel - 1)
-                elif str_starts_with(args[1], "fn->") and not (ref.kind == "ident" and key in info.funcs):
-                    sig = bytes.from_str(args[1])
-                    if sig.len() > 4:
-                        match sig.slice(4, sig.len()).to_str():
-                            Ok(ret) -> result = ret
-                            Err(_) -> result = "any"
+                elif ref.kind == "ident" and key in env and str_starts_with(args[1], "fn->"):
+                    result = local_result(a, mut info, env[key], [list_elem_type(items)], fuel - 1)
+                elif ref.kind != "ident" and str_starts_with(args[1], "fn->"):
+                    result = callback_result(args[1])
                 else:
                     _ = add_err(mut info, ex.line, f"{name} expects a unary function")
     if name == "filter":
@@ -1353,6 +1363,10 @@ def check_call_expr(
                     _e = add_err(mut info, ex.line, f"variant \"{nm}\" expects {want_va} arguments, got {ln}")
             _s = set_expr_type(mut info, eid, vty)
             return vty
+        if nm in env:
+            ret = local_result(a, mut info, env[nm], arg_tys, fuel - 1)
+            _s = set_expr_type(mut info, eid, ret)
+            return ret
         if nm in info.funcs:
             _cu = check_user_func_args(a, mut info, ex.line, nm, st, ln, arg_tys, False, "")
             rty = "any"
@@ -1360,13 +1374,6 @@ def check_call_expr(
                 rty = info.func_ret[nm]
             _s = set_expr_type(mut info, eid, rty)
             return rty
-        if nm in env:
-            src = env[nm].source
-            ret = "any"
-            if src >= 0 and src < len(a.exprs) and a.exprs[src].kind == "lambda":
-                ret = lambda_result(a, mut info, env[nm].captured, a.exprs[src], arg_tys, fuel - 1)
-            _s = set_expr_type(mut info, eid, ret)
-            return ret
         if is_list_stage(nm):
             ty = check_list_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
             _ = set_expr_type(mut info, eid, ty)
