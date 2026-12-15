@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <io.h>
+#include <direct.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <process.h>
@@ -52,6 +53,8 @@ typedef intptr_t ssize_t;
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/types.h>
@@ -4032,22 +4035,24 @@ static wchar_t *an_utf8_to_wide(const char *s) {
 }
 #endif
 
-// "w" creates or empties the file and may read what it wrote; anything
-// else opens it to read.
-static AnimaVal fs_open(const char *path, const char *mode) {
+static int fs_open_fd(const char *path, const char *mode) {
+    bool append = mode && !strcmp(mode, "a");
+    bool write_mode = mode && strchr(mode, 'w');
 #ifdef _WIN32
     wchar_t *wpath = an_utf8_to_wide(path);
-    int fd = -1;
-    if (wpath) {
-        fd = (mode && strchr(mode, 'w')) ? _wopen(wpath, _O_RDWR | _O_CREAT | _O_TRUNC | _O_BINARY, _S_IREAD | _S_IWRITE)
-                                         : _wopen(wpath, _O_RDONLY | _O_BINARY);
-    } else {
-        errno = EINVAL;
-    }
+    if (!wpath) { errno = EINVAL; return -1; }
+    int flags = append ? _O_WRONLY | _O_CREAT | _O_APPEND :
+        write_mode ? _O_RDWR | _O_CREAT | _O_TRUNC : _O_RDONLY;
+    return _wopen(wpath, flags | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
-    int fd = (mode && strchr(mode, 'w')) ? open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0666)
-                                         : open(path, O_RDONLY | O_CLOEXEC);
+    int flags = append ? O_WRONLY | O_CREAT | O_APPEND :
+        write_mode ? O_RDWR | O_CREAT | O_TRUNC : O_RDONLY;
+    return open(path, flags | O_CLOEXEC, 0666);
 #endif
+}
+
+static AnimaVal fs_open(const char *path, const char *mode) {
+    int fd = fs_open_fd(path, mode);
     if (fd < 0) return fs_err("open", path, errno);
     AnimaHandle *h = calloc(1, sizeof(AnimaHandle));
     h->kind = HDL_FILE; h->fd = fd; h->sock = AN_INVALID_SOCK; h->path = strdup(path);
@@ -4087,20 +4092,14 @@ static bool fs_write_all(int fd, const char *text, size_t len) {
 #endif
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) return false;
+        if (n == 0) { errno = EIO; return false; }
         done += (size_t)n;
     }
     return true;
 }
 
 static AnimaVal fs_read_text(const char *path) {
-#ifdef _WIN32
-    wchar_t *wpath = an_utf8_to_wide(path);
-    int fd = -1;
-    if (wpath) fd = _wopen(wpath, _O_RDONLY | _O_BINARY);
-    else errno = EINVAL;
-#else
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-#endif
+    int fd = fs_open_fd(path, "r");
     if (fd < 0) return fs_err("open", path, errno);
     AnimaVal r = fs_read_rest(fd, path);
 #ifdef _WIN32
@@ -4129,7 +4128,7 @@ static AnimaVal fs_file_write_text(AnimaVal hv, const char *text) {
 
 // The text goes to a new file beside path, which then takes its name: a
 // reader sees the old text or the new, never a part of it.
-static AnimaVal fs_write_atomic(const char *path, const char *text) {
+static AnimaVal fs_write_atomic_n(const char *path, const char *text, size_t len) {
     const char *slash = strrchr(path, '/');
 #ifdef _WIN32
     const char *bslash = strrchr(path, '\\');
@@ -4158,7 +4157,6 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
         if (errno != EEXIST) break;
     }
     if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    size_t len = strlen(text);
     bool ok = fs_write_all(fd, text, len);
     if (_close(fd) != 0) ok = false;
     if (!ok) { _wunlink(wt); free(t.p); return v_err("write failed"); }
@@ -4177,7 +4175,6 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
     buf_put(&t, "/.anima-tmp-XXXXXX");
     int fd = mkstemp(t.p);
     if (fd < 0) { AnimaVal r = fs_err("open", t.p, errno); free(t.p); return r; }
-    size_t len = strlen(text);
     bool ok = fs_write_all(fd, text, len);
     if (close(fd) != 0) ok = false;
     if (!ok) { unlink(t.p); free(t.p); return v_err("write failed"); }
@@ -4196,6 +4193,180 @@ static AnimaVal fs_write_atomic(const char *path, const char *text) {
     free(t.p);
     return v_ok(v_int((int64_t)len));
 #endif
+}
+
+static AnimaVal fs_write_atomic(const char *path, const char *text) {
+    return fs_write_atomic_n(path, text, strlen(text));
+}
+
+static AnimaVal fs_failure(const char *name, const char *path) {
+    AnimaVal p = v_str(path), reason = v_variant(name, 1, &p);
+    return v_variant("Err", 1, &reason);
+}
+
+static AnimaVal fs_error(const char *path, int e) {
+    return fs_failure(e == ENOENT ? "FileMissing" :
+        e == EACCES || e == EPERM ? "FileDenied" : "FileIO", path);
+}
+
+static AnimaVal fs_write_bytes_atomic(AnimaVal path, AnimaVal data) {
+    AnimaVal r = fs_write_atomic_n(path.u.s, (const char *)data.u.hdl->bytes, data.u.hdl->bytes_len);
+    return v_is_variant(r, "Err") ? fs_failure("FileIO", path.u.s) : r;
+}
+
+// A stream returns the first chunk. Whole-file reads probe one byte past
+// the limit so a truncated prefix is never reported as the whole file.
+static AnimaVal fs_read_chunk(int fd, const char *path, int64_t limit, bool whole) {
+    size_t max = (size_t)rt_within(limit, 1, SOCK_MAX_RECV_TEXT) + (whole ? 1 : 0);
+    AnimaVal v = bytes_view(NULL, max);
+    size_t used = 0;
+    while (used < max) {
+#ifdef _WIN32
+        ssize_t n = _read(fd, v.u.hdl->bytes + used, (unsigned int)(max - used));
+#else
+        ssize_t n = read(fd, v.u.hdl->bytes + used, max - used);
+#endif
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return fs_error(path, errno);
+        if (!n) break;
+        used += (size_t)n;
+        if (!whole) break;
+    }
+    if (whole && used == max) return fs_failure("FileLimit", path);
+    if (!whole && !used) return fs_failure("FileEnd", path);
+    v.u.hdl->bytes_len = used;
+    return v_ok(v);
+}
+
+static AnimaVal fs_read_bytes(AnimaVal path, AnimaVal limit) {
+    int fd = fs_open_fd(path.u.s, "r");
+    if (fd < 0) return fs_error(path.u.s, errno);
+    AnimaVal r = fs_read_chunk(fd, path.u.s, limit.u.i, true);
+#ifdef _WIN32
+    _close(fd);
+#else
+    close(fd);
+#endif
+    return r;
+}
+
+static bool fs_file_open(AnimaVal f) {
+    return f.kind == VAL_HANDLE && f.u.hdl && f.u.hdl->kind == HDL_FILE && !f.u.hdl->closed;
+}
+static AnimaVal fs_bad_handle(AnimaVal f) {
+    const char *path = f.kind == VAL_HANDLE && f.u.hdl && f.u.hdl->kind == HDL_FILE ? f.u.hdl->path : "";
+    return fs_failure("FileIO", path);
+}
+static AnimaVal fs_file_read_bytes(AnimaVal f, AnimaVal limit) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
+    return fs_read_chunk(f.u.hdl->fd, f.u.hdl->path, limit.u.i, false);
+}
+static AnimaVal fs_file_write_bytes(AnimaVal f, AnimaVal data) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
+    size_t n = data.u.hdl->bytes_len;
+    if (!fs_write_all(f.u.hdl->fd, (const char *)data.u.hdl->bytes, n))
+        return fs_error(f.u.hdl->path, errno);
+    return v_ok(v_int((int64_t)n));
+}
+static AnimaVal fs_file_sync(AnimaVal f) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
+#ifdef _WIN32
+    int rc = _commit(f.u.hdl->fd);
+#else
+    int rc = fsync(f.u.hdl->fd);
+#endif
+    return rc ? fs_error(f.u.hdl->path, errno) : v_ok(v_int(0));
+}
+
+static AnimaVal fs_mkdir(AnimaVal path) {
+#ifdef _WIN32
+    wchar_t *p = an_utf8_to_wide(path.u.s);
+    if (!p) return fs_failure("FileIO", path.u.s);
+    int rc = _wmkdir(p);
+#else
+    int rc = mkdir(path.u.s, 0777);
+#endif
+    return rc ? fs_error(path.u.s, errno) : v_ok(v_int(0));
+}
+
+static int str_value_cmp(const void *a, const void *b) {
+    return strcmp(((const AnimaVal *)a)->u.s, ((const AnimaVal *)b)->u.s);
+}
+static AnimaVal fs_read_dir(AnimaVal path) {
+    AnimaVal names = v_list_new(0, NULL);
+#ifdef _WIN32
+    wchar_t *p = an_utf8_to_wide(path.u.s);
+    if (!p || !*p) return fs_failure("FileMissing", path.u.s);
+    AnimaBuf pattern = {0};
+    buf_put(&pattern, path.u.s);
+    buf_put(&pattern, "/*");
+    WIN32_FIND_DATAW entry;
+    HANDLE h = FindFirstFileW(an_utf8_to_wide(pattern.p), &entry);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND && GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES)
+            return v_ok(names);
+        return fs_error(path.u.s, e == ERROR_PATH_NOT_FOUND ? ENOENT : e == ERROR_ACCESS_DENIED ? EACCES : EIO);
+    }
+    do {
+        char name[4 * MAX_PATH];
+        if (!WideCharToMultiByte(CP_UTF8, 0, entry.cFileName, -1, name, sizeof name, NULL, NULL)) {
+            FindClose(h);
+            return fs_failure("FileIO", path.u.s);
+        }
+        if (strcmp(name, ".") && strcmp(name, "..")) v_list_push(names, v_str(name));
+    } while (FindNextFileW(h, &entry));
+    DWORD last = GetLastError();
+    FindClose(h);
+    if (last != ERROR_NO_MORE_FILES) return fs_failure("FileIO", path.u.s);
+#else
+    DIR *dir = opendir(path.u.s);
+    if (!dir) return fs_error(path.u.s, errno);
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) break;
+        const char *name = entry->d_name;
+        if (strcmp(name, ".") && strcmp(name, "..")) v_list_push(names, v_str(name));
+    }
+    int e = errno;
+    closedir(dir);
+    if (e) return fs_error(path.u.s, e);
+#endif
+    if (names.u.list->len > 1)
+        qsort(names.u.list->items, names.u.list->len, sizeof(AnimaVal), str_value_cmp);
+    return v_ok(names);
+}
+
+static AnimaVal path_join(AnimaVal dir, AnimaVal name) {
+    if (!*dir.u.s) return name;
+    if (!*name.u.s) return dir;
+    AnimaBuf b = {0};
+    size_t n = strlen(dir.u.s);
+    while (n && dir.u.s[n-1] == '/') n--;
+    if (n) buf_putn(&b, dir.u.s, n);
+    buf_put(&b, "/");
+    buf_put(&b, name.u.s + strspn(name.u.s, "/"));
+    return v_str(b.p);
+}
+static AnimaVal path_part(AnimaVal path, bool dir) {
+    const char *p = path.u.s;
+    if (!*p) return v_str(".");
+    size_t n = strlen(p);
+    while (n && p[n-1] == '/') n--;
+    if (!n) return v_str("/");
+    size_t i = n;
+    while (i && p[i-1] != '/') i--;
+    if (!dir) return v_str(strndup(p+i, n-i));
+    if (!i) return v_str(".");
+    while (i > 1 && p[i-1] == '/') i--;
+    return v_str(strndup(p, i));
+}
+static AnimaVal path_base(AnimaVal p) { return path_part(p, false); }
+static AnimaVal path_dir(AnimaVal p) { return path_part(p, true); }
+static AnimaVal path_ext(AnimaVal p) {
+    const char *base = path_base(p).u.s, *dot = strrchr(base, '.');
+    return v_str(dot && dot != base && strcmp(base, "..") ? dot : "");
 }
 
 static AnimaVal time_now_ms(void) {
@@ -4344,6 +4515,76 @@ static int utf8_seq_len(const unsigned char *s) {
     if (n == 3 && ((c == 0xe0 && s[1] < 0xa0) || (c == 0xed && s[1] > 0x9f))) return 0;
     if (n == 4 && ((c == 0xf0 && s[1] < 0x90) || (c == 0xf4 && s[1] > 0x8f))) return 0;
     return n;
+}
+
+static AnimaVal utf8_count(AnimaVal text) {
+    const unsigned char *p = (const unsigned char *)text.u.s;
+    int64_t count = 0;
+    while (*p) {
+        int n = utf8_seq_len(p);
+        if (!n) return v_err("invalid UTF-8");
+        p += n;
+        count++;
+    }
+    return v_ok(v_int(count));
+}
+
+static AnimaVal utf8_decode(AnimaVal data) {
+    // A slice need not end at a NUL. Validate only the terminated copy.
+    AnimaVal r = bytes_to_str(data);
+    if (v_is_variant(r, "Err")) return r;
+    AnimaVal count = utf8_count(v_variant_field(r, 0));
+    return v_is_variant(count, "Err") ? count : r;
+}
+
+static AnimaVal strings_parse_int(AnimaVal s) { return cli_parse_int(s.u.s); }
+static AnimaVal strings_contains(AnimaVal s, AnimaVal part) {
+    return v_bool(strstr(s.u.s, part.u.s) != NULL);
+}
+static AnimaVal strings_starts_with(AnimaVal s, AnimaVal prefix) {
+    return v_bool(strncmp(s.u.s, prefix.u.s, strlen(prefix.u.s)) == 0);
+}
+static AnimaVal strings_ends_with(AnimaVal s, AnimaVal suffix) {
+    size_t n = strlen(s.u.s), m = strlen(suffix.u.s);
+    return v_bool(n >= m && !strcmp(s.u.s + n - m, suffix.u.s));
+}
+static AnimaVal strings_trim(AnimaVal s) {
+    const char *space = " \t\n\r\v\f";
+    const char *p = s.u.s + strspn(s.u.s, space);
+    size_t n = strlen(p);
+    while (n && strchr(space, p[n-1])) n--;
+    s.u.s = strndup(p, n);
+    return s;
+}
+static AnimaVal strings_case(AnimaVal s, char base) {
+    char *out = strdup(s.u.s);
+    for (char *p = out; *p; p++)
+        if (*p >= base && *p < base + 26) *p ^= 32;
+    s.u.s = out;
+    return s;
+}
+static AnimaVal strings_lower_ascii(AnimaVal s) { return strings_case(s, 'A'); }
+static AnimaVal strings_upper_ascii(AnimaVal s) { return strings_case(s, 'a'); }
+static AnimaVal strings_split(AnimaVal s, AnimaVal sep) {
+    AnimaVal out = v_list_new(0, NULL);
+    size_t n = strlen(sep.u.s);
+    const char *p = s.u.s, *end;
+    while (n && (end = strstr(p, sep.u.s)) != NULL) {
+        AnimaVal part = s;
+        part.u.s = strndup(p, (size_t)(end - p));
+        v_list_push(out, part);
+        p = end + n;
+    }
+    v_list_push(out, v_str(p));
+    return out;
+}
+static AnimaVal strings_join(AnimaVal parts, AnimaVal sep) {
+    AnimaBuf out = {0};
+    for (size_t i = 0; i < parts.u.list->len; i++) {
+        if (i) buf_put(&out, sep.u.s);
+        buf_put(&out, parts.u.list->items[i].u.s);
+    }
+    return v_str(out.p);
 }
 
 // JsonParser reads a JSON text as RFC 8259 defines one, and nothing else.

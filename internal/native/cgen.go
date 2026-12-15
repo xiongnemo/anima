@@ -228,6 +228,7 @@ func (g *cgen) generate() error {
 	if _, hasMain := g.info.Funcs["main"]; hasMain {
 		g.line("AnimaVal r = __fn_main();")
 		g.line("if (r.kind == VAL_INT) return (int)r.u.i;")
+		g.line(`if (v_is_variant(r, "Err")) { fprintf(stderr, "main returned %%s\n", v_to_cstr(r)); return 1; }`)
 		g.line("return 0;")
 	} else {
 		called := false
@@ -1583,6 +1584,9 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		timeoutArg = "v_int(5000)"
 	}
 
+	if modPath == "std.strings" || modPath == "std.utf8" || modPath == "std.path" {
+		return strings.TrimPrefix(modPath, "std.") + "_" + member + "(" + strings.Join(args, ", ") + ")"
+	}
 	switch modPath + "." + member {
 	case "std.socket.listen_tcp":
 		return fmt.Sprintf("sock_listen_tcp((%s).u.s, (%s).u.i)", args[0], args[1])
@@ -1654,6 +1658,8 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 			mode = fmt.Sprintf("(%s).u.s", args[1])
 		}
 		return fmt.Sprintf("fs_open((%s).u.s, %s)", args[0], mode)
+	case "std.fs.read_bytes", "std.fs.write_bytes_atomic", "std.fs.read_dir", "std.fs.mkdir":
+		return "fs_" + member + "(" + strings.Join(args, ", ") + ")"
 	case "std.fs.read_text":
 		return fmt.Sprintf("fs_read_text((%s).u.s)", args[0])
 	case "std.fs.write_atomic":
@@ -1761,6 +1767,10 @@ func (g *cgen) emitMethodCall(recv, method string, e *ast.CallExpr) string {
 		return "v_void()"
 	case "read_text":
 		return fmt.Sprintf("fs_file_read_text(%s)", recv)
+	case "read_bytes", "write_bytes":
+		return fmt.Sprintf("fs_file_%s(%s, %s)", method, recv, args[0])
+	case "sync":
+		return fmt.Sprintf("fs_file_sync(%s)", recv)
 	case "write_text":
 		return fmt.Sprintf("fs_file_write_text(%s, (%s).u.s)", recv, args[0])
 	case "slice":

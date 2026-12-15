@@ -45,6 +45,9 @@ async function check() {
     const parsed = await run(code);
     assert.equal(parsed.ok, true, parsed.stderr);
     assert.equal(parsed.stdout.trim(), 'data.txt 3 True');
+    const text = await run(ref.match(/id="strings"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>'));
+    assert.equal(text.ok, true, text.stderr);
+    assert.equal(text.stdout.trim(), 'A//中 Ok(2)\nErr(invalid UTF-8)');
   }
   const expected = ['proved', 'proved', 'proved', 'bounded_pass', 'bounded_pass'];
   const result = await run(source);

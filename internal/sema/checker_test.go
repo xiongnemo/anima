@@ -8,6 +8,232 @@ import (
 	"github.com/xiongnemo/anima/internal/parser"
 )
 
+func TestLambdaTryHasIndependentReturn(t *testing.T) {
+	p, err := parser.Parse("lambda.anm", `import std.fs as fs
+def outer() -> Result[int, str]:
+    read = () => Ok(fs.read_bytes("data", 1)?)
+    print(read())
+    return Ok(0)
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Check(p); err != nil {
+		t.Fatal(err)
+	}
+	p, err = parser.Parse("lambda.anm", `import std.fs as fs
+def outer() -> Result[int, str]:
+    create = () => Ok(fs.mkdir("data")?)
+    return create()
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Check(p); err == nil || !strings.Contains(err.Error(), "FileError") {
+		t.Fatalf("expected incompatible file error, got %v", err)
+	}
+}
+
+func TestLambdaErrorCallbackJoin(t *testing.T) {
+	for _, callback := range []string{"(x, y) => 2", `(x) => "wrong"`, "(y) => 2"} {
+		p, err := parser.Parse("callbacks.anm", `def main() -> int:
+    a = () => Err(`+callback+`)
+    run = () => Err([(x) => 1, a()?][0])
+    match run():
+        Err(cb) -> print(cb(1))
+        Ok(xs) -> print(xs)
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if callback == "(y) => 2" {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "incompatible") {
+			t.Errorf("%s: expected incompatible callbacks, got %v", callback, err)
+		}
+	}
+}
+
+func TestCallbackReturnAlternatives(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		wantErr string
+	}{
+		{`def bad() -> Result[int, int]:
+    cb = Some(() => Ok(1)) |> unwrap_or(() => Err("oops"))
+    return cb()
+`, "str"},
+		{`def good() -> Result[int, str]:
+    cb = Some(() => Err("oops")) |> unwrap_or(() => Ok(1))
+    return cb()
+`, ""},
+		{`import std.concurrent as c
+def main() -> int:
+    cb = Some(() => c.Mutex(1)) |> unwrap_or(() => c.Semaphore(1))
+    m = cb()
+    print(m.get())
+    return 0
+`, "unwrap_or"},
+		{`def emit():
+    cb = Some(() => print(1)) |> unwrap_or(() => print(2))
+    return cb()
+`, ""},
+	} {
+		p, err := parser.Parse("alternatives.anm", tc.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("%s: expected %q, got %v", tc.src, tc.wantErr, err)
+		}
+	}
+}
+
+func TestCallbackReturnRangeAssignment(t *testing.T) {
+	for _, ret := range []string{"int", "int[1..3]", "int[2..3]"} {
+		p, err := parser.Parse("range.anm", `def call(f: fn() -> `+ret+`) -> int:
+    return f()
+def main() -> int:
+    return call(() => 1)
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (ret != "int[2..3]") {
+			t.Errorf("return %s: %v", ret, err)
+		}
+	}
+}
+
+func TestMutableVariantCallbackRange(t *testing.T) {
+	for _, container := range []string{"list[Option[fn() -> int]]", "map[int, Result[Option[fn() -> int], str]]"} {
+		narrow := strings.Replace(container, "-> int", "-> int[1..3]", 1)
+		p, err := parser.Parse("alias.anm", `def widen(items: `+narrow+`) -> `+container+`:
+    return items
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err == nil {
+			t.Errorf("accepted wider alias of %s", narrow)
+		}
+	}
+}
+
+func TestFreshMappedVariantRange(t *testing.T) {
+	for _, target := range []string{"int", "int[0..4]", "int[2..3]"} {
+		p, err := parser.Parse("mapped.anm", `def narrow() -> Option[int[1..3]]:
+    return Some(2)
+def main() -> int:
+    values: list[Option[`+target+`]] = [1, 2] |> map(x => narrow())
+    return len(values)
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (target != "int[2..3]") {
+			t.Errorf("target %s: %v", target, err)
+		}
+	}
+}
+
+func TestCallbackListInference(t *testing.T) {
+	for _, body := range []string{
+		"items = []\n    return size(items)",
+		"count = (f) => size([f])\n    return count(() => 1)",
+		"count = (f) => size([f])\n    return count(() => 0)",
+	} {
+		p, err := parser.Parse("callbacks.anm", `def size(items: list[fn() -> int[1..1]]) -> int:
+    return len(items)
+def main() -> int:
+    `+body+`
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err != nil) != strings.Contains(body, "=> 0") {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
+func TestFoldCallbackInference(t *testing.T) {
+	for _, step := range []string{"step", "(acc, x) => (Some(() => -acc()) |> unwrap_or(() => 2))"} {
+		p, err := parser.Parse("fold.anm", `def main() -> int:
+    step = (acc, x) => () => 2
+    cb = [1, 2] |> fold(() => 1, `+step+`)
+    return cb()
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err != nil {
+			t.Errorf("step %s: %v", step, err)
+		}
+	}
+}
+
+func TestCallbackCapturesGenericParameter(t *testing.T) {
+	for _, arg := range []string{"2", `"bad"`} {
+		p, err := parser.Parse("capture.anm", `def main() -> int:
+    pick = (x) => (Some(() => x) |> unwrap_or(() => 1))
+    cb = pick(`+arg+`)
+    return cb()
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); (err == nil) != (arg == "2") {
+			t.Errorf("argument %s: %v", arg, err)
+		}
+	}
+}
+
+func TestLambdaCallbackDefaultInference(t *testing.T) {
+	for _, arg := range []string{"(x) => 2", "(x, y) => 2"} {
+		p, err := parser.Parse("default.anm", `def main() -> int:
+    pick = (f) => (Some(f) |> unwrap_or((n) => 1))
+    cb = pick(`+arg+`)
+    print(cb(0))
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Check(p)
+		if (err == nil) != (arg == "(x) => 2") {
+			t.Errorf("%s: unexpected check result: %v", arg, err)
+		}
+	}
+}
+
+func TestLambdaErrorJoin(t *testing.T) {
+	for _, body := range []string{"small()? + large()?", "large()? + small()?", "items()? + Ok(1)?"} {
+		p, err := parser.Parse("ranges.anm", `def small() -> Result[int, int[1..2]]:
+    return Ok(1)
+def large() -> Result[int, int[1..3]]:
+    return Ok(2)
+def items() -> Result[int, list[int[1..3]]]:
+    return Ok(3)
+def main() -> int:
+    run = () => Ok(`+body+`)
+    print(run())
+    return 0
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Check(p); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}
+
 func TestSemaValidPipelineAndFrameInference(t *testing.T) {
 	src := `
 import std.socket as sock

@@ -15,28 +15,28 @@ import (
 func Check(prog *ast.Program) (*ProgramInfo, error) {
 	c := &checker{
 		info: &ProgramInfo{
-			Program:        prog,
-			Types:          map[string]Type{},
-			Entities:       map[string]*EntityType{},
-			ADTs:           map[string]*ADTType{},
-			Variants:       map[string]*ADTType{},
-			Ports:          map[string]*PortType{},
-			Machines:       map[string]*ast.MachineDecl{},
-			Properties:     map[string]*ast.PropertyDecl{},
-			Progresses:     map[string]*ast.ProgressDecl{},
-			Workflows:      map[string]*WorkflowInfo{},
-			Systems:        map[string]*ast.SystemDecl{},
-			Models:         map[string]*ast.ModelDecl{},
-			Protocols:      map[string]*ast.ProtocolDecl{},
-			Funcs:          map[string]*FuncInfo{},
-			ExprTypes:      map[ast.Expr]Type{},
-			LiteralTargets: map[ast.Expr]Type{},
-			LetRanges:      map[*ast.LetAssignStmt]*IntType{},
+			Program:           prog,
+			Types:             map[string]Type{},
+			Entities:          map[string]*EntityType{},
+			ADTs:              map[string]*ADTType{},
+			Variants:          map[string]*ADTType{},
+			Ports:             map[string]*PortType{},
+			Machines:          map[string]*ast.MachineDecl{},
+			Properties:        map[string]*ast.PropertyDecl{},
+			Progresses:        map[string]*ast.ProgressDecl{},
+			Workflows:         map[string]*WorkflowInfo{},
+			Systems:           map[string]*ast.SystemDecl{},
+			Models:            map[string]*ast.ModelDecl{},
+			Protocols:         map[string]*ast.ProtocolDecl{},
+			Funcs:             map[string]*FuncInfo{},
+			ExprTypes:         map[ast.Expr]Type{},
+			LiteralTargets:    map[ast.Expr]Type{},
+			LetRanges:         map[*ast.LetAssignStmt]*IntType{},
 			TimeoutArgs:       map[*ast.CallExpr]ast.Expr{},
 			ArgRanges:         map[*ast.CallExpr][]ArgRange{},
 			SyntheticLenCalls: map[*ast.CallExpr]bool{},
-			Imports:        map[string]string{},
-			StdHandles:     defaultStdHandles(),
+			Imports:           map[string]string{},
+			StdHandles:        defaultStdHandles(),
 		},
 	}
 	c.registerBuiltins()
@@ -168,9 +168,12 @@ func defaultStdHandles() map[string]*TypestateSpec {
 			AcceptStates: []string{"Closed"},
 			Transitions: map[string]map[string]string{
 				"Open": {
-					"read_text":  "Open",
-					"write_text": "Open",
-					"close":      "Closed",
+					"read_text":   "Open",
+					"write_text":  "Open",
+					"read_bytes":  "Open",
+					"write_bytes": "Open",
+					"sync":        "Open",
+					"close":       "Closed",
 				},
 			},
 		},
@@ -249,6 +252,21 @@ func (c *checker) registerBuiltins() {
 	}
 	c.info.ADTs["Option"] = optADT
 	c.info.Types["Option"] = optADT
+
+	for _, d := range c.info.Program.Decls {
+		if imp, ok := d.(*ast.ImportDecl); ok && imp.Path == "std.fs" {
+			ft := &ADTType{Name: "FileError", VariantMap: map[string]VariantInfo{}}
+			for _, name := range []string{"FileEnd", "FileMissing", "FileDenied", "FileLimit", "FileIO"} {
+				v := VariantInfo{Name: name, Fields: []EntityFieldInfo{{Name: "path", Type: StrType{}}}}
+				ft.Variants = append(ft.Variants, v)
+				ft.VariantMap[name] = v
+				c.info.Variants[name] = ft
+			}
+			c.info.Types[ft.Name] = ft
+			c.info.ADTs[ft.Name] = ft
+			break
+		}
+	}
 
 	// Built-in HttpResponse & IoErr entities/aliases
 	httpResp := &EntityType{
@@ -748,6 +766,9 @@ func (c *checker) checkProgram() error {
 
 func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	knownStd := map[string]bool{
+		"std.path":       true,
+		"std.strings":    true,
+		"std.utf8":       true,
 		"std.fp":         true,
 		"std.concurrent": true,
 		"std.socket":     true,
@@ -783,6 +804,7 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 	}
 	if canonical == "std.fs" {
 		c.info.Types[imp.Alias+".File"] = c.info.Types["fs.File"]
+		c.info.Types[imp.Alias+".FileError"] = c.info.Types["FileError"]
 	}
 	if canonical == "std.bytes" {
 		c.info.Types[imp.Alias+".ByteView"] = c.info.Types["bytes.ByteView"]
@@ -1979,6 +2001,18 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		}
 		if adt, ok := innerTy.(*ADTType); ok {
 			if adt.Name == "Result" && len(adt.TypeArgs) >= 1 {
+				if ret, ok := c.curReturn.(*ADTType); ok && ret.Name == "Result" && len(ret.TypeArgs) == 2 && len(adt.TypeArgs) == 2 {
+					want, got := ret.TypeArgs[1], adt.TypeArgs[1]
+					if vacuous(ret.TypeArgs[0]) {
+						joined, compatible := eitherOf(want, got)
+						if !compatible {
+							return nil, fmt.Errorf("%s: incompatible propagated errors %s and %s", e.Span, want, got)
+						}
+						ret.TypeArgs[1] = joined
+					} else if !vacuous(got) && (!c.assignable(want, got, nil) || !withinRange(want, got)) {
+						return nil, fmt.Errorf("%s: ? propagates an error of type %s, expected %s", e.Span, adt.TypeArgs[1], ret.TypeArgs[1])
+					}
+				}
 				return adt.TypeArgs[0], nil
 			}
 			if adt.Name == "Option" && len(adt.TypeArgs) >= 1 {
@@ -2945,7 +2979,55 @@ func eitherOf(a, b Type) (Type, bool) {
 	if a.Kind() != b.Kind() || !sameSort(a, b) {
 		return nil, false
 	}
+	if x, ok := a.(*FuncType); ok {
+		y, ok := b.(*FuncType)
+		if !ok || !sameParams(x, y) {
+			return nil, false
+		}
+		ret, compatible := callbackResult(x.Return, y.Return)
+		return &FuncType{Params: x.Params, Return: ret}, compatible
+	}
 	return unifyTypes(a, b), true
+}
+
+// A callback may return either variant. Join live payloads, but never
+// reinterpret a returned reference through another type.
+func callbackResult(a, b Type) (Type, bool) {
+	if sameWhole(a, b) || vacuous(b) {
+		return a, true
+	}
+	if vacuous(a) {
+		return b, true
+	}
+	if generic(a) || generic(b) {
+		return UnknownType{Generic: true}, true
+	}
+	if opaque(a) || opaque(b) {
+		return UnknownType{}, true
+	}
+	if a.Kind() != b.Kind() {
+		return nil, false
+	}
+	switch x := a.(type) {
+	case *IntType, *FuncType:
+		return eitherOf(a, b)
+	case *ADTType:
+		y := b.(*ADTType)
+		if x.Name != y.Name || len(x.TypeArgs) != len(y.TypeArgs) {
+			return nil, false
+		}
+		out := *x
+		out.TypeArgs = make([]Type, len(x.TypeArgs))
+		for i, t := range x.TypeArgs {
+			arg, ok := callbackResult(t, y.TypeArgs[i])
+			if !ok {
+				return nil, false
+			}
+			out.TypeArgs[i] = arg
+		}
+		return &out, true
+	}
+	return nil, false
 }
 
 // stageShape is what a pipeline stage takes after the piped value.
@@ -3145,20 +3227,7 @@ func (c *checker) checkPipeExpr(e *ast.PipeExpr, sc *scope) (Type, error) {
 			if err != nil {
 				return nil, err
 			}
-			rty, ok, err := c.stageFn(callArgs[1].Value, sc, accTy, elemTy)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				// The start when the list is empty, else what the
-				// function gave last.
-				ty, ok := eitherOf(accTy, rty)
-				if !ok {
-					return nil, fmt.Errorf("%s: the function of fold gives %s as fold starts with, got %s", stageBody(callArgs[1].Value).GetSpan(), accTy, rty)
-				}
-				return ty, nil
-			}
-			return accTy, nil
+			return c.foldType(callArgs[1].Value, sc, accTy, elemTy)
 		}
 	case "sum":
 		return NewUnboundedInt(), nil
@@ -3340,9 +3409,26 @@ func (c *checker) checkLambdaWith(lam *ast.LambdaExpr, sc *scope, types []Type) 
 		lsc.defineLocal(pname, varBinding{ty: types[i], span: lam.Span})
 		ps[i] = FuncParamInfo{Name: pname, Type: types[i]}
 	}
+	// Infer the error arm of a lambda from its early returns, independently
+	// of the surrounding function and of the success arm in its body.
+	outer := c.curReturn
+	early := c.instantiateADT("Result", []Type{UnknownType{Empty: true}, UnknownType{Empty: true}})
+	c.curReturn = early
 	rt, err := c.checkExpr(lam.Body, lsc)
+	c.curReturn = outer
 	if err != nil {
 		return nil, err
+	}
+	if propagated := early.TypeArgs[1]; !vacuous(propagated) {
+		result, ok := rt.(*ADTType)
+		if !ok || result.Name != "Result" || len(result.TypeArgs) != 2 {
+			// Both the bare success value and Err are possible.
+			rt = UnknownType{}
+		} else if joined, compatible := eitherOf(result.TypeArgs[1], propagated); !compatible {
+			return nil, fmt.Errorf("%s: lambda propagates an error of type %s, incompatible with %s", lam.Span, propagated, rt)
+		} else {
+			rt = c.instantiateADT("Result", []Type{result.TypeArgs[0], joined})
+		}
 	}
 	ft := &FuncType{Params: ps, Return: rt}
 	c.info.ExprTypes[lam] = ft
@@ -3519,6 +3605,45 @@ func namedLambdaOf(e ast.Expr, sc *scope) (*namedLambda, string) {
 		}
 	}
 	return nil, ""
+}
+
+// For a callback accumulator, check the step under successive joins until
+// its output is contained in its input. Only that use fixes a named step.
+func (c *checker) foldType(fn ast.Expr, sc *scope, acc, elem Type) (Type, error) {
+	nl, name := namedLambdaOf(fn, sc)
+	_, callback := acc.(*FuncType)
+	for range 16 {
+		var trial namedLambda
+		var ret Type
+		var err error
+		probe := callback && nl != nil && !nl.fixed
+		if probe {
+			trial = *nl
+			ret, err = c.useLambda(&trial, name, []Type{acc, elem}, fn.GetSpan())
+		} else {
+			var checked bool
+			ret, checked, err = c.stageFn(fn, sc, acc, elem)
+			if !checked {
+				return acc, err
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		joined, ok := eitherOf(acc, ret)
+		if !ok {
+			return nil, fmt.Errorf("%s: the function of fold gives %s as fold starts with, got %s", stageBody(fn).GetSpan(), acc, ret)
+		}
+		if !callback || sameWhole(acc, joined) {
+			if probe {
+				*nl = trial
+				c.info.ExprTypes[fn] = &FuncType{Return: ret}
+			}
+			return joined, nil
+		}
+		acc = joined
+	}
+	return nil, fmt.Errorf("%s: fold callback has no stable return type", fn.GetSpan())
 }
 
 // stageFn checks the function a stage or a standard call is given, a lambda
@@ -3744,13 +3869,42 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "constant_time_eq":
 			return &FuncType{Return: BoolType{}}, nil
 		}
+	case "std.path":
+		switch member {
+		case "join", "base", "dir", "ext":
+			return &FuncType{Return: StrType{}}, nil
+		}
 	case "std.fs":
 		switch member {
+		case "read_dir":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&ListType{Elem: StrType{}}, c.info.Types["FileError"]})}, nil
+		case "read_bytes":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], c.info.Types["FileError"]})}, nil
+		case "write_bytes_atomic", "mkdir":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, c.info.Types["FileError"]})}, nil
 		case "open":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["fs.File"], StrType{}})}, nil
 		case "read_text":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
 		case "write_atomic":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
+		}
+	case "std.strings":
+		switch member {
+		case "split":
+			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
+		case "join", "trim", "lower_ascii", "upper_ascii":
+			return &FuncType{Return: StrType{}}, nil
+		case "contains", "starts_with", "ends_with":
+			return &FuncType{Return: BoolType{}}, nil
+		case "parse_int":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
+		}
+	case "std.utf8":
+		switch member {
+		case "decode":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
+		case "count":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{intTy, StrType{}})}, nil
 		}
 	case "std.cli":
@@ -3818,7 +3972,14 @@ func (c *checker) lookupHandleMethod(ht *HandleType, method string, span ast.Spa
 			return &FuncType{Return: VoidType{}}, nil
 		}
 	case "fs.File":
+		if (method == "read_bytes" || method == "write_bytes" || method == "sync") && c.info.Types["FileError"] == nil {
+			return nil, fmt.Errorf("%s: import std.fs to use File.%s", span, method)
+		}
 		switch method {
+		case "read_bytes":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], c.info.Types["FileError"]})}, nil
+		case "write_bytes", "sync":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{NewUnboundedInt(), c.info.Types["FileError"]})}, nil
 		case "read_text":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{StrType{}, StrType{}})}, nil
 		case "write_text":
@@ -3907,6 +4068,10 @@ func isAssignable(expected, actual Type) bool {
 	if expected.Kind() == KindInt && actual.Kind() == KindInt {
 		return true // exact range checks are verified by AnimaSMT / SPARK WP!
 	}
+	if expected.Kind() == KindFunc {
+		joined, ok := callbackResult(expected, actual)
+		return ok && sameWhole(expected, joined)
+	}
 	if expected.Kind() == KindList && actual.Kind() == KindList {
 		el := expected.(*ListType)
 		al := actual.(*ListType)
@@ -3974,6 +4139,9 @@ func sameWhole(a, b Type) bool {
 	case *HandleType:
 		y, ok := b.(*HandleType)
 		return ok && x.Name == y.Name && sameWhole(x.Elem, y.Elem)
+	case *FuncType:
+		y, ok := b.(*FuncType)
+		return ok && sameParams(x, y) && sameWhole(x.Return, y.Return)
 	case *ADTType:
 		y, ok := b.(*ADTType)
 		if !ok || x.Name != y.Name || len(x.TypeArgs) != len(y.TypeArgs) {
@@ -3992,11 +4160,37 @@ func sameWhole(a, b Type) bool {
 	return a.Kind() == b.Kind() && a.Equals(b) && b.Equals(a)
 }
 
+func sameParams(x, y *FuncType) bool {
+	if len(x.Params) != len(y.Params) {
+		return false
+	}
+	for i, p := range x.Params {
+		q := y.Params[i]
+		if p.Mut != q.Mut || p.Own != q.Own || !sameWhole(p.Type, q.Type) {
+			return false
+		}
+	}
+	return true
+}
+
 // sameElemRange reports whether two element types of a list or map agree on
 // the range of an int. A list is a reference: seen as a list of int[1..9]
 // by one name and as a list of int by another, a write through the second
 // breaks what the first relies on, so the two ranges have to be the same.
 func sameElemRange(expected, actual Type) bool {
+	// A mutable slot can replace the entire variant, including its payload.
+	if e, ok := expected.(*ADTType); ok {
+		if a, ok := actual.(*ADTType); ok {
+			for i, arg := range e.TypeArgs {
+				if i < len(a.TypeArgs) && !vacuous(a.TypeArgs[i]) && !sameElemRange(arg, a.TypeArgs[i]) {
+					return false
+				}
+			}
+		}
+	}
+	if _, callback := expected.(*FuncType); callback {
+		return vacuous(actual) || generic(actual) || sameWhole(expected, actual)
+	}
 	e, ok := expected.(*IntType)
 	a, ok2 := actual.(*IntType)
 	if _, unknown := actual.(UnknownType); unknown && ok && e.IsBounded {
@@ -4039,7 +4233,10 @@ func widenInt(t Type) Type {
 
 // isMapStage reports whether e is a pipeline that ends in map(lambda): its
 // value is a new list.
-func isMapStage(e ast.Expr) bool {
+func (c *checker) isMapStage(e ast.Expr) bool {
+	if _, user := c.info.Funcs["map"]; user {
+		return false
+	}
 	pe, ok := e.(*ast.PipeExpr)
 	if !ok {
 		return false
@@ -4189,8 +4386,14 @@ func (c *checker) assignable(expected, actual Type, expr ast.Expr) bool {
 		// yields in the expected element range.
 		el, ok := expected.(*ListType)
 		al, ok2 := actual.(*ListType)
-		if !ok || !ok2 || !isMapStage(lit) {
+		if !ok || !ok2 || !c.isMapStage(lit) {
 			break
+		}
+		// Only the outer slots are fresh. Keep any references inside
+		// a variant invariant by checking normal element assignment.
+		if el.Elem.Kind() != KindInt && isAssignable(el.Elem, al.Elem) {
+			c.info.ExprTypes[lit] = expected
+			return true
 		}
 		ei, ok := el.Elem.(*IntType)
 		ai, ok2 := al.Elem.(*IntType)
@@ -4239,6 +4442,9 @@ func unifyTypes(a, b Type) Type {
 	}
 	if b == nil || b.Kind() == KindUnknown {
 		return a
+	}
+	if a.Kind() != b.Kind() {
+		return UnknownType{}
 	}
 	switch x := a.(type) {
 	case *IntType:
