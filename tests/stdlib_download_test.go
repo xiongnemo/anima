@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,41 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestHTTPDownloadReset(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := conn.(*net.TCPConn).SetLinger(0); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npartial")
+	}))
+	defer server.Close()
+	vm, native := bothBackends(t, "reset", `import std.requests as r
+def main() -> int:
+    print(r.download("`+server.URL+`", {}, "out", 100, timeout_ms=5000))
+    return 0
+`)
+	for _, cmd := range [][]string{vm, native} {
+		c := exec.Command(cmd[0], cmd[1:]...)
+		c.Dir = t.TempDir()
+		path := filepath.Join(c.Dir, "out")
+		if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := c.CombinedOutput(); err != nil || !bytes.HasPrefix(out, []byte("Err(")) {
+			t.Fatalf("%v: %v %s", cmd, err, out)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Fatalf("reset replaced destination: %q %v", data, err)
+		}
+	}
+}
 
 func TestHTTPDownload(t *testing.T) {
 	body := bytes.Repeat([]byte{255, 0, 1, 2}, 65536)

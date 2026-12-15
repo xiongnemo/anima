@@ -3686,8 +3686,12 @@ static AnimaVal http_ask(const char *method, const Url *u, const char *who, cons
 #else
             else timed_out = n < 0 && an_sock_is_wouldblock(se);
 #endif
-            // The server has said all it will.
-            if (!timed_out) got = http_answer(&ans, raw, total, true);
+            // Only an orderly shutdown terminates a close-delimited download.
+            if (!timed_out) {
+                bool eof = ssl ? SSL_get_error(ssl, (int)n) == SSL_ERROR_ZERO_RETURN : n == 0;
+                if (sink && !eof) got = http_fail(&ans, strdup("download read failed"));
+                else got = http_answer(&ans, raw, total, true);
+            }
             break;
         }
         total += (size_t)n;
