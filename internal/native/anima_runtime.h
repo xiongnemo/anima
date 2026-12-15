@@ -4250,16 +4250,26 @@ static AnimaVal fs_read_bytes(AnimaVal path, AnimaVal limit) {
     return r;
 }
 
+static bool fs_file_open(AnimaVal f) {
+    return f.kind == VAL_HANDLE && f.u.hdl && f.u.hdl->kind == HDL_FILE && !f.u.hdl->closed;
+}
+static AnimaVal fs_bad_handle(AnimaVal f) {
+    const char *path = f.kind == VAL_HANDLE && f.u.hdl && f.u.hdl->kind == HDL_FILE ? f.u.hdl->path : "";
+    return fs_failure("FileIO", path);
+}
 static AnimaVal fs_file_read_bytes(AnimaVal f, AnimaVal limit) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
     return fs_read_chunk(f.u.hdl->fd, f.u.hdl->path, limit.u.i, false);
 }
 static AnimaVal fs_file_write_bytes(AnimaVal f, AnimaVal data) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
     size_t n = data.u.hdl->bytes_len;
     if (!fs_write_all(f.u.hdl->fd, (const char *)data.u.hdl->bytes, n))
         return fs_error(f.u.hdl->path, errno);
     return v_ok(v_int((int64_t)n));
 }
 static AnimaVal fs_file_sync(AnimaVal f) {
+    if (!fs_file_open(f)) return fs_bad_handle(f);
 #ifdef _WIN32
     int rc = _commit(f.u.hdl->fd);
 #else
