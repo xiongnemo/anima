@@ -182,6 +182,8 @@ def main() -> int:
     value = () => 1
     value = () => "s"
     print(value() + value())
+    options: list[Option[int]] = [Some(1), None]
+    print(options |> map(x => Some(x?)))
     match Some(xs):
         Some(values) -> print(values |> filter(x => x > 1))
         None -> print(0)
