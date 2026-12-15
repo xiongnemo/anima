@@ -1817,46 +1817,37 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		return &ListType{Elem: NewUnboundedInt()}, nil
 
 	case *ast.ListLit:
-		var elem Type = UnknownType{Empty: true}
 		for _, el := range e.Elems {
-			et, err := c.checkExpr(el, sc)
-			if err != nil {
+			if _, err := c.checkExpr(el, sc); err != nil {
 				return nil, err
 			}
-			// The element type covers every element: the ranges of ints
-			// are joined, as are the arguments of Result and Option.
-			elem = unifyTypes(elem, et)
 		}
 		// On its own a literal is a list of int: a narrower element range
 		// is one it is given where it goes (assignable).
-		elem = widenInt(elem)
+		elem := widenInt(c.joinValues(e.Elems))
 		return &ListType{Elem: elem, Cap: int64(len(e.Elems)), HasCap: false}, nil
 
 	case *ast.MapLit:
-		var kt, vt Type = StrType{}, UnknownType{Empty: true}
+		var kt Type = StrType{}
+		values := make([]ast.Expr, len(e.Entries))
 		for i, ent := range e.Entries {
 			k, err := c.checkExpr(ent.Key, sc)
 			if err != nil {
 				return nil, err
 			}
-			v, err := c.checkExpr(ent.Value, sc)
-			if err != nil {
+			if _, err := c.checkExpr(ent.Value, sc); err != nil {
 				return nil, err
 			}
 			if i > 0 && !isAssignable(kt, k) {
 				return nil, fmt.Errorf("%s: map keys must have one type, got %s and %s", e.Span, kt, k)
 			}
 			kt = widenInt(k)
-			if i == 0 {
-				vt = v
-			} else {
-				vt = unifyTypes(vt, v)
-			}
+			values[i] = ent.Value
 		}
 		if !isMapKeyType(kt) {
 			return nil, fmt.Errorf("%s: a map key must be str, int or bool, got %s", e.Span, kt)
 		}
-		vt = widenInt(vt)
+		vt := widenInt(c.joinValues(values))
 		return &MapType{Key: kt, Val: vt}, nil
 
 	case *ast.WithExpr:
@@ -2035,8 +2026,8 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 		if err != nil {
 			return nil, err
 		}
-		var resTy Type = UnknownType{Empty: true}
-		for _, arm := range e.Arms {
+		values := make([]ast.Expr, len(e.Arms))
+		for i, arm := range e.Arms {
 			armSc := newScope(sc)
 			if err := patternNames(arm.Pattern, newOnce("bindings", "a pattern")); err != nil {
 				return nil, err
@@ -2049,13 +2040,12 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 					return nil, err
 				}
 			}
-			vt, err := c.checkExpr(arm.Value, armSc)
-			if err != nil {
+			if _, err := c.checkExpr(arm.Value, armSc); err != nil {
 				return nil, err
 			}
-			resTy = unifyTypes(resTy, vt)
+			values[i] = arm.Value
 		}
-		return resTy, nil
+		return c.joinValues(values), nil
 
 	case *ast.RunWorkflowExpr:
 		wi, ok := c.info.Workflows[e.Name]
@@ -4228,6 +4218,9 @@ func sameParams(x, y *FuncType) bool {
 // by one name and as a list of int by another, a write through the second
 // breaks what the first relies on, so the two ranges have to be the same.
 func sameElemRange(expected, actual Type) bool {
+	if untyped(expected) && knownType(actual) {
+		return false
+	}
 	// A mutable slot can replace the entire variant, including its payload.
 	if e, ok := expected.(*ADTType); ok {
 		if a, ok := actual.(*ADTType); ok {
@@ -4480,6 +4473,24 @@ func (c *checker) assignable(expected, actual Type, expr ast.Expr) bool {
 	return isAssignable(expected, actual)
 }
 
+// Infer one target before checking its alternatives. Fresh literals take
+// that target recursively; an existing mutable slot cannot be widened.
+func (c *checker) joinValues(values []ast.Expr) Type {
+	var joined Type = UnknownType{Empty: true}
+	for _, value := range values {
+		joined = unifyTypes(joined, c.info.ExprTypes[value])
+	}
+	if len(values) > 1 && keepsType(joined) {
+		for _, value := range values {
+			actual := c.info.ExprTypes[value]
+			if !sameWhole(joined, actual) && !c.assignable(joined, actual, value) {
+				return UnknownType{}
+			}
+		}
+	}
+	return joined
+}
+
 func unifyTypes(a, b Type) Type {
 	// One of the two may be of unknown type, so the value is.
 	for _, t := range []Type{a, b} {
@@ -4519,12 +4530,11 @@ func unifyTypes(a, b Type) Type {
 		if y, ok := b.(*ListType); ok {
 			cp := *x
 			cp.Elem = unifyTypes(x.Elem, y.Elem)
-			return sharedCollectionType(&cp, x, y)
+			return &cp
 		}
 	case *MapType:
 		if y, ok := b.(*MapType); ok {
-			joined := &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
-			return sharedCollectionType(joined, x, y)
+			return &MapType{Key: unifyTypes(x.Key, y.Key), Val: unifyTypes(x.Val, y.Val)}
 		}
 	}
 	if aa, ok := a.(*ADTType); ok {
@@ -4550,16 +4560,6 @@ func unifyTypes(a, b Type) Type {
 		}
 	}
 	return a
-}
-
-// Joining references does not allocate new slots. A write through the
-// inferred type must preserve both original collections' guarantees.
-func sharedCollectionType(joined, a, b Type) Type {
-	if isAssignable(joined, a) && isAssignable(joined, b) &&
-		isAssignable(a, joined) && isAssignable(b, joined) {
-		return joined
-	}
-	return UnknownType{}
 }
 
 func (c *checker) addUnique(slice *[]string, val string) {

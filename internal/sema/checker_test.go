@@ -126,8 +126,24 @@ func TestMutableVariantCallbackRange(t *testing.T) {
 }
 
 func TestInferredCallbackAliases(t *testing.T) {
+	for _, groups := range []string{
+		"[[() => 1], [() => 2]]",
+		"{0: [() => 1], 1: [() => 2]}",
+		`[{"x": () => 1}, {"x": () => 2}]`,
+	} {
+		p, err := parser.Parse("fresh.anm", `def main() -> int:
+    groups = `+groups+`
+    return len(groups[0])
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Check(p); err != nil {
+			t.Errorf("%s: %v", groups, err)
+		}
+	}
 	for _, outer := range []string{"[a, b]", "{0: a, 1: b}", "match Some(1):\n        Some(x) -> a\n        None -> b"} {
-		for _, value := range []string{"1", "0"} {
+		for _, value := range []string{"1", "0", `"text"`} {
 			alias := "items[0]"
 			if strings.HasPrefix(outer, "match") {
 				alias = "items"
