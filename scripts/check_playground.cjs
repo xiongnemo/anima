@@ -48,6 +48,23 @@ async function check() {
     const text = await run(ref.match(/id="strings"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>'));
     assert.equal(text.ok, true, text.stderr);
     assert.equal(text.stdout.trim(), 'A//中 Ok(2)\nErr(invalid UTF-8)');
+    for (const [section, outputs] of Object.entries({
+      collections: ['Some(A) [-2, 1, 10]'],
+      context: ['True'],
+      data: ['12.84\nOk(True)\nOk([[id, amount], [ABC, 12.845]])', '2024-01-01T00:00:00Z']
+    })) {
+      const block = ref.split(`id="${section}"`)[1].split('</section>')[0];
+      const examples = [...block.matchAll(/<code data-lang="anima">([^]*?)<\/code>/g)];
+      assert.equal(examples.length, outputs.length, section);
+      for (const [i, example] of examples.entries()) {
+        const result = await run(example[1].replaceAll('&gt;', '>'));
+        assert.equal(result.ok, true, result.stderr);
+        assert.equal(result.stdout.trim(), outputs[i]);
+        if (section === 'context') {
+          assert.deepEqual(JSON.parse(result.stderr), { level: 'info', message: 'cancelled', fields: { job: 'orders' } });
+        }
+      }
+    }
   }
   const expected = ['proved', 'proved', 'proved', 'bounded_pass', 'bounded_pass'];
   const result = await run(source);

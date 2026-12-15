@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima 标准库参考</title>
-  <meta name="description" content="Anima 标准库完整参考：std.fp、std.concurrent、std.socket（TCP/UDP）、std.requests、std.json、std.bytes、std.crypto、std.fs、std.cli、std.argparse、std.time 与 std.io，附带形式化验证保证。" />
+  <meta name="description" content="Anima 标准库参考：文本、文件、集合、定点数、数据格式、日期时区、正则、压缩、命令行、并发和网络，附可运行示例。" />
   <link rel="stylesheet" href="../styles.css" />
 </head>
 <body>
@@ -49,6 +49,9 @@
         <li><a href="#io">10. std.io</a></li>
         <li><a href="#argparse">11. std.argparse</a></li>
         <li><a href="#strings">12. std.strings 与 std.utf8</a></li>
+        <li><a href="#collections">13. 排序、集合和双端队列</a></li>
+        <li><a href="#context">14. 取消和日志</a></li>
+        <li><a href="#data">15. 数据格式、日期和匹配</a></li>
         <li><a href="#nul-rules">通用规则与双后端一致性</a></li>
       </ul>
     </aside>
@@ -177,6 +180,7 @@ def main():
 
       <section id="requests" class="section-block">
         <h2>4. <code>std.requests</code></h2>
+        <p>用 <code>get_headers(url, headers, timeout_ms=…)</code> 或 <code>post_headers(url, body, headers, timeout_ms=…)</code> 传入 <code>map[str, str]</code> 请求头。拒绝大小写不同的重复字段、换行和 Host 等保留字段。<code>download(url, headers, path, max_bytes, timeout_ms=…)</code> 将二进制响应流式写入磁盘并返回字节数。只有完整且未超限（1 字节至 1 GiB）的 2xx 响应才会替换目标文件。</p>
         <p>同步与异步 HTTP/1.x 与 HTTPS 客户端，URL 解析、TLS 1.2+ 证书校验与错误文案在 VM 与原生 C11 后端完全一致。</p>
         <table>
           <thead><tr><th>调用</th><th>参数</th><th>说明</th></tr></thead>
@@ -277,6 +281,7 @@ def main():
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>返回 <code>Option[str]</code>（存在返回 <code>Some(val)</code>，否则 <code>None</code>）。</td></tr>
             <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>将带可选正负号的 ASCII 十进制数字转为 <code>Result[int, str]</code>，拒绝空白和 64 位有符号整数溢出。</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>当前 Unix 毫秒时间戳（<code>int</code>）。</td></tr>
+            <tr><td><code>time.monotonic_ms</code></td><td>—</td><td>单调毫秒时钟，用于测量间隔。</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code>（最长 24 小时，由 <code>ms_bounds</code> 静态证明）。</td></tr>
           </tbody>
         </table>
@@ -355,10 +360,82 @@ def main() -&gt; int:
     print(u.decode(b.from_hex("ff")))
     return 0</code></pre>
       </section>
+      <section id="collections" class="section-block">
+        <h2>13. 排序、集合和双端队列</h2>
+        <p><code>std.sort, std.set, std.deque</code></p>
+        <p>排序返回新列表。<code>map.keys()</code> 返回已排序的字符串、整数或布尔键快照。集合支持并集、交集和差集。双端队列最多容纳 65,535 项，满时压入返回 False，空时弹出返回 None。整数集合和队列的操作名加 <code>_int</code> 后缀。</p>
+<pre><code data-lang="anima">import std.set as sets
+import std.deque as dq
+import std.sort as sort
+
+## 去重后按顺序入队。
+def main() -&gt; int:
+    names = sets.strings(["B", "A", "B"])
+    q = dq.strings()
+    for name in sets.items(names):
+        _ = dq.push_back(mut q, name)
+    print(dq.pop_front(mut q), sort.ints([10, -2, 1]))
+    return 0</code></pre>
+      </section>
+      <section id="context" class="section-block">
+        <h2>14. 取消和日志</h2>
+        <p><code>std.context, std.log</code></p>
+        <p>用 <code>time.monotonic_ms()</code> 计时。共享的超时预算为 0–300,000 毫秒，阻塞前检查 <code>remaining_ms</code>。取消不会中断正在执行的调用。结构化日志以 JSON 行写入标准错误，<code>io.write_err</code> 则输出原文，不自动换行。</p>
+<pre><code data-lang="anima">import std.context as ctx
+import std.log as log
+
+## 发出取消信号并记录来源。
+def main() -&gt; int:
+    job = ctx.with_timeout(1000)
+    ctx.cancel(job)
+    print(ctx.done(job))
+    log.info("cancelled", {"job": "orders"})
+    return 0</code></pre>
+      </section>
+      <section id="data" class="section-block">
+        <h2>15. 数据格式、日期和匹配</h2>
+        <p><code>std.decimal, std.csv, std.toml, std.datetime, std.regex, std.compress</code></p>
+        <p>用定点数精确表示金额，处理数据前先校验输入。</p>
+        <ul>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/decimal.md">std.decimal</a> — 64 位有符号整数，0–18 位小数，六种舍入模式</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/csv.md">std.csv</a> — 整表读写，支持引号内换行，要求各行列数相同</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/toml.md">std.toml</a> — 配置子集：表、字符串、整数、布尔值和一维数组</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/datetime.md">std.datetime</a> — RFC 3339、Unix 时间、固定偏移和部分命名时区（2010–2035）</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/regex.md">std.regex</a> — 有预算上限的 UTF-8 正则匹配，最左最长，不支持捕获</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/compress.md">std.compress</a> — 原始 LZ4 块，解压后最多 16 MiB，不支持帧格式</li>
+        </ul>
+<pre><code data-lang="anima">import std.decimal as dec
+import std.regex as rx
+import std.csv as csv
+
+## 恰好半分时向最近的偶数分舍入。
+def main() -&gt; int:
+    amount = dec.parse("12.845", 3)?
+    cents = dec.rescale(amount, 2, "half_even")?
+    print(dec.format(cents)?)
+    print(rx.fullmatch("[A-Z]+", "ABC"))
+    print(csv.read("id,amount\nABC,12.845"))
+    return 0</code></pre>
+<pre><code data-lang="anima">import std.toml as toml
+import std.datetime as dt
+import std.compress as codec
+import std.bytes as bytes
+
+## 从配置读取时间，转换为 UTC 后压缩。
+def main() -&gt; int:
+    config = toml.parse("at = '2024-01-01T08:00:00+08:00'")?
+    instant = dt.parse_rfc3339(toml.get_str(config, "at")?)?
+    utc = dt.in_zone(instant, "UTC")?
+    data = bytes.from_str(dt.format_rfc3339(utc)?)
+    block = codec.lz4_compress(data)?
+    decoded = codec.lz4_decompress(block, max_bytes=64)?
+    print(decoded.to_str()?)
+    return 0</code></pre>
+      </section>
       <section id="nul-rules" class="section-block">
         <h2>通用规则与双后端一致性</h2>
         <ul>
-          <li><strong><code>str</code> 绝不含 NUL 字节：</strong>为确保 VM 与原生 C11 语义完全一致，<code>fs.read_text</code>、<code>file.read_text</code>、<code>stream.recv_text</code>、<code>bv.to_str</code>、HTTP 响应体与 <code>json.decode</code>（<code>\u0000</code>）遇 NUL 一律返回 <code>Err</code>。任意二进制数据请使用 <code>ByteView</code>（<code>stream.recv_bytes</code> / <code>std.bytes</code>）。</li>
+          <li><strong><code>str</code> 绝不含 NUL 字节：</strong>为确保 VM 与原生 C11 语义完全一致，<code>fs.read_text</code>、<code>file.read_text</code>、<code>stream.recv_text</code>、<code>bv.to_str</code>、HTTP 文本响应体与 <code>json.decode</code>（<code>\u0000</code>）遇 NUL 一律返回 <code>Err</code>。任意二进制数据请使用 <code>ByteView</code>（<code>stream.recv_bytes</code> / <code>std.bytes</code>）。</li>
           <li><strong>双后端错误文案一致：</strong>网络、TLS、HTTP 与 JSON 的错误字符串在 VM 与原生 C11 上保持与 Go 一致。</li>
           <li><strong>有界等待：</strong>阻塞型网络与休眠调用均要求在编译期证明超时上界，静态杜绝无界挂起。</li>
         </ul>

@@ -175,12 +175,17 @@ def main() -> int:
 			if err := native.CompileCFile(cFile, bin); err != nil {
 				t.Fatal(err)
 			}
-			want, err := exec.Command(animaBin, "run", path).CombinedOutput()
+			var vmErr, nativeErr bytes.Buffer
+			vmCmd := exec.Command(animaBin, "run", path)
+			vmCmd.Stderr = &vmErr
+			want, err := vmCmd.Output()
 			if err != nil {
-				t.Fatalf("VM: %v\n%s", err, want)
+				t.Fatalf("VM: %v\n%s", err, vmErr.String())
 			}
-			if got, err := exec.Command(bin).CombinedOutput(); err != nil || !bytes.Equal(got, want) {
-				t.Fatalf("native: %v\n%s\nwant: %s", err, got, want)
+			nativeCmd := exec.Command(bin)
+			nativeCmd.Stderr = &nativeErr
+			if got, err := nativeCmd.Output(); err != nil || !bytes.Equal(got, want) || !bytes.Equal(nativeErr.Bytes(), vmErr.Bytes()) {
+				t.Fatalf("native: %v\n%s%s\nwant: %s%s", err, got, nativeErr.String(), want, vmErr.String())
 			}
 		})
 	}

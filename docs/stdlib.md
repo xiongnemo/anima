@@ -4,6 +4,46 @@
 
 How a standard function is called (by position, exactly the arguments it reads, `timeout_ms=` last) is in [language.md](language.md#standard-functions-and-handle-methods). The parameters below are the ones the semantic checker takes; one marked `?` may be left out.
 
+## Collections
+
+`std.sort.ints(xs)` and `std.sort.strings(xs)` return sorted copies (numeric
+and byte order respectively), preserving duplicates. A `map[K, V]` gives a
+sorted snapshot `list[K]` from `keys()` for `str`, `int` and `bool` keys.
+
+| Module | Strings | Integers |
+|---|---|---|
+| `std.set` | `strings(xs)`, `add(mut s, x)`, `remove(mut s, x)`, `contains(s, x)`, `items(s)` | `ints(xs)` and the same operations suffixed `_int` |
+| `std.set` | `union(a, b)`, `intersection(a, b)`, `difference(a, b)` return new sets | `union_int`, `intersection_int`, `difference_int` |
+| `std.deque` | `strings()`, `size(q)`, `push_front(mut q, x)`, `push_back(mut q, x)`, `pop_front(mut q)`, `pop_back(mut q)` | `ints()` and operations suffixed `_int` |
+
+Set insertion and removal return whether the set changed; items are sorted.
+Deque pushes return `False` without changing a full queue (65,535 elements).
+Pops return `None` on an empty queue or `Some(value)` on success.
+
+## Data and time
+
+| Module | Scope |
+|---|---|
+| [std.decimal](stdlib/decimal.md) | Exact signed 64-bit units, scales 0–18, addition, subtraction and six rounding modes |
+| [std.csv](stdlib/csv.md) | Read and write rectangular tables, including multiline quoted fields; whole tables in memory |
+| [std.toml](stdlib/toml.md) | Configuration subset: named tables, strings, decimal integers, booleans and flat arrays; preserves source |
+| [std.datetime](stdlib/datetime.md) | Gregorian dates, RFC 3339, Unix time, numeric offsets and selected zones with fixed rules for 2010–2035 |
+| [std.regex](stdlib/regex.md) | UTF-8 leftmost-longest matching with a work budget, no backreferences or captures |
+| [std.compress](stdlib/compress.md) | Independent raw LZ4 blocks, up to 16 MiB uncompressed; no frame or checksum |
+
+## `std.context` and `std.log`
+
+Use `time.monotonic_ms()` for elapsed time, not as a timestamp. `ctx.with_timeout(ms)`
+takes 0–300,000 ms; `ctx.cancel(c)` signals every holder of the context.
+Cancellation is cooperative: it cannot interrupt an in-flight operation.
+`ctx.done(c)` is true when `ctx.remaining_ms(c)` is zero. Check that budget
+before passing it as a network timeout.
+
+`io.write_err(text)` writes to stderr without adding a newline.
+`log.format(level, message, fields)` produces a JSON object with a nested
+`map[str, str]` of fields. `log.write(level, message, fields)` sends it as
+one line to stderr; `log.info`, `log.warn` and `log.error` supply the level.
+
 ## `std.fp` and the prelude: pipelines
 
 `map`, `filter`, `fold`, `sum`, `zip`, `take`, `drop`, `find`, `any`, `all`, `flat_map`, `filter_ok`, `unwrap_or`, `and_then`, used as stages of `|>`.
@@ -112,16 +152,32 @@ match sock.bind_udp("0.0.0.0", 0):  # bind a UDP socket on any free port; return
 |---|---|
 | `req.get` | `url`, `timeout_ms=` |
 | `req.post` | `url`, `body`, `timeout_ms=` |
+| `req.get_headers` | `url`, `headers`, `timeout_ms=` |
+| `req.post_headers` | `url`, `body`, `headers`, `timeout_ms=` |
+| `req.download` | `url`, `headers`, `path`, `max_bytes`, `timeout_ms=` |
 | `req.Session` | `pool_size?` |
 | `sess.get`, `sess.get_async` | `url`, `timeout_ms=` |
 | `sess.post` | `url`, `body`, `timeout_ms=` |
 | `sess.close` | |
 | `req.gather` | `futures` (a list) |
 
+Pass `headers` as a `map[str, str]` (at most 100 fields and 64 KiB including
+separators). Names must be HTTP tokens. Case-insensitive duplicates, control
+bytes other than horizontal tab, and overriding Host, Content-Length,
+Transfer-Encoding, Connection, Trailer, Upgrade, Expect, TE, Proxy-Connection
+or User-Agent return `Err` before sending. Do not mix Authorization with URL
+user information. Use the named `timeout_ms=` for these three calls.
+
+`download` streams a binary GET response to a temporary file beside `path`.
+Only a complete 2xx response within `max_bytes` (1 to 1,073,741,824) replaces
+the destination; the result is `Ok(byte_count)` or `Err(message)`. This
+includes chunked transfers. Disk operations are synchronous; the network
+deadline does not interrupt a blocked filesystem call.
+
 - `timeout_ms` is an `int[1..300_000]` and has to be given; the kernel proves the value in range (`timeout_bounds`). The same holds for `accept` on a listener.
 - `pool_size` is an `int[1..256]`, 4 when left out; the kernel proves the value in range (`pool_size_bounds`). It bounds nothing yet: each request has a connection of its own, on both backends.
 - It is the time for the whole request. A request that runs out of it is an `Err` that says where: `... (Client.Timeout exceeded while awaiting headers)` before the head of the answer is read, `... (Client.Timeout or context cancellation while reading body)` after.
-- The URL is read as Go's `net/url` reads one, and the request is the same bytes on both backends:
+- The URL is read as Go's `net/url` reads one. Custom header case and order can vary between backends:
   - It is `http://` or `https://` (in any case), then the host, then an optional path, `?query` and `#fragment`. The host is a name, an IPv4 address or an IPv6 address in brackets (`http://[::1]:8080/`), with an optional `:port`; `user:password@` before it is sent as an `Authorization: Basic` header and is not part of the host.
   - What the server is asked for is the path (`/` if there is none) and the query. The fragment is not sent. A character that cannot stand in a request is sent escaped: `/a b?q=é` is `/a%20b?q=%C3%A9`. An escape already there is kept as written.
   - The request has the headers `Host`, `User-Agent: anima` and `Connection: close`, a `post` also `Content-Length` and, with a body that is not empty, `Content-Type: application/json`.
@@ -131,7 +187,7 @@ match sock.bind_udp("0.0.0.0", 0):  # bind a UDP socket on any free port; return
 - Each request has a connection of its own, closed after the answer, with a `Session` as without.
 - A 1xx answer other than 101 is passed over: the answer is the one after it.
 - An answer is read as Go's `net/http` reads one, on both backends, and one it refuses is an `Err` with Go's words: `malformed HTTP response "..."`, `malformed HTTP status code "..."`, `malformed MIME header line: ...`, `bad Content-Length "..."`, `unsupported transfer encoding: "..."`, `invalid byte in chunk length`, `unexpected EOF` and the like.
-- The body is text: one that holds a NUL byte is the `Err` `text holds a NUL` ([a `str` holds no NUL](#a-str-holds-no-nul)).
+- Except for `download`, the body is text: one that holds a NUL byte is the `Err` `text holds a NUL` ([a `str` holds no NUL](#a-str-holds-no-nul)).
 - An `https://` URL is answered only by the server it names. The server's certificate has to be for that name or address (`127.0.0.1` and `::ffff:127.0.0.1` are one address, in the URL and in the certificate), within its dates, and signed by an authority the system knows (`SSL_CERT_FILE` and `SSL_CERT_DIR` name others, to both backends), directly or through authorities the server sends along. Every certificate named there stands for itself and for what it signed, whether or not another signed it. Otherwise the request is an `Err` with Go's words, the same on both backends: `tls: failed to verify certificate: x509: certificate signed by unknown authority`, `... x509: certificate is valid for a.test, *.b.test, not c.test`, `... x509: certificate has expired or is not yet valid: current time ... is after ...`. Where more than one holds, the certificate's own dates come first, then the name, then the dates of an authority, then the authority. The connection is TLS 1.2 or later, with a key agreed on anew for it (no plain-RSA key exchange). Whether a certificate was revoked is not asked.
 - The future of `get_async` is awaited or gathered on every path: [ownership.md](ownership.md#futures).
 

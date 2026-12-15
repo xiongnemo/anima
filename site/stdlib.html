@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Anima Standard Library Reference</title>
-  <meta name="description" content="Complete Anima Standard Library Reference: std.fp, std.concurrent, std.socket (TCP/UDP), std.requests, std.json, std.bytes, std.crypto, std.fs, std.cli, std.argparse, std.time, and std.io — with formal verification guarantees." />
+  <meta name="description" content="Anima standard library: text, files, collections, decimals, data formats, dates, regex, compression, CLI, concurrency and networking with runnable examples." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -49,6 +49,9 @@
         <li><a href="#io">10. std.io</a></li>
         <li><a href="#argparse">11. std.argparse</a></li>
         <li><a href="#strings">12. std.strings &amp; std.utf8</a></li>
+        <li><a href="#collections">13. Sorting, sets and deques</a></li>
+        <li><a href="#context">14. Cancellation and logging</a></li>
+        <li><a href="#data">15. Data formats, dates and matching</a></li>
         <li><a href="#nul-rules">Cross-cutting rules</a></li>
       </ul>
     </aside>
@@ -177,6 +180,7 @@ def main():
 
       <section id="requests" class="section-block">
         <h2>4. <code>std.requests</code></h2>
+        <p>Pass <code>headers: map[str, str]</code> to <code>get_headers(url, headers, timeout_ms=…)</code> or <code>post_headers(url, body, headers, timeout_ms=…)</code>. Duplicate names ignoring case, line breaks and reserved fields such as Host are rejected. <code>download(url, headers, path, max_bytes, timeout_ms=…)</code> streams binary data to disk and returns the byte count. Only a complete 2xx response within the limit (1 byte to 1 GiB) replaces the file.</p>
         <p>Synchronous and asynchronous HTTP/1.x &amp; HTTPS client with identical URL parsing, TLS 1.2+ certificate verification, and error messages across VM and Native C11.</p>
         <table>
           <thead><tr><th>Call</th><th>Parameters</th><th>Notes</th></tr></thead>
@@ -277,6 +281,7 @@ def main():
             <tr><td><code>cli.env_get</code></td><td><code>name</code></td><td>Returns <code>Option[str]</code> (<code>Some(val)</code> if set, <code>None</code> otherwise).</td></tr>
             <tr><td><code>cli.parse_int</code></td><td><code>text</code></td><td>Signed decimal to <code>Result[int, str]</code>. Optional sign, ASCII digits only; rejects whitespace and 64-bit overflow.</td></tr>
             <tr><td><code>time.now_ms</code></td><td>—</td><td>Current Unix timestamp in milliseconds (<code>int</code>).</td></tr>
+            <tr><td><code>time.monotonic_ms</code></td><td>—</td><td>Monotonic milliseconds for measuring intervals.</td></tr>
             <tr><td><code>time.sleep_ms</code></td><td><code>ms</code></td><td><code>ms: int[0..86_400_000]</code> (at most 24 hours, proved by <code>ms_bounds</code>).</td></tr>
           </tbody>
         </table>
@@ -355,10 +360,82 @@ def main() -&gt; int:
     print(u.decode(b.from_hex("ff")))
     return 0</code></pre>
       </section>
+      <section id="collections" class="section-block">
+        <h2>13. Sorting, sets and deques</h2>
+        <p><code>std.sort, std.set, std.deque</code></p>
+        <p>Sort copies with <code>ints</code> or <code>strings</code>. Map keys are sorted snapshots of strings, integers or booleans. Sets support union, intersection and difference. Deques hold 65,535 items: pushing into a full queue returns False, popping an empty one gives None. Use the <code>_int</code> suffix for integer set and deque operations.</p>
+<pre><code data-lang="anima">import std.set as sets
+import std.deque as dq
+import std.sort as sort
+
+## Keep unique names in order.
+def main() -&gt; int:
+    names = sets.strings(["B", "A", "B"])
+    q = dq.strings()
+    for name in sets.items(names):
+        _ = dq.push_back(mut q, name)
+    print(dq.pop_front(mut q), sort.ints([10, -2, 1]))
+    return 0</code></pre>
+      </section>
+      <section id="context" class="section-block">
+        <h2>14. Cancellation and logging</h2>
+        <p><code>std.context, std.log</code></p>
+        <p>Use <code>time.monotonic_ms()</code> for durations. A budget of 0–300,000 ms is shared by holders of the context. Check <code>remaining_ms</code> before blocking. Cancellation does not interrupt an active call. JSON lines go to stderr; <code>io.write_err</code> writes plain text without adding a newline.</p>
+<pre><code data-lang="anima">import std.context as ctx
+import std.log as log
+
+## Signal cancellation and log its source.
+def main() -&gt; int:
+    job = ctx.with_timeout(1000)
+    ctx.cancel(job)
+    print(ctx.done(job))
+    log.info("cancelled", {"job": "orders"})
+    return 0</code></pre>
+      </section>
+      <section id="data" class="section-block">
+        <h2>15. Data formats, dates and matching</h2>
+        <p><code>std.decimal, std.csv, std.toml, std.datetime, std.regex, std.compress</code></p>
+        <p>Use checked conversions for exact monetary values and validate input before processing it.</p>
+        <ul>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/decimal.md">std.decimal</a> — Signed 64-bit units, scale 0–18, six rounding modes</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/csv.md">std.csv</a> — Whole rectangular tables, quoted multiline fields</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/toml.md">std.toml</a> — Configuration subset: tables, strings, integers, booleans and flat arrays</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/datetime.md">std.datetime</a> — RFC 3339, Unix time, numeric offsets and selected time zones (2010–2035)</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/regex.md">std.regex</a> — Bounded UTF-8 matches, leftmost longest, no captures</li>
+          <li><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib/compress.md">std.compress</a> — Raw LZ4 blocks up to 16 MiB uncompressed, not framed files</li>
+        </ul>
+<pre><code data-lang="anima">import std.decimal as dec
+import std.regex as rx
+import std.csv as csv
+
+## Round a half to the nearest even cent.
+def main() -&gt; int:
+    amount = dec.parse("12.845", 3)?
+    cents = dec.rescale(amount, 2, "half_even")?
+    print(dec.format(cents)?)
+    print(rx.fullmatch("[A-Z]+", "ABC"))
+    print(csv.read("id,amount\nABC,12.845"))
+    return 0</code></pre>
+<pre><code data-lang="anima">import std.toml as toml
+import std.datetime as dt
+import std.compress as codec
+import std.bytes as bytes
+
+## Read a timestamp from configuration, convert to UTC and compress it.
+def main() -&gt; int:
+    config = toml.parse("at = '2024-01-01T08:00:00+08:00'")?
+    instant = dt.parse_rfc3339(toml.get_str(config, "at")?)?
+    utc = dt.in_zone(instant, "UTC")?
+    data = bytes.from_str(dt.format_rfc3339(utc)?)
+    block = codec.lz4_compress(data)?
+    decoded = codec.lz4_decompress(block, max_bytes=64)?
+    print(decoded.to_str()?)
+    return 0</code></pre>
+      </section>
       <section id="nul-rules" class="section-block">
         <h2>Cross-cutting rules</h2>
         <ul>
-          <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
+          <li><strong>A <code>str</code> holds no NUL byte:</strong> To preserve exact VM and Native C11 parity, <code>fs.read_text</code>, <code>file.read_text</code>, <code>stream.recv_text</code>, <code>bv.to_str</code>, text HTTP response bodies, and <code>json.decode</code> (<code>\u0000</code>) all reject NUL bytes with <code>Err</code>. Use <code>ByteView</code> (<code>stream.recv_bytes</code> / <code>std.bytes</code>) for arbitrary binary data.</li>
           <li><strong>Identical error strings:</strong> Network, TLS, HTTP, and JSON error texts match Go's wording on both VM and Native C11 backends.</li>
           <li><strong>Mandatory bounded waits:</strong> Blocking network/sleep operations require compile-time-proved range bounds so unbounded hangs are caught statically.</li>
         </ul>
