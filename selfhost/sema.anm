@@ -414,6 +414,8 @@ def join_callback_parts(left: str, right: str, fuel: SemaFuel) -> str:
     return ""
 
 def join_callbacks(left: str, right: str) -> str:
+    if not str_starts_with(left, "fn->[") or not str_starts_with(right, "fn->["):
+        return ""
     sig = join_callback_parts(strip_generic_inner(left, 5), strip_generic_inner(right, 5), 128)
     if sig == "":
         return ""
@@ -949,8 +951,14 @@ def check_expr(
                     _bp = bind_pat_mut(a, mut arm_env, arm.pat, subject, fuel - 1)
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
-                    vt = check_expr(a, mut info, arm_env, arm.val, fuel - 1)
-                    if res_ty == "any" and vt != "any":
+                    vt = stored_type(a, mut info, arm_env, arm.val, fuel - 1)
+                    if i > 0 and (str_starts_with(res_ty, "fn->[") or str_starts_with(vt, "fn->[")):
+                        joined = join_callbacks(res_ty, vt)
+                        if joined == "":
+                            _ = add_err(mut info, ex.line, "incompatible match callbacks")
+                        else:
+                            res_ty = joined
+                    elif res_ty == "any" and vt != "any":
                         res_ty = vt
                 i = i + 1
         _s = set_expr_type(mut info, eid, res_ty)
