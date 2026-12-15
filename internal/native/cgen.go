@@ -228,6 +228,7 @@ func (g *cgen) generate() error {
 	if _, hasMain := g.info.Funcs["main"]; hasMain {
 		g.line("AnimaVal r = __fn_main();")
 		g.line("if (r.kind == VAL_INT) return (int)r.u.i;")
+		g.line(`if (v_is_variant(r, "Err")) { fprintf(stderr, "main returned %%s\n", v_to_cstr(r)); return 1; }`)
 		g.line("return 0;")
 	} else {
 		called := false

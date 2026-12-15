@@ -32,6 +32,21 @@ func TestLibraryBoundaryRefusals(t *testing.T) {
 	}
 }
 
+func TestMainFileErrorExit(t *testing.T) {
+	vm, native := bothBackends(t, "missing", `import std.fs as fs
+def main() -> int:
+    data = fs.read_bytes("absent.bin", 32)?
+    return data.len()
+`)
+	for _, cmd := range [][]string{vm, native} {
+		c := exec.Command(cmd[0], cmd[1:]...)
+		c.Dir = t.TempDir()
+		if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "FileMissing(absent.bin)") {
+			t.Errorf("%v: %v %s", cmd, err, out)
+		}
+	}
+}
+
 func TestStringsUTF8(t *testing.T) {
 	vm, native := bothBackends(t, "unicode", `import std.strings as s
 import std.utf8 as u
