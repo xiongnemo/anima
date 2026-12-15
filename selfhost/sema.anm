@@ -1221,6 +1221,8 @@ def check_list_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvS
                     _ = copy_env_into(env, mut local)
                     local[pname] = EnvSlot(ty=list_elem_type(items))
                     result = check_expr(a, mut info, local, fn.right, fuel - 1)
+                    if not str_starts_with(result, "Result[") and ast.expr_has_try(a, fn.right, 128):
+                        _ = add_err(mut info, ex.line, "a lambda propagating an error must return Result")
                 elif str_starts_with(args[1], "fn->") and fn.kind != "lambda":
                     sig = bytes.from_str(args[1])
                     if sig.len() > 4:

@@ -219,6 +219,16 @@ def main() -> int:
 		})
 	}
 	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	for _, body := range []string{`text.parse_int(x)?`, `abs(text.parse_int(x)?)`} {
+		path := filepath.Join(tmpDir, "lambda_try.anm")
+		src := "import std.strings as text\ndef main() -> int:\n    print([\"bad\"] |> map(x => " + body + ") |> sum())\n    return 0\n"
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(stage2Bin, "verify", path).CombinedOutput(); err == nil || !bytes.Contains(out, []byte("must return Result")) {
+			t.Errorf("%s: %v\n%s", body, err, out)
+		}
+	}
 	for _, expr := range []string{`["a"] |> filter(x => True) |> sum()`, `[1] |> map(x => "a") |> sum()`} {
 		path := filepath.Join(tmpDir, "sum.anm")
 		src := "def main() -> int:\n    print(" + expr + ")\n    return 0\n"
