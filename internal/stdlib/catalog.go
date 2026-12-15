@@ -27,6 +27,38 @@ type ModuleSpec struct {
 
 var Modules = []ModuleSpec{
 	{
+		Path:                  "std.regex",
+		Description:           "Portable UTF-8 regular expressions (fullmatch, is_match, search, find_all)",
+		VerificationGuarantee: "Typed Result errors for syntax and runtime budgets, proven find_all limit in 1..4096, bounded non-backtracking NFA",
+	},
+
+	{
+		Path:                  "std.compress",
+		Description:           "Lossless LZ4 block compression of ByteView data (lz4_compress, lz4_decompress)",
+		VerificationGuarantee: "Decompression limit proved in 0..16777216 bytes and checked at runtime. Malformed or oversized blocks return Err before allocating output.",
+	},
+	{
+		Path:                  "std.datetime",
+		Description:           "Gregorian calendar, RFC3339, Unix seconds and milliseconds, numeric offsets and selected named time zones",
+		VerificationGuarantee: "Anima source verified with the caller; checked arithmetic and indexing; invalid dates, offsets and unsupported zones return Err",
+	},
+	{
+		Path:                  "std.toml",
+		Description:           "TOML configuration subset: tables, strings, decimal integers, booleans and arrays",
+		VerificationGuarantee: "Anima source verified with the caller; checked indexing and Result errors for malformed input, duplicate keys and typed lookup failures",
+	},
+	{
+		Path:                  "std.csv",
+		Description:           "Read and write rectangular CSV tables with escaped quotes and multiline fields",
+		VerificationGuarantee: "Anima source verified with the caller; checked byte and list access; malformed records return Err",
+	},
+	{
+		Path:                  "std.decimal",
+		Description:           "Fixed-point signed decimals with explicit scales, exact parsing, formatting, addition, subtraction and rounded rescaling",
+		VerificationGuarantee: "Anima source verified with the caller; invalid scales, precision loss in exact mode and overflow return Err",
+	},
+
+	{
 		Path:                  "std.sort",
 		Description:           "Sort integer or string lists without mutating the input",
 		VerificationGuarantee: "Typed lists; numeric or byte order",

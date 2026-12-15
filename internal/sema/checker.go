@@ -776,7 +776,11 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.requests":   true,
 		"std.http":       true,
 		"std.json":       true,
+		"std.regex":      true,
 		"std.bytes":      true,
+
+		"std.compress": true,
+
 		"std.crypto":     true,
 		"std.fs":         true,
 		"std.cli":        true,
@@ -3855,11 +3859,28 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "decode":
 			return &FuncType{Return: c.instantiateADT("Result", []Type{UnknownType{}, StrType{}})}, nil
 		}
+	case "std.regex":
+		switch member {
+		case "fullmatch", "is_match":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{BoolType{}, StrType{}})}, nil
+		case "search":
+			match := c.instantiateADT("Option", []Type{StrType{}})
+			return &FuncType{Return: c.instantiateADT("Result", []Type{match, StrType{}})}, nil
+		case "find_all":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{&ListType{Elem: StrType{}}, StrType{}})}, nil
+		}
+
 	case "std.bytes":
 		switch member {
 		case "from_str", "from_hex", "u8", "u16_be", "u32_be", "random":
 			return &FuncType{Return: c.info.Types["bytes.ByteView"]}, nil
 		}
+	case "std.compress":
+		switch member {
+		case "lz4_compress", "lz4_decompress":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], StrType{}})}, nil
+		}
+
 	case "std.crypto":
 		switch member {
 		case "sha256", "hmac_sha256":

@@ -949,6 +949,16 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if mod_path == "std.regex":
+        if member == "fullmatch" or member == "is_match" or member == "search":
+            return f"regex_run(regex_{member}, {a0}, {a1}, v_void())"
+        if member == "find_all":
+            return f"regex_run(regex_find_all, {a0}, {a1}, {a2})"
+    if mod_path == "std.compress":
+        if member == "lz4_compress":
+            return f"compress_lz4_compress({a0})"
+        if member == "lz4_decompress":
+            return f"compress_lz4_decompress({a0}, {a1})"
     if mod_path == "std.sort":
         return f"sort_{member}({a0})"
     if mod_path == "std.strings" or mod_path == "std.utf8" or mod_path == "std.path":

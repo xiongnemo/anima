@@ -380,6 +380,9 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return vm.jsonDecodeSchema(typeName, raw), nil
 
+	case "std.regex.fullmatch", "std.regex.is_match", "std.regex.search", "std.regex.find_all":
+		return regexCall(cm.CalleeName, args), nil
+
 	// ─── std.bytes & std.crypto ───
 	case "std.bytes.from_str":
 		return Value{Kind: ValHandle, Handle: &HandleValue{Kind: HandleByteView, Bytes: []byte(args[0].Str)}}, nil
@@ -389,6 +392,11 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 			b = nil
 		}
 		return Value{Kind: ValHandle, Handle: &HandleValue{Kind: HandleByteView, Bytes: b}}, nil
+	case "std.compress.lz4_compress":
+		return lz4Compress(args[0]), nil
+	case "std.compress.lz4_decompress":
+		return lz4Decompress(args[0], args[1]), nil
+
 	case "std.crypto.sha256":
 		sum := sha256.Sum256([]byte(args[0].Str))
 		return VStr(hex.EncodeToString(sum[:])), nil

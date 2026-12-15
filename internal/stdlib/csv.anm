@@ -1,0 +1,119 @@
+##! Comma-separated records with doubled quotes and CRLF or LF line endings.
+import std.bytes as _csv_bytes
+
+def _width(expected: int, actual: int, number: int) -> Result[int, str]:
+    if actual == 0:
+        return Err(f"csv row {number}: expected at least one field")
+    if expected != 0 and actual != expected:
+        return Err(f"csv row {number}: expected {expected} fields, got {actual}")
+    return Ok(actual)
+
+## Parse a whole table. Error positions count logical records from one.
+def read(text: str) -> Result[list[list[str]], str]:
+    data = _csv_bytes.from_str(text)
+    n = len(text)
+    rows: list[list[str]] = []
+    row: list[str] = []
+    width = 0
+    quoted = False
+    closed = False
+    # Copy runs between quotes, keeping one byte from each doubled quote.
+    field = ""
+    start = 0
+    skip_lf = False
+    for i in 0..n:
+        if start < 0 or start > i or len(rows) > i:
+            return Err("invalid CSV position")
+        b = data.read_u8(i)
+        if skip_lf:
+            skip_lf = False
+            start = i + 1
+        elif quoted:
+            if b == 34:
+                part = data.slice(start, i).to_str()?
+                field = f"{field}{part}"
+                quoted = False
+                closed = True
+                start = i + 1
+        elif b == 34:
+            if closed:
+                start = i
+            elif i == start:
+                start = i + 1
+            else:
+                return Err(f"csv row {len(rows) + 1}: quote in unquoted field")
+            quoted = True
+            closed = False
+        elif b == 44 or b == 13 or b == 10:
+            tail = data.slice(start, i).to_str()?
+            row = row.append(f"{field}{tail}")
+            field = ""
+            closed = False
+            if b == 13:
+                if i + 1 >= n or data.read_u8(i + 1) != 10:
+                    return Err(f"csv row {len(rows) + 1}: bare CR")
+                skip_lf = True
+            if b != 44:
+                width = _width(width, len(row), len(rows) + 1)?
+                rows = rows.append(row)
+                row = []
+            start = i + 1
+        elif closed:
+            return Err(f"csv row {len(rows) + 1}: unexpected character after closing quote")
+    if start < 0 or start > n or len(rows) > n:
+        return Err("invalid CSV position")
+    # One record per byte means only LFs (or empty input). Otherwise
+    # the one-based number of the pending record still fits in n.
+    if len(rows) == n:
+        return Ok(rows)
+    if quoted:
+        return Err(f"csv row {len(rows) + 1}: unterminated quoted field")
+    if start < n or closed or len(row) > 0:
+        last = data.slice(start, n).to_str()?
+        row = row.append(f"{field}{last}")
+        width = _width(width, len(row), len(rows) + 1)?
+        rows = rows.append(row)
+    return Ok(rows)
+
+def _encode(field: str) -> Result[str, str]:
+    data = _csv_bytes.from_str(field)
+    n = len(field)
+    quote = False
+    start = 0
+    out = ""
+    for i in 0..n:
+        b = data.read_u8(i)
+        if b == 34:
+            quote = True
+            if start < 0 or start > i:
+                return Err("invalid CSV position")
+            part = data.slice(start, i).to_str()?
+            out = f"{out}{part}\"\""
+            start = i + 1
+        elif b == 44 or b == 10 or b == 13:
+            quote = True
+    if not quote:
+        return Ok(field)
+    if start < 0 or start > n:
+        return Err("invalid CSV position")
+    tail = data.slice(start, n).to_str()?
+    return Ok(f"\"{out}{tail}\"")
+
+## Encode each row with a trailing CRLF. Empty input gives the empty string.
+def write(rows: list[list[str]]) -> Result[str, str]:
+    width = 0
+    out = ""
+    for i in 0..len(rows):
+        row: list[str] = rows[i]
+        width = _width(width, len(row), i + 1)?
+        line = ""
+        for j in 0..len(row):
+            if j > 0:
+                line = line + ","
+            value = _encode(row[j])?
+            line = f"{line}{value}"
+        # Some readers skip entirely blank lines.
+        if line == "":
+            line = "\"\""
+        out = f"{out}{line}\r\n"
+    return Ok(out)

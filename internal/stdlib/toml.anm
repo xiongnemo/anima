@@ -1,0 +1,347 @@
+##! Bounded TOML configuration reader. See docs/stdlib/toml.md for the grammar.
+import std.bytes as _toml_bytes
+import std.strings as _toml_strings
+
+# Scalars are singleton lists. Empty arrays have no element type.
+entity _Value:
+    array: bool
+    kind: str
+    strings: list[str]
+    integers: list[int]
+    booleans: list[bool]
+
+## A parsed configuration. Table names map to whether a header was explicit.
+entity Document:
+    source: str
+    tables: map[str, bool]
+    values: map[str, _Value]
+
+## Return the original text, including comments, spacing and line endings.
+def dumps(doc: Document) -> str:
+    return doc.source
+
+## Does this fully qualified key name a scalar or array?
+def has(doc: Document, path: str) -> bool:
+    return path in doc.values
+
+## Does this path name a table, including an implicit parent?
+def has_table(doc: Document, path: str) -> bool:
+    return path in doc.tables
+
+def _lookup(doc: Document, path: str, kind: str, array: bool) -> Result[_Value, str]:
+    if not (path in doc.values):
+        return Err(f"missing key: {path}")
+    val = doc.values[path]
+    if val.array != array or (val.kind != kind and val.kind != ""):
+        return Err(f"wrong type: {path}")
+    return Ok(val)
+
+def get_str(doc: Document, path: str) -> Result[str, str]:
+    val = _lookup(doc, path, "str", False)?
+    items: list[str] = val.strings
+    if len(items) == 0:
+        return Err(f"expected string: {path}")
+    return Ok(items[0])
+
+def get_int(doc: Document, path: str) -> Result[int, str]:
+    val = _lookup(doc, path, "int", False)?
+    items: list[int] = val.integers
+    if len(items) == 0:
+        return Err(f"expected integer: {path}")
+    return Ok(items[0])
+
+def get_bool(doc: Document, path: str) -> Result[bool, str]:
+    val = _lookup(doc, path, "bool", False)?
+    items: list[bool] = val.booleans
+    if len(items) == 0:
+        return Err(f"expected boolean: {path}")
+    return Ok(items[0])
+
+def get_strings(doc: Document, path: str) -> Result[list[str], str]:
+    val = _lookup(doc, path, "str", True)?
+    return Ok(val.strings)
+
+def get_ints(doc: Document, path: str) -> Result[list[int], str]:
+    val = _lookup(doc, path, "int", True)?
+    return Ok(val.integers)
+
+def get_bools(doc: Document, path: str) -> Result[list[bool], str]:
+    val = _lookup(doc, path, "bool", True)?
+    return Ok(val.booleans)
+
+# ByteView.to_str checks NUL only. Validate UTF-8 even in comments, excluding
+# overlong sequences, surrogates and values beyond U+10FFFF.
+def _valid_text(src: _toml_bytes.ByteView) -> bool:
+    pending: int[0..3] = 0
+    lo = 128
+    hi = 191
+    cr = False
+    for i in 0..src.len():
+        b = src.read_u8(i)
+        if cr and b != 10:
+            return False
+        cr = b == 13
+        if pending > 0:
+            if b < lo or b > hi:
+                return False
+            pending -= 1
+            lo = 128
+            hi = 191
+        elif b < 128:
+            if (b < 32 and b != 9 and b != 10 and b != 13) or b == 127:
+                return False
+        elif b < 194 or b > 244:
+            return False
+        elif b < 224:
+            pending = 1
+        elif b < 240:
+            pending = 2
+            if b == 224:
+                lo = 160
+            elif b == 237:
+                hi = 159
+        else:
+            pending = 3
+            if b == 240:
+                lo = 144
+            elif b == 244:
+                hi = 143
+    return pending == 0 and not cr
+
+def _bare(s: str) -> bool:
+    v = _toml_bytes.from_str(s)
+    for i in 0..v.len():
+        b = v.read_u8(i)
+        letter = (65 <= b and b <= 90) or (97 <= b and b <= 122)
+        if not letter and (b < 48 or b > 57) and b != 45 and b != 95:
+            return False
+    return v.len() > 0
+
+def _integer(s: str) -> Result[int, str]:
+    v = _toml_bytes.from_str(s)
+    n = v.len()
+    if n > 38:
+        return Err("invalid or out-of-range decimal integer")
+    digits = ""
+    prev_digit = False
+    for i in 0..n:
+        b = v.read_u8(i)
+        if b == 95 and prev_digit:
+            prev_digit = False
+        elif i == 0 and (b == 43 or b == 45):
+            digits = v.slice(i, i + 1).to_str()?
+        elif b >= 48 and b <= 57:
+            if digits == "0" or digits == "+0" or digits == "-0":
+                return Err("leading zero in decimal integer")
+            digit = v.slice(i, i + 1).to_str()?
+            digits = f"{digits}{digit}"
+            prev_digit = True
+        else:
+            return Err("invalid or unsupported value")
+    if not prev_digit:
+        return Err("expected a decimal digit")
+    return _toml_strings.parse_int(digits)
+
+# Decode a double-quoted string without its surrounding quotes.
+def _unescape(v: _toml_bytes.ByteView) -> Result[str, str]:
+    n = v.len()
+    if n > 65536:
+        return Err("string exceeds 65536 bytes")
+    out = _toml_bytes.from_str("")
+    start = 0
+    escaped = False
+    escapes: int[0..256] = 0
+    for i in 0..n:
+        b = v.read_u8(i)
+        if escaped:
+            if b == 34 or b == 92:
+                out = out.concat(v.slice(i, i + 1))
+            elif b == 98:
+                out = out.concat(_toml_bytes.u8(8))
+            elif b == 116:
+                out = out.concat(_toml_bytes.u8(9))
+            elif b == 110:
+                out = out.concat(_toml_bytes.u8(10))
+            elif b == 102:
+                out = out.concat(_toml_bytes.u8(12))
+            elif b == 114:
+                out = out.concat(_toml_bytes.u8(13))
+            else:
+                return Err("invalid or unsupported string escape")
+            start = i + 1
+            escaped = False
+        elif b == 92:
+            if start < 0 or start > i:
+                return Err("invalid escape boundary")
+            if escapes >= 256:
+                return Err("too many string escapes")
+            escapes += 1
+            out = out.concat(v.slice(start, i))
+            escaped = True
+    if escaped or start < 0 or start > n:
+        return Err("unfinished escape")
+    return out.concat(v.slice(start, n)).to_str()
+
+entity _Token:
+    kind: str
+    text: str
+
+# A row is a complete key = value assignment. Only arrays can span lines.
+def _value(row: list[_Token]) -> Result[_Value, str]:
+    n = len(row)
+    if n < 3:
+        return Err("missing value")
+    array = row[2].kind == "["
+    if array:
+        if n < 4 or row[n - 1].kind != "]":
+            return Err("unterminated array")
+    elif n != 3:
+        return Err("trailing tokens after value")
+    kind = ""
+    strings: list[str] = []
+    integers: list[int] = []
+    booleans: list[bool] = []
+    need_comma = False
+    for i in 2..n:
+        tok = row[i]
+        if array and (i == 2 or i == n - 1):
+            need_comma = False
+        elif need_comma:
+            if tok.kind != ",":
+                return Err("expected comma")
+            need_comma = False
+        else:
+            item = ""
+            if tok.kind == "string":
+                item = "str"
+                strings = strings.append(tok.text)
+            elif tok.kind != "word":
+                return Err("expected scalar value")
+            elif tok.text == "true" or tok.text == "false":
+                item = "bool"
+                booleans = booleans.append(tok.text == "true")
+            else:
+                item = "int"
+                number = _integer(tok.text)?
+                integers = integers.append(number)
+            if kind != "" and item != kind:
+                return Err("mixed array types")
+            kind = item
+            need_comma = True
+    return Ok(_Value(array=array, kind=kind, strings=strings, integers=integers, booleans=booleans))
+
+def _header(mut doc: Document, row: list[_Token]) -> Result[str, str]:
+    n = len(row)
+    if n < 3 or n > 33 or row[n - 1].kind != "]":
+        return Err("invalid or too deep table header")
+    path = ""
+    need_dot = False
+    for i in 1..n - 1:
+        tok = row[i]
+        if need_dot:
+            if tok.kind != ".":
+                return Err("expected dot in table header")
+            if not (path in doc.tables):
+                doc.tables[path] = False
+            path = path + "."
+        else:
+            if tok.kind != "word" or not _bare(tok.text):
+                return Err("expected bare table name")
+            path = f"{path}{tok.text}"
+            if path in doc.values:
+                return Err(f"key already defined: {path}")
+        need_dot = not need_dot
+    if not need_dot or _toml_bytes.from_str(path).len() > 256:
+        return Err("invalid or too long table name")
+    if path in doc.tables and doc.tables[path]:
+        return Err(f"duplicate table: {path}")
+    doc.tables[path] = True
+    return Ok(path)
+
+def _entry(mut doc: Document, table: str, row: list[_Token]) -> Result[str, str]:
+    if len(row) == 0:
+        return Ok(table)
+    if row[0].kind == "[":
+        return _header(mut doc, row)
+    if len(row) < 3 or row[0].kind != "word" or not _bare(row[0].text) or row[1].kind != "=":
+        return Err("expected bare key = value")
+    path = row[0].text
+    if table != "":
+        path = table + "." + path
+    if path in doc.values or path in doc.tables:
+        return Err(f"duplicate key or table: {path}")
+    doc.values[path] = _value(row)?
+    return Ok(table)
+
+## Parse a whole configuration or return an error, never a partial document.
+def parse(text: str) -> Result[Document, str]:
+    raw = _toml_bytes.from_str(text)
+    size = raw.len()
+    if size < 0 or size > 65536:
+        return Err("configuration exceeds 65536 bytes")
+    if not _valid_text(raw):
+        return Err("invalid UTF-8, control character or line ending")
+    doc = Document(source=text, tables={}, values={})
+    src = raw.concat(_toml_bytes.u8(10))
+    table = ""
+    row: list[_Token] = []
+    entries: int[0..1024] = 0
+    start = 0
+    quote = 0
+    escaped = False
+    comment = False
+    array = False
+    for i in 0..size + 1:
+        if start < 0 or start > i:
+            return Err("invalid token boundary")
+        b = src.read_u8(i)
+        if quote != 0:
+            if b == 10:
+                return Err(f"unterminated string at byte {i}")
+            if escaped:
+                escaped = False
+            elif b == quote:
+                value = ""
+                if quote == 34:
+                    value = _unescape(src.slice(start, i))?
+                else:
+                    value = src.slice(start, i).to_str()?
+                row = row.append(_Token(kind="string", text=value))
+                start = i + 1
+                quote = 0
+            elif quote == 34 and b == 92:
+                escaped = True
+        elif not comment or b == 10:
+            space = b == 32 or b == 9 or b == 13 or b == 10
+            punct = b == 91 or b == 93 or b == 61 or b == 44 or b == 46
+            if space or punct or b == 35 or b == 34 or b == 39:
+                if not comment and start < i:
+                    word = src.slice(start, i).to_str()?
+                    row = row.append(_Token(kind="word", text=word))
+                start = i + 1
+                if b == 10:
+                    comment = False
+                    if not array and len(row) > 0:
+                        if entries >= 1024:
+                            return Err("too many entries")
+                        entries += 1
+                        match _entry(mut doc, table, row):
+                            Ok(name) -> table = name
+                            Err(msg) -> return Err(f"at byte {i}: {msg}")
+                        row = []
+                elif b == 35:
+                    comment = True
+                elif b == 34 or b == 39:
+                    quote = b
+                elif punct:
+                    if b == 91 and len(row) == 2:
+                        array = True
+                    elif b == 93:
+                        array = False
+                    symbol = src.slice(i, i + 1).to_str()?
+                    row = row.append(_Token(kind=symbol, text=symbol))
+        if len(row) > 516:
+            return Err("too many tokens in entry")
+    if array:
+        return Err("unterminated array")
+    return Ok(doc)

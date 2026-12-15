@@ -64,6 +64,9 @@ func (p stdParam) within(lo, hi int64) stdParam {
 // A port is a number of 16 bits; 0 asks the system for a free one.
 func portP() stdParam { return intP("port").within(0, 65535) }
 
+// MaxCompressBytes bounds the uncompressed size of one independent LZ4 block.
+const MaxCompressBytes = 1 << 24
+
 // MaxRecvText is the most bytes one recv_text asks for.
 const MaxRecvText = 1 << 20
 
@@ -117,12 +120,20 @@ var stdSigs = map[string]stdSig{
 	"std.json.encode": sig(anyP("value")),
 	"std.json.decode": sig(strP("text")),
 
+	"std.regex.fullmatch": sig(strP("pattern"), strP("text")),
+	"std.regex.is_match":  sig(strP("pattern"), strP("text")),
+	"std.regex.search":    sig(strP("pattern"), strP("text")),
+	"std.regex.find_all":  sig(strP("pattern"), strP("text"), intP("limit").within(1, MaxRegexMatches)),
+
 	"std.bytes.from_str": sig(strP("text")),
 	"std.bytes.from_hex": sig(strP("hex")),
 	"std.bytes.u8":       sig(intP("value").within(0, 0xFF)),
 	"std.bytes.u16_be":   sig(intP("value").within(0, 0xFFFF)),
 	"std.bytes.u32_be":   sig(intP("value").within(0, 0xFFFFFFFF)),
 	"std.bytes.random":   sig(intP("n").within(0, MaxRandom)),
+
+	"std.compress.lz4_compress":   sig(viewP("data")),
+	"std.compress.lz4_decompress": sig(viewP("data"), intP("max_bytes").within(0, MaxCompressBytes)),
 
 	"std.crypto.sha256":           sig(strP("text")),
 	"std.crypto.hmac_sha256":      sig(strP("key"), strP("text")),
