@@ -36,6 +36,15 @@ func verifySrc(t *testing.T, src string) *Report {
 }
 
 func TestCallbackArgumentBounds(t *testing.T) {
+	for _, clause := range []string{"requires", "ensures"} {
+		src := `def use(f: fn(int[0..10]) -> int[1..1]) -> int:
+    ` + clause + `: f(3) == 1
+    return 1
+`
+		if !verifySrc(t, src).OK() || verifySrc(t, strings.Replace(src, "f(3)", "f(11)", 1)).OK() {
+			t.Errorf("%s: expected only the in-range callback call to verify", clause)
+		}
+	}
 	for _, call := range []string{"f(n)", "n |> f", "n |> f()"} {
 		src := `def use(f: fn(int[0..10]) -> int) -> int:
     n = 3
