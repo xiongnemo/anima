@@ -949,6 +949,11 @@ def emit_stdlib_call(
         else:
             tmo = "v_int(5000)"
     full = mod_path + "." + member
+    if mod_path == "std.compress":
+        if member == "lz4_compress":
+            return f"compress_lz4_compress({a0})"
+        if member == "lz4_decompress":
+            return f"compress_lz4_decompress({a0}, {a1})"
 
     r1 = emit_stdlib_net_conc(full, n, a0, a1, tmo)
     if r1 != "":

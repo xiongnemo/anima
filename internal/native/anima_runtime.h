@@ -4852,3 +4852,148 @@ static AnimaVal json_encode(AnimaVal v) {
     free(b.p);
     return r;
 }
+
+// ─── std.compress: independent LZ4 blocks (see vm/stdlib_compress.go) ───
+enum { compress_max_bytes = 1 << 24, compress_hash_bits = 14 };
+
+static size_t compress_bound(size_t n) {
+    // LZ4_compressBound. A non-final sequence spends three bytes on
+    // token and offset in place of at least four matched bytes. That
+    // saving covers the first literal extension, with at most one more
+    // byte per 255 literals. Match extensions fit in the match itself.
+    return n + n / 255 + 16;
+}
+
+static uint8_t *compress_extend(uint8_t *out, size_t length) {
+    if (length < 15) return out;
+    length -= 15;
+    while (length >= 255) {
+        *out++ = 255;
+        length -= 255;
+    }
+    *out++ = (uint8_t)length;
+    return out;
+}
+
+static uint8_t *compress_sequence(uint8_t *out, const uint8_t *literals,
+                                  size_t count, size_t offset, size_t match) {
+    size_t code = offset ? match - 4 : 0;
+    *out++ = (uint8_t)(((count < 15 ? count : 15) << 4) | (code < 15 ? code : 15));
+    out = compress_extend(out, count);
+    if (count) memcpy(out, literals, count);
+    out += count;
+    if (!offset) return out;
+    *out++ = (uint8_t)offset;
+    *out++ = (uint8_t)(offset >> 8);
+    return compress_extend(out, code);
+}
+
+static uint32_t compress_word(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static AnimaVal compress_lz4_compress(AnimaVal data) {
+    if (!is_view(data)) return v_err("expected ByteView");
+    size_t n = data.u.hdl->bytes_len;
+    if (n > compress_max_bytes) return v_err("LZ4 input too large");
+    const uint8_t *src = data.u.hdl->bytes;
+    if (n < 13) {
+        AnimaVal small = bytes_view(NULL, n + 1);
+        compress_sequence(small.u.hdl->bytes, src, n, 0, 0);
+        return v_ok(small);
+    }
+    uint8_t *buf = an_bytes(compress_bound(n));
+    uint8_t *out = buf;
+    uint32_t *recent = an_bytes((1u << compress_hash_bits) * sizeof(uint32_t));
+    if (!buf || !recent) return v_err("out of memory");
+    size_t anchor = 0;
+    for (size_t pos = 0; pos + 12 <= n;) {
+        uint32_t word = compress_word(src + pos);
+        uint32_t hash = (word * 2654435761u) >> (32 - compress_hash_bits);
+        size_t saved = recent[hash];
+        recent[hash] = (uint32_t)(pos + 1);
+        if (!saved || pos + 1 - saved > 65535 || compress_word(src + (saved - 1)) != word) {
+            pos++;
+            continue;
+        }
+        size_t offset = pos + 1 - saved;
+        size_t end = pos + 4;
+        while (end < n - 5 && src[end] == src[end - offset]) end++;
+        out = compress_sequence(out, src + anchor, pos - anchor, offset, end - pos);
+        anchor = end;
+        pos = end;
+    }
+    out = compress_sequence(out, src + anchor, n - anchor, 0, 0);
+    AnimaVal result = bytes_view(buf, (size_t)(out - buf));
+    free(recent);
+    free(buf);
+    return v_ok(result);
+}
+
+// Accumulate extensions in 64 bits even on 32-bit targets. The encoded
+// input is bounded before this is called, so 255 * n fits.
+static int64_t compress_length(const uint8_t *src, size_t n, size_t *pos, uint8_t nibble) {
+    int64_t length = nibble;
+    if (nibble < 15) return length;
+    while (*pos < n) {
+        uint8_t b = src[(*pos)++];
+        length += b;
+        if (b != 255) return length;
+    }
+    return -1;
+}
+
+// First validate and measure with a NULL destination, then fill the
+// exact-size view. Counts are checked before narrowing to size_t.
+static const char *compress_decode(const uint8_t *src, size_t n, uint8_t *dst,
+                                   size_t limit, size_t *size) {
+    const char *malformed = "malformed LZ4 block";
+    const char *too_large = "LZ4 output exceeds max_bytes";
+    size_t written = 0, last_match = 0;
+    for (size_t pos = 0; pos < n;) {
+        uint8_t token = src[pos++];
+        int64_t literal = compress_length(src, n, &pos, token >> 4);
+        if (literal < 0 || literal > (int64_t)(n - pos)) return malformed;
+        if (literal > (int64_t)(limit - written)) return too_large;
+        if (dst && literal) memcpy(dst + written, src + pos, (size_t)literal);
+        written += (size_t)literal;
+        pos += (size_t)literal;
+        if (pos == n) {
+            if (last_match && (literal < 5 || last_match + (size_t)literal < 12)) return malformed;
+            *size = written;
+            return NULL;
+        }
+        if (n - pos < 2) return malformed;
+        size_t offset = (size_t)src[pos] | ((size_t)src[pos + 1] << 8);
+        pos += 2;
+        if (!offset || offset > written) return malformed;
+        int64_t code = compress_length(src, n, &pos, token & 15);
+        if (code < 0) return malformed;
+        if (code + 4 > (int64_t)(limit - written)) return too_large;
+        last_match = (size_t)code + 4;
+        if (dst) {
+            // A match may repeat bytes it just produced.
+            for (size_t i = written; i < written + last_match; i++) dst[i] = dst[i - offset];
+        }
+        written += last_match;
+    }
+    return malformed;
+}
+
+static AnimaVal compress_lz4_decompress(AnimaVal data, AnimaVal limit) {
+    if (!is_view(data)) return v_err("expected ByteView");
+    if (limit.kind != VAL_INT || limit.u.i < 0 || limit.u.i > compress_max_bytes) {
+        return v_err("invalid LZ4 max_bytes");
+    }
+    size_t n = data.u.hdl->bytes_len;
+    if (n > compress_bound(compress_max_bytes)) return v_err("LZ4 input too large");
+    const uint8_t *src = data.u.hdl->bytes;
+    size_t size = 0;
+    const char *err = compress_decode(src, n, NULL, (size_t)limit.u.i, &size);
+    if (err) return v_err(err);
+    AnimaVal result = bytes_view(NULL, size);
+    err = compress_decode(src, n, result.u.hdl->bytes, size, &size);
+    if (err) return v_err(err);
+    return v_ok(result);
+}

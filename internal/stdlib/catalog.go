@@ -52,6 +52,11 @@ var Modules = []ModuleSpec{
 		VerificationGuarantee: "AoRTE static bounds proofs via AnimaSMT eliminating out-of-bounds buffer reads; the length of every view that is built is known, and every number written is proved to fit its bytes",
 	},
 	{
+		Path:                  "std.compress",
+		Description:           "Lossless LZ4 block compression of ByteView data (lz4_compress, lz4_decompress)",
+		VerificationGuarantee: "Decompression limit proved in 0..16777216 bytes and checked at runtime. Malformed or oversized blocks return Err before allocating output.",
+	},
+	{
 		Path:                  "std.crypto",
 		Description:           "Cryptographic hashing & constant-time MAC verification (sha256, hmac_sha256, constant_time_eq)",
 		VerificationGuarantee: "Side-channel constant-time equality & OpenSSL 3.0 native parity",

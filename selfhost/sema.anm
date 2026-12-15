@@ -249,6 +249,8 @@ def result_ok_type(ty: str) -> str:
     return "any"
 
 def is_known_std_module(path: str) -> bool:
+    if path == "std.compress":
+        return True
     return (path == "std.fp" or path == "std.concurrent" or path == "std.socket" or path == "std.requests" or path == "std.http" or path == "std.json" or path == "std.bytes" or path == "std.crypto" or path == "std.fs" or path == "std.cli" or path == "std.io" or path == "std.time")
 
 def canonical_std(path: str) -> str:
@@ -430,6 +432,10 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
         if fn_name == "to_hex":
             return "str"
         return "ByteView"
+    if mod_path == "std.compress":
+        if fn_name == "lz4_compress" or fn_name == "lz4_decompress":
+            return "Result[ByteView,str]"
+        return "any"
     if mod_path == "std.crypto":
         if fn_name == "constant_time_eq":
             return "bool"

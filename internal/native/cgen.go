@@ -1642,6 +1642,11 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		return fmt.Sprintf("bytes_be((%s).u.i, 4)", args[0])
 	case "std.bytes.random":
 		return fmt.Sprintf("bytes_random((%s).u.i)", args[0])
+	case "std.compress.lz4_compress":
+		return fmt.Sprintf("compress_lz4_compress(%s)", args[0])
+	case "std.compress.lz4_decompress":
+		return fmt.Sprintf("compress_lz4_decompress(%s, %s)", args[0], args[1])
+
 	case "std.crypto.sha256":
 		return fmt.Sprintf("crypto_sha256((%s).u.s)", args[0])
 	case "std.crypto.hmac_sha256":

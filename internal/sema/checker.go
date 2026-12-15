@@ -755,6 +755,9 @@ func (c *checker) registerImport(imp *ast.ImportDecl) error {
 		"std.http":       true,
 		"std.json":       true,
 		"std.bytes":      true,
+
+		"std.compress": true,
+
 		"std.crypto":     true,
 		"std.fs":         true,
 		"std.cli":        true,
@@ -3737,6 +3740,12 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		case "from_str", "from_hex", "u8", "u16_be", "u32_be", "random":
 			return &FuncType{Return: c.info.Types["bytes.ByteView"]}, nil
 		}
+	case "std.compress":
+		switch member {
+		case "lz4_compress", "lz4_decompress":
+			return &FuncType{Return: c.instantiateADT("Result", []Type{c.info.Types["bytes.ByteView"], StrType{}})}, nil
+		}
+
 	case "std.crypto":
 		switch member {
 		case "sha256", "hmac_sha256":
