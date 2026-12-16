@@ -40,6 +40,7 @@ async function check() {
   assert.equal(msg.type, 'ready', msg.error);
   assert.equal(msg.schema, 'anima.diagnostics/v2');
   const catalog = JSON.parse(readFileSync(asset(controller.match(/'(\.\/examples\.json[^']*)'/)[1]), 'utf8'));
+  assert.equal(catalog.orders_check.checkOnly, true);
   for (const lang of ['', 'zh/']) {
     const index = readFileSync(resolve(root, lang + 'examples.html'), 'utf8');
     for (const [id, item] of Object.entries(catalog)) {

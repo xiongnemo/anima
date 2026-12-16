@@ -88,7 +88,7 @@ def write_catalog(out):
     for source in sorted(Path("examples").glob("*.anm")):
         code = source.read_text(encoding="utf-8")
         catalog[source.stem] = dict(title=source.name, code=code, stdin=STDIN.get(source.stem, ""),
-                                    checkOnly=bool(re.search(r"^import std\.socket\b", code, re.M)))
+                                    checkOnly=bool(re.search(r"^import std\.(?:socket|fs)\b", code, re.M)))
 
     snippets = {}
     links = set()
