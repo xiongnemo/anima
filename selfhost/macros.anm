@@ -314,12 +314,72 @@ def local_binding(xs: list[Word], i: Pos) -> bool:
     return after == "="
 
 # Already lexed names can include Unicode letters, unlike ident! fragments.
+def name_start(c: int) -> bool:
+    return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
+
 def source_name(t: str) -> bool:
     data = bytes.from_str(t)
-    if data.len() == 0:
-        return False
-    c = data.read_u8(0)
-    return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
+    return data.len() > 0 and name_start(data.read_u8(0))
+
+def mentions_local(expr: str, locals: map[str, str]) -> Result[bool, str]:
+    data = bytes.from_str(expr)
+    start = -1
+    for i in 0..data.len():
+        c = data.read_u8(i)
+        if name_start(c):
+            if start == -1:
+                start = i
+        elif start >= 0 and start <= i and (c < 48 or c > 57):
+            name = data.slice(start, i).to_str()?
+            if name in locals:
+                return Ok(True)
+            start = -1
+    if start >= 0 and start < data.len():
+        last = data.slice(start, data.len()).to_str()?
+        return Ok(last in locals)
+    return Ok(False)
+
+# Strings remain opaque except for complete interpolation slots. Never
+# substitute text inside a quoted literal or guess at a nested expression.
+def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Result[str, str]:
+    data = bytes.from_str(t)
+    n = data.len()
+    if n > 1_000_000:
+        return Err("macro string too large")
+    parts: list[str] = []
+    start: int[0..1_000_000] = 0
+    depth: int[0..1_000_000] = 0
+    skip: int[0..1_000_000] = 0
+    for i in 0..n:
+        if i >= skip and i >= 0 and i < n:
+            c = data.read_u8(i)
+            if c == 123:
+                if depth == 0 and i + 1 < n and data.read_u8(i + 1) == 123:
+                    skip = i + 2
+                elif depth == 0 and start <= i:
+                    parts = parts.append(data.slice(start, i + 1).to_str()?)
+                    start = i + 1
+                    depth = 1
+                elif depth < 1_000_000:
+                    depth = depth + 1
+            elif c == 125 and depth > 0:
+                depth = depth - 1
+                if depth == 0 and start <= i:
+                    expr = data.slice(start, i).to_str()?
+                    key = strings.trim(expr)
+                    if key in locals:
+                        replacement = locals[key]
+                        _cost = charge(mut b, located(replacement, site))?
+                        parts = parts.append(replacement)
+                    else:
+                        if mentions_local(expr, locals)?:
+                            return Err(f"line {site.line}: bind complex interpolation to a macro local first")
+                        parts = parts.append(expr)
+                    start = i
+    if start > n or depth != 0:
+        return Err("unclosed macro interpolation")
+    parts = parts.append(data.slice(start, n).to_str()?)
+    return Ok(strings.join(parts, ""))
 
 def workflow_header(scope: str, xs: list[Word], start: Pos, env: Bindings) -> str:
     if scope != "fragment" and scope != "workflow" and scope != "fork" and scope != "branch":
@@ -452,6 +512,8 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                         return Err("macro invocation limit exceeded")
                     iterator = t
                     t = fresh(b.serial + 1, t)
+                elif strings.starts_with(t, "f\"") and len(locals) > 0:
+                    t = interpolate(t, locals, site, mut b)?
                 elif header == "" and not (t in locals) and local_binding(xs, i) and source_name(t):
                     pending = t
                     t = fresh(serial, t)

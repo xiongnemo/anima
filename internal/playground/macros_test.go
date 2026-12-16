@@ -112,6 +112,28 @@ def main() -> int:
 	}
 }
 
+func TestMacroInterpolation(t *testing.T) {
+	src := `macro show():
+    金额 = 42
+    x = 8
+    print(f"{{金额}}: {金额} {x} {tax}")
+def main() -> int:
+    金额 = 7
+    x = 1
+    tax = 9
+    show!()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "{金额}: 42 8 9\n" {
+		t.Fatal(r)
+	}
+	bad := Execute(Request{Action: "run", Source: strings.Replace(src, "{x}", "{x + 1}", 1)})
+	if bad.OK || bad.Stdout != "" || !strings.Contains(bad.Stderr, "bind complex interpolation") {
+		t.Fatal(bad)
+	}
+}
+
 func TestMacroWorkflowWordsInStatements(t *testing.T) {
 	src := `macro show():
     price = 42

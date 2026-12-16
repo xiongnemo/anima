@@ -35,8 +35,9 @@ so `once` prints just once. Generated local assignments and loop variables
 get private names; `tmp` in the caller is still 3. The prefix `__anm_macro_`
 is reserved. Free names resolve at the call site. Use `$name:ident` to
 require an identifier, or `ident!(prefix_, $name)` to build one explicitly.
-Strings are single tokens. To interpolate a macro result, assign it to a
-variable first; calls inside an f-string interpolation are rejected.
+Strings are single tokens. A template can interpolate a private variable as
+`f"{tmp}"`. Bind any calculation involving it to a local first: compound
+slots containing a private name and macro calls inside slots are rejected.
 
 ## Rules and tables
 
