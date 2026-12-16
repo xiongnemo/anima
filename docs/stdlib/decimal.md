@@ -21,6 +21,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-decimal)
+
 The subtotal is `12.845`. The example prints `12.84` because the retained digit
 4 is even. Switching to `"half_up"` gives `12.85`.
 

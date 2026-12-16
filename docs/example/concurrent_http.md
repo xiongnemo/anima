@@ -1,4 +1,6 @@
-# Concurrent HTTP Server (`examples/concurrent_http.anm`)
+# Concurrent HTTP Server
+
+[Open concurrent_http.anm in the Playground](https://anima.anzupop.com/playground.html#example=concurrent_http)
 
 A self-contained concurrent HTTP/1.1 responder demonstrating linear ownership transfer of TCP connections across a thread pool. Four concurrent client tasks hit the server on loopback so the program terminates on its own on both the VM and native backends.
 

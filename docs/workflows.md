@@ -41,7 +41,9 @@ workflow HandleOrder(mut acc: Account, amt: TxAmount) -> bool:  # Petri/WF-Net w
         return False  # workflow result: failure
 ```
 
-(`examples/escrow_service.anm`.) A function runs it with `run_workflow HandleOrder(mut acc, 250)`; the arguments are bound by position.
+[Try in Playground](https://anima.anzupop.com/playground.html#example=escrow_service)
+
+([`examples/escrow_service.anm`](https://anima.anzupop.com/playground.html#example=escrow_service).) A function runs it with `run_workflow HandleOrder(mut acc, 250)`; the arguments are bound by position.
 
 Contents: [The net](#the-net) · [Paths](#paths) · [Variables](#variables) · [Fork branches](#fork-branches) · [Handles](#handles)
 
@@ -91,6 +93,8 @@ step no -> fin:  # path 2: does not assign d
 step fin -> done:  # both paths merge here
     return 10 / d      # refused: the path through `no` has not assigned d
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-unassigned)
 
 The check is by name and is cautious: a nested `if c: d = 1` on a path where `d` is not yet assigned, or a loop variable of that name, is refused too.
 

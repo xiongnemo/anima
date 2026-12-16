@@ -11,7 +11,7 @@ Contents: [One owner](#one-owner) · [Threads](#threads) · [`?` while holding a
 - `handle(own conn)`, `c2 = conn` and `return conn` **move** it, and a moved handle cannot be used again.
 - Handles cannot be stored in entities, lists or other values.
 
-See `examples/concurrent_http.anm`.
+See [`examples/concurrent_http.anm`](https://anima.anzupop.com/playground.html#example=concurrent_http).
 
 ## Threads
 
@@ -58,4 +58,4 @@ In a workflow the handles are followed along each path it can run, as the contra
 
 ## Port protocols
 
-A `port` declares a protocol of states and the calls that move between them (`AuditLog` in `examples/escrow_service.anm`: `open_log`, `write_entry`, `close_log`). The checker follows the protocol through the code the same way: a call is made only in a state that has it (`AuditLog.write_entry() not permitted in state "Closed"`), and the port is back in its first state when the code that opened it is left.
+A `port` declares a protocol of states and the calls that move between them (`AuditLog` in [`examples/escrow_service.anm`](https://anima.anzupop.com/playground.html#example=escrow_service): `open_log`, `write_entry`, `close_log`). The checker follows the protocol through the code the same way: a call is made only in a state that has it (`AuditLog.write_entry() not permitted in state "Closed"`), and the port is back in its first state when the code that opened it is left.

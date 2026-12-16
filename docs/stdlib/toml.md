@@ -23,6 +23,8 @@ def main() -> int:
             return 1
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-toml)
+
 ## API
 
 `parse(text: str) -> Result[Document, str]` reads the entire document. A malformed or unsupported entry anywhere returns `Err`. In the following calls `doc` is a `Document` and `path` is a case-sensitive `str` with dots between bare names, such as `title` or `server.http.port`.

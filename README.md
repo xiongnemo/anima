@@ -87,26 +87,29 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
 
 ## Examples
 
-| File | Docs | Shows |
+| Open in Playground | Docs | Shows |
 |---|---|---|
-| `examples/orders_check.anm` | [docs/example/orders_check.md](docs/example/orders_check.md) | a CLI with `std.argparse`: check a JSON order batch against an expected total in cents |
-| `examples/escrow_service.anm` | [docs/example/escrow_service.md](docs/example/escrow_service.md) | entities with invariants, a port protocol, a monitor with a safety property and progress, a sound workflow |
-| `examples/secure_gateway.anm` | [docs/example/secure_gateway.md](docs/example/secure_gateway.md) | a network service: sockets, JSON decoding into entities, byte views, pipelines |
-| `examples/concurrent_http.anm` | [docs/example/concurrent_http.md](docs/example/concurrent_http.md) | a concurrent HTTP server: each connection is moved into a worker of a thread pool |
-| `examples/agent_sandbox.anm` | [docs/example/agent_sandbox.md](docs/example/agent_sandbox.md) | a reference monitor for an LLM agent: budgets, an unreachable unapproved shell call, a sound tool workflow |
-| `examples/dining_philosophers_safe.anm` | [docs/example/dining_philosophers_safe.md](docs/example/dining_philosophers_safe.md) | the asymmetric, deadlock-free dining philosophers |
-| `examples/single_lane_bridge.anm` | [docs/example/single_lane_bridge.md](docs/example/single_lane_bridge.md) | the single-lane bridge: safety and progress |
-| `examples/stun.anm` | [docs/example/stun.md](docs/example/stun.md) | a STUN client and server over UDP: every read of a datagram proved inside it, sockets closed by hand, the order of the tests as a property of a workflow |
-| `examples/mini_redis.anm` | [docs/example/mini_redis.md](docs/example/mini_redis.md) | a concurrent RESP2 key-value server (`redis-cli` & `redis-py` compatible): verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
-| `examples/mini_redis_raft.anm` | [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md) | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
-| `examples/dns_server.anm` | [docs/example/dns_server.md](docs/example/dns_server.md) | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS/SOA records, zone gate monitor and sound query workflow |
-| `examples/tftp_server.anm` | [docs/example/tftp_server.md](docs/example/tftp_server.md) | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
-| `examples/p2p_chat.anm` | [docs/example/p2p_chat.md](docs/example/p2p_chat.md) | a leaderless P2P chat node: vector-clock causal delivery, dynamic UDP mesh discovery, per-node HTTP + RFC 6455 WebSocket UI (verified SHA-1/Base64 & framing), model-checked causal ordering and sound event workflow |
-| `examples/elevator.anm` | [docs/example/elevator.md](docs/example/elevator.md) | an interactive elevator over `std.io`: SPARK keeps the car in the shaft and the motor off while the doors are open, an LTS interlock with liveness, a sound request workflow holding the motor |
-| `examples/txn_kv.anm` | [docs/example/txn_kv.md](docs/example/txn_kv.md) | an interactive transactional KV REPL over `std.io`: SPARK bounds and empties staged writes, LTS keeps `commit`/`rollback` inside `begin`, a sound commit workflow returns the WAL slot and the store lock; the path to transactions in Mini Redis |
-| `examples/blackjack.anm` | [docs/example/blackjack.md](docs/example/blackjack.md) | interactive Blackjack over `std.io`: SPARK conserves the 2000 chips and the 52 cards and keeps the house able to pay 3:2, an LTS hand order with every bet settled, a sound round workflow returning the stake |
-| `examples/holdem.anm` | [docs/example/holdem.md](docs/example/holdem.md) | interactive heads-up fixed-limit Texas Hold'em over `std.io`: SPARK conserves the chips and keeps the pot equal to both contributions (no uncalled bet after an all-in), an LTS street order with every hand paid, a sound hand workflow returning the button |
-| `examples/connect4.anm` | [docs/example/connect4.md](docs/example/connect4.md) | interactive Connect Four over `std.io`: SPARK proves board bounds, gravity and a single winner, LTS proves strict alternation and that every game ends within 42 moves, a sound move workflow returning the column lock |
+| [`examples/orders_check.anm`](https://anima.anzupop.com/playground.html#example=orders_check) | [docs/example/orders_check.md](docs/example/orders_check.md) | a CLI with `std.argparse`: check a JSON order batch against an expected total in cents |
+| [`examples/escrow_service.anm`](https://anima.anzupop.com/playground.html#example=escrow_service) | [docs/example/escrow_service.md](docs/example/escrow_service.md) | entities with invariants, a port protocol, a monitor with a safety property and progress, a sound workflow |
+| [`examples/secure_gateway.anm`](https://anima.anzupop.com/playground.html#example=secure_gateway) | [docs/example/secure_gateway.md](docs/example/secure_gateway.md) | a network service: sockets, JSON decoding into entities, byte views, pipelines |
+| [`examples/concurrent_http.anm`](https://anima.anzupop.com/playground.html#example=concurrent_http) | [docs/example/concurrent_http.md](docs/example/concurrent_http.md) | a concurrent HTTP server: each connection is moved into a worker of a thread pool |
+| [`examples/agent_sandbox.anm`](https://anima.anzupop.com/playground.html#example=agent_sandbox) | [docs/example/agent_sandbox.md](docs/example/agent_sandbox.md) | a reference monitor for an LLM agent: budgets, an unreachable unapproved shell call, a sound tool workflow |
+| [`examples/dining_philosophers_safe.anm`](https://anima.anzupop.com/playground.html#example=dining_philosophers_safe) | [docs/example/dining_philosophers_safe.md](docs/example/dining_philosophers_safe.md) | the asymmetric, deadlock-free dining philosophers |
+| [`examples/single_lane_bridge.anm`](https://anima.anzupop.com/playground.html#example=single_lane_bridge) | [docs/example/single_lane_bridge.md](docs/example/single_lane_bridge.md) | the single-lane bridge: safety and progress |
+| [`examples/readers_writers.anm`](https://anima.anzupop.com/playground.html#example=readers_writers) | [docs/example/readers_writers.md](docs/example/readers_writers.md) | fair readers-writers lock |
+| [`examples/alloy_filesystem.anm`](https://anima.anzupop.com/playground.html#example=alloy_filesystem) | [docs/example/alloy_filesystem.md](docs/example/alloy_filesystem.md) | bounded filesystem relations |
+| [`examples/alloy_rbac.anm`](https://anima.anzupop.com/playground.html#example=alloy_rbac) | [docs/example/alloy_rbac.md](docs/example/alloy_rbac.md) | role-based access control |
+| [`examples/stun.anm`](https://anima.anzupop.com/playground.html#example=stun) | [docs/example/stun.md](docs/example/stun.md) | a STUN client and server over UDP: every read of a datagram proved inside it, sockets closed by hand, the order of the tests as a property of a workflow |
+| [`examples/mini_redis.anm`](https://anima.anzupop.com/playground.html#example=mini_redis) | [docs/example/mini_redis.md](docs/example/mini_redis.md) | a concurrent RESP2 key-value server (`redis-cli` & `redis-py` compatible): verified framing and loop termination, single-owner store actor, mutex monitor and sound request workflow |
+| [`examples/mini_redis_raft.anm`](https://anima.anzupop.com/playground.html#example=mini_redis_raft) | [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md) | 3-node Raft-replicated Mini Redis cluster: leader election, quorum log replication, failover, single-leader-per-term ballot model and sound write workflow |
+| [`examples/dns_server.anm`](https://anima.anzupop.com/playground.html#example=dns_server) | [docs/example/dns_server.md](docs/example/dns_server.md) | an authoritative UDP DNS server (RFC 1035): statically proved termination and bounds for name-compression pointers, A/AAAA/CNAME/TXT/NS/SOA records, zone gate monitor and sound query workflow |
+| [`examples/tftp_server.anm`](https://anima.anzupop.com/playground.html#example=tftp_server) | [docs/example/tftp_server.md](docs/example/tftp_server.md) | a concurrent UDP TFTP server (RFC 1350 + RFC 1123 §4.2.3.1): ephemeral TIDs, timeout retransmission, `octet`/`netascii` modes, model-checked Sorcerer's Apprentice prevention, store gate monitor and sound transfer workflow |
+| [`examples/p2p_chat.anm`](https://anima.anzupop.com/playground.html#example=p2p_chat) | [docs/example/p2p_chat.md](docs/example/p2p_chat.md) | a leaderless P2P chat node: vector-clock causal delivery, dynamic UDP mesh discovery, per-node HTTP + RFC 6455 WebSocket UI (verified SHA-1/Base64 & framing), model-checked causal ordering and sound event workflow |
+| [`examples/elevator.anm`](https://anima.anzupop.com/playground.html#example=elevator) | [docs/example/elevator.md](docs/example/elevator.md) | an interactive elevator over `std.io`: SPARK keeps the car in the shaft and the motor off while the doors are open, an LTS interlock with liveness, a sound request workflow holding the motor |
+| [`examples/txn_kv.anm`](https://anima.anzupop.com/playground.html#example=txn_kv) | [docs/example/txn_kv.md](docs/example/txn_kv.md) | an interactive transactional KV REPL over `std.io`: SPARK bounds and empties staged writes, LTS keeps `commit`/`rollback` inside `begin`, a sound commit workflow returns the WAL slot and the store lock; the path to transactions in Mini Redis |
+| [`examples/blackjack.anm`](https://anima.anzupop.com/playground.html#example=blackjack) | [docs/example/blackjack.md](docs/example/blackjack.md) | interactive Blackjack over `std.io`: SPARK conserves the 2000 chips and the 52 cards and keeps the house able to pay 3:2, an LTS hand order with every bet settled, a sound round workflow returning the stake |
+| [`examples/holdem.anm`](https://anima.anzupop.com/playground.html#example=holdem) | [docs/example/holdem.md](docs/example/holdem.md) | interactive heads-up fixed-limit Texas Hold'em over `std.io`: SPARK conserves the chips and keeps the pot equal to both contributions (no uncalled bet after an all-in), an LTS street order with every hand paid, a sound hand workflow returning the button |
+| [`examples/connect4.anm`](https://anima.anzupop.com/playground.html#example=connect4) | [docs/example/connect4.md](docs/example/connect4.md) | interactive Connect Four over `std.io`: SPARK proves board bounds, gravity and a single winner, LTS proves strict alternation and that every game ends within 42 moves, a sound move workflow returning the column lock |
 
 ## Status
 
@@ -114,12 +117,12 @@ The six programs the language is being built towards:
 
 | Program | Status |
 |---|---|
-| Concurrent HTTP server | done (`examples/concurrent_http.anm`, [docs/example/concurrent_http.md](docs/example/concurrent_http.md)) |
-| STUN NAT detection | done (`examples/stun.anm`, [docs/example/stun.md](docs/example/stun.md)) |
-| Mini Redis, then Raft replication | done (`examples/mini_redis.anm`, [docs/example/mini_redis.md](docs/example/mini_redis.md); `examples/mini_redis_raft.anm`, [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md)) |
-| DNS server | done (`examples/dns_server.anm`, [docs/example/dns_server.md](docs/example/dns_server.md)) |
-| TFTP server | done (`examples/tftp_server.anm`, [docs/example/tftp_server.md](docs/example/tftp_server.md)) |
-| Peer-to-peer chat node | done (`examples/p2p_chat.anm`, [docs/example/p2p_chat.md](docs/example/p2p_chat.md)) |
+| Concurrent HTTP server | done ([`examples/concurrent_http.anm`](https://anima.anzupop.com/playground.html#example=concurrent_http), [docs/example/concurrent_http.md](docs/example/concurrent_http.md)) |
+| STUN NAT detection | done ([`examples/stun.anm`](https://anima.anzupop.com/playground.html#example=stun), [docs/example/stun.md](docs/example/stun.md)) |
+| Mini Redis, then Raft replication | done ([`examples/mini_redis.anm`](https://anima.anzupop.com/playground.html#example=mini_redis), [docs/example/mini_redis.md](docs/example/mini_redis.md); [`examples/mini_redis_raft.anm`](https://anima.anzupop.com/playground.html#example=mini_redis_raft), [docs/example/mini_redis_raft.md](docs/example/mini_redis_raft.md)) |
+| DNS server | done ([`examples/dns_server.anm`](https://anima.anzupop.com/playground.html#example=dns_server), [docs/example/dns_server.md](docs/example/dns_server.md)) |
+| TFTP server | done ([`examples/tftp_server.anm`](https://anima.anzupop.com/playground.html#example=tftp_server), [docs/example/tftp_server.md](docs/example/tftp_server.md)) |
+| Peer-to-peer chat node | done ([`examples/p2p_chat.anm`](https://anima.anzupop.com/playground.html#example=p2p_chat), [docs/example/p2p_chat.md](docs/example/p2p_chat.md)) |
 
 ## Repository
 

@@ -1,4 +1,6 @@
-# Interactive Blackjack (`examples/blackjack.anm`)
+# Interactive Blackjack
+
+[Open blackjack.anm in the Playground](https://anima.anzupop.com/playground.html#example=blackjack)
 
 Blackjack (21) against the dealer in the terminal, through `std.io`. Three kernels check, before the first card is dealt, that no chip and no card is ever invented or lost.
 

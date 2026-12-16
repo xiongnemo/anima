@@ -1,4 +1,6 @@
-# Alloy Role-Based Access Control (`examples/alloy_rbac.anm`)
+# Alloy Role-Based Access Control
+
+[Open alloy_rbac.anm in the Playground](https://anima.anzupop.com/playground.html#example=alloy_rbac)
 
 Classic Alloy relational access-control model with transitive role inheritance (`^inherits`, `*inherits`) and reverse navigation (`~roles`, `~perms`).
 

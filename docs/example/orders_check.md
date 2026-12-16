@@ -1,5 +1,7 @@
 # Reconcile a batch of orders
 
+[Open orders_check.anm in the Playground](https://anima.anzupop.com/playground.html#example=orders_check)
+
 ```sh
 printf '%s\n' '{"orders":[{"id":"A","cents":250},{"id":"B","cents":450}]}' > orders.json
 anima run examples/orders_check.anm -- --help

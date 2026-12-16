@@ -70,6 +70,8 @@ protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
         exists p in Participant: p.phase == 3  # some participant can abort
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-commit)
+
 ## Roles, state, and messages
 
 - `role Name(N):` declares `N` indexed nodes (`0..N-1`) of that role (`1 <= N <= 6`, total nodes across all roles `<= 8`). Each node has an implicit read-only integer `self.id` in `0..N-1`.
@@ -110,5 +112,5 @@ Exploration bounds:
 ## Classic protocol benchmarks in this repository
 
 - **Two-Phase Commit (2PC):** verified safe under `async, drop, duplicate, reorder, crash` (`internal/verify/dist/dist_test.go`); negative bug test `tests/bugs/dist_2pc_unilateral_commit.anm` catches a prepared participant committing unilaterally.
-- **Raft leader election:** embedded directly in `examples/mini_redis_raft.anm` (`protocol RaftElection`, proving `ElectionSafety` and witnessing `LeaderElected` under `async, drop, duplicate, reorder, crash`); negative bug test `tests/bugs/dist_raft_split_brain.anm` catches a missing `voted_for` check causing split brain.
+- **Raft leader election:** embedded directly in [`examples/mini_redis_raft.anm`](https://anima.anzupop.com/playground.html#example=mini_redis_raft) (`protocol RaftElection`, proving `ElectionSafety` and witnessing `LeaderElected` under `async, drop, duplicate, reorder, crash`); negative bug test `tests/bugs/dist_raft_split_brain.anm` catches a missing `voted_for` check causing split brain.
 - **Single-Decree Paxos:** verified safe `Agreement` with `CanChooseV1` and `CanChooseV2` witnesses (`TestSingleDecreePaxosSafeAndBug`); negative bug test `tests/bugs/dist_paxos_agreement_violation.anm` catches an Acceptor ignoring `b >= self.promised`.

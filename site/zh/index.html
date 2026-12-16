@@ -272,22 +272,22 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
           <div class="step-card">
             <div class="step-num">步骤 01 · 验证</div>
             <h3>运行五大验证核</h3>
-            <pre><code>anima check --explain examples/escrow_service.anm</code></pre>
+            <pre data-pg-example="escrow_service"><code>anima check --explain examples/escrow_service.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">步骤 02 · 运行 (VM)</div>
             <h3>确定性字节码虚拟机</h3>
-            <pre><code>anima run examples/secure_gateway.anm</code></pre>
+            <pre data-pg-example="secure_gateway"><code>anima run examples/secure_gateway.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">步骤 03 · 编译 (原生)</div>
             <h3>生成原生 C11 可执行文件</h3>
-            <pre><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
+            <pre data-pg-example="secure_gateway"><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">步骤 04 · 可视化</div>
             <h3>UML 图谱与交互式 Studio</h3>
-            <pre><code>anima studio examples/escrow_service.anm</code></pre>
+            <pre data-pg-example="escrow_service"><code>anima studio examples/escrow_service.anm</code></pre>
           </div>
         </div>
       </div>

@@ -272,22 +272,22 @@ CGO_ENABLED=0 go build -o anima ./cmd/anima
           <div class="step-card">
             <div class="step-num">STEP 01 · VERIFY</div>
             <h3>Prove all 5 kernels</h3>
-            <pre><code>anima check --explain examples/escrow_service.anm</code></pre>
+            <pre data-pg-example="escrow_service"><code>anima check --explain examples/escrow_service.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">STEP 02 · RUN (VM)</div>
             <h3>Deterministic bytecode VM</h3>
-            <pre><code>anima run examples/secure_gateway.anm</code></pre>
+            <pre data-pg-example="secure_gateway"><code>anima run examples/secure_gateway.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">STEP 03 · BUILD (NATIVE)</div>
             <h3>Compile via C11 (GCC / Clang / MSVC)</h3>
-            <pre><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
+            <pre data-pg-example="secure_gateway"><code>anima build -o gateway examples/secure_gateway.anm</code></pre>
           </div>
           <div class="step-card">
             <div class="step-num">STEP 04 · VISUALIZE</div>
             <h3>UML diagrams &amp; interactive Studio</h3>
-            <pre><code>anima studio examples/escrow_service.anm</code></pre>
+            <pre data-pg-example="escrow_service"><code>anima studio examples/escrow_service.anm</code></pre>
           </div>
         </div>
       </div>

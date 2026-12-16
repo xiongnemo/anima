@@ -669,12 +669,44 @@ def main() -> int:
   }
 
   const DRAFT_KEY = 'anima-pg-lang-draft';
+  const exampleId = new URLSearchParams(location.hash.slice(1)).get('example');
+  const exampleNote = document.createElement('p');
+  exampleNote.hidden = true;
+  exampleNote.setAttribute('role', 'status');
+  document.querySelector('.pg-toolbar').after(exampleNote);
+
+  async function loadExample() {
+    const url = isZh ? '../examples.json' : './examples.json';
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const examples = await response.json();
+    if (!Object.prototype.hasOwnProperty.call(examples, exampleId) || typeof examples[exampleId].code !== 'string') {
+      throw new Error(isZh ? '未找到示例' : 'Unknown example');
+    }
+    const item = examples[exampleId];
+    const id = 'example:' + exampleId;
+    PRESET_SOURCES[id] = item;
+    presetSelect.add(new Option(item.title || exampleId, id));
+    presetSelect.value = id;
+    editor.value = item.code;
+    stdinInput.value = item.stdin || '';
+    if (item.stdin) stdinInput.closest('details').open = true;
+    if (item.checkOnly) {
+      exampleNote.textContent = isZh
+        ? '此示例默认只验证。实际网络或文件操作需要在本地运行。'
+        : 'Check only by default. Run locally for real network or file access.';
+    }
+    exampleNote.hidden = !item.checkOnly;
+    renderEditor();
+  }
 
   // Preserve unsaved editor, stdin, and selected preset when switching between EN and zh-CN
   document.querySelectorAll('[data-lang-switch]').forEach((link) => {
     link.addEventListener('click', () => {
+      if (editor.readOnly) return;
       try {
         sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
+          hash: location.hash,
           code: editor.value,
           stdin: stdinInput ? stdinInput.value : '',
           preset: presetSelect ? presetSelect.value : ''
@@ -691,22 +723,24 @@ def main() -> int:
       if (savedDraft) {
         sessionStorage.removeItem(DRAFT_KEY);
         const parsed = JSON.parse(savedDraft);
-        if (parsed && typeof parsed.code === 'string') {
+        if (parsed && parsed.hash === location.hash && typeof parsed.code === 'string') {
           if (presetSelect && typeof parsed.preset === 'string' && PRESET_SOURCES[parsed.preset]) {
             presetSelect.value = parsed.preset;
+            exampleNote.hidden = !PRESET_SOURCES[parsed.preset].checkOnly;
           }
           editor.value = parsed.code;
           if (stdinInput && typeof parsed.stdin === 'string') {
             stdinInput.value = parsed.stdin;
           }
           renderEditor();
-          return;
+          return false;
         }
       }
     } catch {
       // Ignore storage/parse errors and fall through to URL hash / preset.
     }
     const hash = window.location.hash || '';
+    if (exampleId !== null) return true;
     const match = hash.match(/(?:^#|&)code=([^&]+)/);
     if (match) {
       try {
@@ -716,7 +750,7 @@ def main() -> int:
           stdinInput.value = decodeCode(stdinMatch[1]);
         }
         renderEditor();
-        return;
+        return true;
       } catch {
         // Fall through to default preset
       }
@@ -727,16 +761,18 @@ def main() -> int:
     editor.value = PRESET_SOURCES[initialId].code;
     if (stdinInput) stdinInput.value = PRESET_SOURCES[initialId].stdin;
     renderEditor();
+    return true;
   }
 
   presetSelect.addEventListener('change', () => {
     const p = PRESET_SOURCES[presetSelect.value];
     if (!p) return;
+    exampleNote.hidden = !p.checkOnly;
     editor.value = p.code;
-    if (stdinInput) stdinInput.value = p.stdin;
+    if (stdinInput) stdinInput.value = p.stdin || '';
     renderEditor();
     if (workerReady && !busy) {
-      runAction('run');
+      runAction(p.checkOnly ? 'check' : 'run');
     }
   });
 
@@ -894,7 +930,7 @@ def main() -> int:
         setBusy(false);
         setStatus('ready', T.ready);
         if (autoRunOnReady) {
-          runAction('run');
+          runAction(PRESET_SOURCES[presetSelect.value]?.checkOnly ? 'check' : 'run');
         }
         return;
       }
@@ -1056,8 +1092,24 @@ def main() -> int:
   });
 
   // Boot!
-  loadInitialCode();
-  outDoc.textContent = T.noDoc;
-  outDiags.textContent = T.noDiags;
-  spawnWorker(true);
+  async function boot() {
+    outDoc.textContent = T.noDoc;
+    outDiags.textContent = T.noDiags;
+    if (exampleId !== null) {
+      editor.readOnly = stdinInput.readOnly = presetSelect.disabled = btnShare.disabled = true;
+      try {
+        await loadExample();
+      } catch (err) {
+        exampleNote.hidden = false;
+        exampleNote.textContent = (isZh ? '示例加载失败：' : 'Could not load example: ') + err.message;
+        presetSelect.selectedIndex = -1;
+        spawnWorker(false);
+        return;
+      } finally {
+        editor.readOnly = stdinInput.readOnly = presetSelect.disabled = btnShare.disabled = false;
+      }
+    }
+    spawnWorker(loadInitialCode());
+  }
+  boot();
 })();

@@ -69,7 +69,7 @@
       <section id="overview" class="section-block">
         <h2>总览与调用约定</h2>
         <p>所有标准库模块按 <code>std.*</code> 名称导入（可用 <code>as</code> 起别名）。标准函数按位置顺序传参，需要超时控制时将命名参数 <code>timeout_ms=</code> 写在最后；下表标注 <code>?</code> 的参数可省略。</p>
-<pre><code class="language-anima">import std.concurrent as conc  # 经过验证的并发（互斥锁、通道、任务）
+<pre data-pg-example="stdlib-imports-zh"><code class="language-anima">import std.concurrent as conc  # 经过验证的并发（互斥锁、通道、任务）
 import std.socket as sock  # TCP/UDP 套接字
 import std.requests as req  # HTTP 客户端
 import std.json as json  # JSON 编解码到实体
@@ -95,7 +95,7 @@ import std.time as time  # 时钟与休眠</code></pre>
             <tr><td>Option / Result</td><td><code>filter_ok</code>、<code>unwrap_or</code>、<code>and_then</code></td><td>无 panic 的安全错误/空值链式处理。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # 计算正数翻倍后的总和
+<pre data-pg-example="stdlib-sum-zh"><code class="language-anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # 计算正数翻倍后的总和
     requires: len(xs) &lt;= 1000  # 前置条件：长度有界从而总和有界
     return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()  # 管道：保留 x &gt; 0，逐个乘 2，再求和</code></pre>
       </section>
@@ -162,7 +162,7 @@ import std.time as time  # 时钟与休眠</code></pre>
             <tr><td><code>ip</code></td><td><code>bytes.ByteView</code></td><td>IPv4 套接字为 4 字节原始地址，IPv6 为 16 字节。</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">import std.socket as sock  # 套接字模块
+<pre data-pg-example="stdlib-udp-zh"><code class="language-anima">import std.socket as sock  # 套接字模块
 import std.bytes as bytes  # 字节工具
 
 def main():
@@ -298,7 +298,7 @@ def main():
             <tr><td><code>io.write</code></td><td><code>text</code></td><td>输出 <code>text</code> 并立即刷新，不追加换行（<code>print</code> 会追加）。</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">import std.io as io  # 交互式终端输入输出
+<pre data-pg-example="stdlib-echo-zh"><code data-lang="anima">import std.io as io  # 交互式终端输入输出
 
 def main() -&gt; int:  # 程序入口，返回值即退出码
     n: int[0..100] = 0  # 已进行的轮数，精化类型限定范围
@@ -343,7 +343,7 @@ def main() -&gt; int:
             print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
     return 0</code></pre>
         <p>字符串选项用 <code>option(name, short, fallback, desc)</code>，必填选项用 <code>required(name, short, desc)</code>，剩余位置参数用 <code>remaining(name, desc)</code> 收集到 <code>args.rest</code>。不需要短名时传 <code>""</code>。用 <code>--</code> 结束选项解析。未知或重复选项、缺值和整数溢出返回 <code>Err</code>，库不会自行退出程序。</p>
-        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">完整 API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">试用订单对账命令行程序</a></p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">完整 API</a> · <a href="./playground.html#example=orders_check">试用订单对账命令行程序</a></p>
       </section>
 
       <section id="strings" class="section-block">

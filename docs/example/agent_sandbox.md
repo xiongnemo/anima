@@ -1,4 +1,6 @@
-# LLM Agent Security Sandbox (`examples/agent_sandbox.anm`)
+# LLM Agent Security Sandbox
+
+[Open agent_sandbox.anm in the Playground](https://anima.anzupop.com/playground.html#example=agent_sandbox)
 
 A verified reference monitor and tool-execution workflow for an LLM agent. It combines SPARK token-budget conservation, an FSP/LTS security gate proving unapproved shell execution is unreachable, and a 1-safe sound Petri workflow net for parallel context fetch and gated execution.
 

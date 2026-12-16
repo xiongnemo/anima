@@ -1,4 +1,6 @@
-# Interactive Connect Four (`examples/connect4.anm`)
+# Interactive Connect Four
+
+[Open connect4.anm in the Playground](https://anima.anzupop.com/playground.html#example=connect4)
 
 Connect Four against the computer in the terminal, through `std.io`. Three kernels check, before the first disc falls, that the board stays legal and that every game ends.
 

@@ -1,4 +1,6 @@
-# Mini Redis (`examples/mini_redis.anm`)
+# Mini Redis
+
+[Open mini_redis.anm in the Playground](https://anima.anzupop.com/playground.html#example=mini_redis)
 
 A concurrent in-memory key-value server speaking the Redis RESP2 wire protocol over TCP. It is compatible with `redis-cli` (including `redis-cli --pipe`) and the Python `redis` client library (`redis-py`), and includes a built-in loopback self-test.
 

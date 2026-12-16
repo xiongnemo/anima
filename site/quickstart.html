@@ -511,13 +511,13 @@ anima run tcp.anm
 
       <section id="interactive" class="section-block">
         <h2>10. Interactive: A Verified Elevator (<code>std.io</code>)</h2>
-        <p>Programs read the terminal with <code>std.io</code>: <code>io.prompt(text)</code> and <code>io.read_line()</code> return <code>Result[str, str]</code>, so end of input (Ctrl-D) is an <code>Err</code> the program must handle instead of a crash (see the <a href="./stdlib.html#io">standard library</a>). Below is a compact single-car elevator taking commands like <code>call 7</code> (see <code>examples/elevator.anm</code> for the full 3-car bank with hall <code>up</code>/<code>down</code>, cabin <code>go C F</code>, and <code>auto</code> simulation), where three kernels prove the property that matters most: <strong>the motor never runs with the doors open</strong>.</p>
+        <p>Programs read the terminal with <code>std.io</code>: <code>io.prompt(text)</code> and <code>io.read_line()</code> return <code>Result[str, str]</code>, so end of input (Ctrl-D) is an <code>Err</code> the program must handle instead of a crash (see the <a href="./stdlib.html#io">standard library</a>). Below is a compact single-car elevator taking commands like <code>call 7</code> (see <a href="./playground.html#example=elevator"><code>examples/elevator.anm</code></a> for the full 3-car bank with hall <code>up</code>/<code>down</code>, cabin <code>go C F</code>, and <code>auto</code> simulation), where three kernels prove the property that matters most: <strong>the motor never runs with the doors open</strong>.</p>
         <ul>
           <li><strong>SPARK:</strong> the car never leaves floors <code>0..9</code>, both travel loops terminate, every request ends at the requested floor with doors open, and <code>travel</code> can only be called with doors shut.</li>
           <li><strong>FSP/LTS:</strong> the controller can never be <code>Moving</code> with <code>door == 1</code>, every trace follows <code>close &rarr; depart &rarr; arrive &rarr; open</code>, there is no deadlock, and every departure ends with the doors opening.</li>
           <li><strong>Petri / WF-Net:</strong> each request always completes and hands the single drive motor back.</li>
         </ul>
-<pre><code class="language-anima">##! elevator.anm: an interactive elevator checked by SPARK + FSP/LTS + Petri at once
+<pre data-pg-example="quickstart-elevator-en"><code class="language-anima">##! elevator.anm: an interactive elevator checked by SPARK + FSP/LTS + Petri at once
 import std.io as io  # interactive stdin/stdout: end of input is an Err, not a crash
 
 type Floor = int[0..9]  # refinement type: the building has floors 0..9
@@ -710,17 +710,17 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
         </ul>
         <p>More interactive examples to play in the repository, each checked by SPARK, FSP/LTS, and Petri before it starts (see the <a href="./examples.html">Examples</a> page for all 21 demos):</p>
         <ul>
-          <li><code>anima run examples/txn_kv.anm</code>: a transactional key-value REPL (<code>begin</code>, <code>set K V</code>, <code>commit</code>, <code>rollback</code>); staged writes reach the store only on commit (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">details</a>).</li>
-          <li><code>anima run examples/blackjack.anm</code>: Blackjack against the dealer; the 2000 chips and 52 cards are conserved and the house can always pay 3:2 (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">details</a>).</li>
-          <li><code>anima run examples/holdem.anm</code>: heads-up fixed-limit Texas Hold'em; the pot is always exactly what both sides put in, and streets run in order (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md">details</a>).</li>
-          <li><code>anima run examples/connect4.anm</code>: Connect Four; every disc lands on top of its column, turns alternate, and every game ends within 42 moves (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md">details</a>).</li>
+          <li><a href="./playground.html#example=txn_kv"><code>anima run examples/txn_kv.anm</code></a>: a transactional key-value REPL (<code>begin</code>, <code>set K V</code>, <code>commit</code>, <code>rollback</code>); staged writes reach the store only on commit (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">details</a>).</li>
+          <li><a href="./playground.html#example=blackjack"><code>anima run examples/blackjack.anm</code></a>: Blackjack against the dealer; the 2000 chips and 52 cards are conserved and the house can always pay 3:2 (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">details</a>).</li>
+          <li><a href="./playground.html#example=holdem"><code>anima run examples/holdem.anm</code></a>: heads-up fixed-limit Texas Hold'em; the pot is always exactly what both sides put in, and streets run in order (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md">details</a>).</li>
+          <li><a href="./playground.html#example=connect4"><code>anima run examples/connect4.anm</code></a>: Connect Four; every disc lands on top of its column, turns alternate, and every game ends within 42 moves (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md">details</a>).</li>
         </ul>
       </section>
 
       <section id="modules-tools" class="section-block">
         <h2>11. Multi-File Modules, UML &amp; Web Studio</h2>
         <p>Split larger programs into local modules with <code>import "./file.anm" as alias</code>. Imported functions keep their full SPARK contracts across module boundaries.</p>
-<pre><code class="language-anima">##! math_utils.anm
+<pre data-pg-example="quickstart-clamp-en"><code class="language-anima">##! math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # clamp x into [lo, hi]; parameters are refined integers
     requires: lo &lt;= hi  # precondition: the range is non-empty
     ensures: result &gt;= lo and result &lt;= hi  # postcondition: the result lies in the range
@@ -729,7 +729,7 @@ def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt;
     if x &gt; hi:  # above the range?
         return hi  # return the upper bound
     return x  # already inside the range</code></pre>
-<pre><code class="language-anima">##! main.anm
+<pre data-pg-example="quickstart-module-en"><code class="language-anima">##! main.anm
 import "./math_utils.anm" as math  # import a local file; its definitions are reached via `math.`
 
 def main() -&gt; int:  # program entry point

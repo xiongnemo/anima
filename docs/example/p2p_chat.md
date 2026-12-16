@@ -1,4 +1,6 @@
-# Leaderless P2P Chat Node (`examples/p2p_chat.anm`)
+# Leaderless P2P Chat Node
+
+[Open p2p_chat.anm in the Playground](https://anima.anzupop.com/playground.html#example=p2p_chat)
 
 A leaderless peer-to-peer chat node with vector-clock causal delivery, dynamic peer discovery over UDP, and an embedded per-node HTTP + RFC 6455 WebSocket web UI. Every client is itself a full node with no central server or elected leader.
 

@@ -131,6 +131,8 @@ match sock.bind_udp("0.0.0.0", 0):  # bind a UDP socket on any free port; return
     Err(e) -> print(e)  # bind failed
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-udp)
+
 - `bind_udp` takes `host` and `port` as `listen_tcp` does, and the socket is at the one address its host is: `0.0.0.0` hears every IPv4 address of the machine, `::` every IPv6 one and not the IPv4 ones too. At port `0` it is at a port the system picks, which `udp.port()` gives as an `int[1..65535]`. The address of a group is not bound at: `listen udp4 224.0.0.1:0: multicast address`.
 - `send_to` sends the bytes of `data`, a `ByteView` that may be empty, as one datagram, and gives how many they were. `port` is an `int[1..65535]` the kernel proves in range (`port_bounds`). `host` is an address of the family the socket is of, or a name, which is sent to at its first address of that family: an IPv4 socket does not send to `::1` (`write udp4 127.0.0.1:40000: address ::1: non-IPv4 address`), nor an IPv6 one to `127.0.0.1` or `::ffff:127.0.0.1`. What is too long for one datagram is an `Err` (`... sendto: message too long`), as is what the system does not send. It waits five seconds at most.
 - `recv_from` waits `timeout_ms` for one datagram (`read udp4 127.0.0.1:40000: i/o timeout`) and gives a `sock.Datagram`. `max_bytes` is an `int[1..65535]` the kernel proves in range (`max_bytes_bounds`); what a datagram has past it is lost, and nothing says so, so only with `65535` is every datagram whole.
@@ -275,6 +277,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-strings)
+
 `split(text, sep)` splits on a literal separator (no splitting for `""`), preserving empty fields. `join(parts: list[str], sep)` is its inverse. `trim(text)` strips ASCII whitespace; `lower_ascii(text)` and `upper_ascii(text)` change only ASCII letters. `contains(text, part)`, `starts_with(text, prefix)` and `ends_with(text, suffix)` return `bool`. `parse_int(text)` is the checked decimal conversion also available as `cli.parse_int`.
 
 `utf8.decode(data: ByteView) -> Result[str, str]` rejects NUL and malformed UTF-8 (including truncated sequences, overlong encodings, surrogates and values above U+10FFFF). Use this instead of `to_str()` for untrusted text: the latter checks only for NUL. `utf8.count(text) -> Result[int, str]` counts Unicode scalar values, not grapheme clusters. Both return `Err("invalid UTF-8")` for malformed sequences. `len(text)` still counts bytes.
@@ -304,6 +308,8 @@ def main() -> int:
             print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
     return 0
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-argparse)
 
 Save as `copy.anm`. `anima run copy.anm -- -v --count=3 data.txt` prints `data.txt 3 True`.
 For a complete example with file I/O, see [orders-check](example/orders_check.md).
@@ -378,6 +384,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-file)
+
 ### `std.path`
 
 `join(dir, name)` uses a single `/` at the boundary of nonempty parts. `base(path)` and `dir(path)` ignore trailing slashes; `ext(path)` returns the suffix including the dot (`""` for `.env`). These are lexical operations on slash-separated paths on every platform. They do not resolve `..` or symlinks or guarantee containment.
@@ -423,6 +431,8 @@ def main() -> int:  # entry point; the exit code is the return value
         n = n + 1  # count the turn
     return 0  # success
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-io)
 
 ## A `str` holds no NUL
 

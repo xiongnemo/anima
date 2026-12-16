@@ -1,4 +1,6 @@
-# Dining Philosophers (`examples/dining_philosophers_safe.anm`)
+# Dining Philosophers
+
+[Open dining_philosophers_safe.anm in the Playground](https://anima.anzupop.com/playground.html#example=dining_philosophers_safe)
 
 The classic Dining Philosophers concurrency problem solved via asymmetric lock ordering. One philosopher picks up `left` then `right`; the other picks up `right` then `left`, breaking the circular wait cycle.
 

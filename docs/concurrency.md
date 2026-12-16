@@ -14,7 +14,7 @@ Handles (sockets, files, thread pools) are checked by the same kernel: see [owne
 | `progress P = {a, b}` | a progress property: one of the actions can always still happen |
 | `system` | a parallel composition (`compose:`) and what to check of it (`check:`) |
 
-From `examples/single_lane_bridge.anm`:
+From [`examples/single_lane_bridge.anm`](https://anima.anzupop.com/playground.html#example=single_lane_bridge):
 
 ```
 property OneWaySafety:  # safety property: the allowed order of bridge events
@@ -40,7 +40,9 @@ system SingleLaneBridge:  # compose processes and model-check them
         ltl: always (red_enter -> eventually red_exit)  # LTL: every red car that enters eventually exits
 ```
 
-A `workflow` takes part in a composition through its `sync` operations (`sync VaultMutex.acquire` in `examples/escrow_service.anm`). Its process is the workflow as it runs:
+[Try in Playground](https://anima.anzupop.com/playground.html#example=single_lane_bridge)
+
+A `workflow` takes part in a composition through its `sync` operations (`sync VaultMutex.acquire` in [`examples/escrow_service.anm`](https://anima.anzupop.com/playground.html#example=escrow_service)). Its process is the workflow as it runs:
 
 - a step does the action of its name once its body has run, wherever it goes next: to its target, to each branch of the `choice` after it, or out of the workflow where the body has a `return` or a `?`;
 - a `join` does `join_<name>` the same way, the start, a `choice` and a `merge` are silent, and the branches of a `fork` do their operations in every order;
@@ -94,6 +96,6 @@ A failed check gives a trace to the violation. `anima check --save-cex trace.jso
 
 ## Examples
 
-- `examples/single_lane_bridge.anm`: safety and progress for two kinds of cars.
-- `examples/dining_philosophers_safe.anm`: the asymmetric solution is deadlock free.
-- `examples/escrow_service.anm`: a mutex monitor composed with two instances of a workflow.
+- [`examples/single_lane_bridge.anm`](https://anima.anzupop.com/playground.html#example=single_lane_bridge): safety and progress for two kinds of cars.
+- [`examples/dining_philosophers_safe.anm`](https://anima.anzupop.com/playground.html#example=dining_philosophers_safe): the asymmetric solution is deadlock free.
+- [`examples/escrow_service.anm`](https://anima.anzupop.com/playground.html#example=escrow_service): a mutex monitor composed with two instances of a workflow.
