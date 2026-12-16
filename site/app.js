@@ -102,7 +102,8 @@
     'acquire', 'release', 'call', 'done', 'model', 'scope', 'fact', 'assert', 'run',
     'forall', 'all', 'exists', 'some', 'no', 'one', 'lone', 'role', 'state', 'message',
     'network', 'max_inflight', 'max_crashes', 'bound', 'max_states', 'action', 'on',
-    'recv', 'send', 'broadcast', 'reachable', 'var'
+    'recv', 'send', 'broadcast', 'reachable', 'var',
+    'macro', 'each', 'derive', 'emit', 'quote'
   ]);
   const TYPES = new Set([
     'int', 'bool', 'str', 'unit', 'list', 'map', 'Option', 'Result', 'ByteView',
@@ -317,7 +318,7 @@
           out += `<span class="tok-kw">${escapeHtml(word)}</span>`;
         } else if (TYPES.has(word)) {
           out += `<span class="tok-type">${escapeHtml(word)}</span>`;
-        } else if (nextCh === '(') {
+        } else if (nextCh === '(' || (nextCh === '!' && src[i + word.length + 1] !== '=')) {
           out += `<span class="tok-fn">${escapeHtml(word)}</span>`;
         } else {
           out += escapeHtml(word);

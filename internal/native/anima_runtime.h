@@ -780,6 +780,20 @@ static AnimaVal v_variant(const char *name, size_t n, AnimaVal *fields) {
 static AnimaVal v_ok(AnimaVal val) { return v_variant("Ok", 1, &val); }
 static AnimaVal v_err(const char *msg) { AnimaVal s = v_str(msg); return v_variant("Err", 1, &s); }
 
+static AnimaVal cli_target_os(void) {
+#if defined(_WIN32)
+    return v_str("windows");
+#elif defined(__APPLE__)
+    return v_str("darwin");
+#elif defined(__linux__)
+    return v_str("linux");
+#elif defined(__FreeBSD__)
+    return v_str("freebsd");
+#else
+    return v_str("unknown");
+#endif
+}
+
 static AnimaVal cli_parse_int(const char *text) {
     const char *p = text;
     if (*p == '+' || *p == '-') p++;

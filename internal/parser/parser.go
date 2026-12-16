@@ -16,6 +16,11 @@ func Parse(file, src string) (*ast.Program, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseTokens(file, toks)
+}
+
+// ParseTokens accepts a complete lexer stream, including its EOF marker.
+func ParseTokens(file string, toks []lexer.Token) (*ast.Program, error) {
 	p := &Parser{file: file, toks: toks}
 	return p.parseProgram()
 }

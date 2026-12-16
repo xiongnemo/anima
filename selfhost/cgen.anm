@@ -1005,6 +1005,8 @@ def emit_stdlib_call(
         return f"fs_read_text(({a0}).u.s)"
     elif full == "std.fs.write_atomic":
         return f"fs_write_atomic(({a0}).u.s, ({a1}).u.s)"
+    elif full == "std.cli.target_os":
+        return "cli_target_os()"
     elif full == "std.cli.args":
         tmp = fresh_tmp(mut g, "cargs")
         _l = cg_line(mut g, f"AnimaVal {tmp} = v_list_new(0, NULL); for (int _ai = 0; _ai < g_argc; _ai++) v_list_push({tmp}, v_str(g_argv[_ai]));")

@@ -638,6 +638,12 @@ def match_two_char_op(c1: ByteVal, c2: ByteVal) -> str:
     return ""
 
 def match_one_char_op(c: ByteVal) -> str:
+    if c == 33:
+        return "!"
+    if c == 36:
+        return "$"
+    if c == 64:
+        return "@"
     if c == 43:
         return "+"
     if c == 45:

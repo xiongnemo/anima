@@ -87,14 +87,14 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 	}
 
 	// 4. Token-for-token differential comparison against internal/lexer.Lex
-	// across ALL 12 examples/*.anm PLUS selfhost/lexer.anm itself (bootstrap),
+	// across flagship examples, the macro example and the lexer itself,
 	// on BOTH Native and VM backends.
 	examples, err := filepath.Glob("../examples/*.anm")
 	if err != nil || len(examples) != 21 {
 		t.Fatalf("expected 21 examples, got %v (err=%v)", examples, err)
 	}
 	sort.Strings(examples)
-	targets := append(examples, lexerSrc)
+	targets := append(examples, "../examples/macros/orders.anm", lexerSrc)
 
 	var wantAll strings.Builder
 	for _, target := range targets {
@@ -111,7 +111,7 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 	}
 	want := wantAll.String()
 
-	// Run Native self-hosted lexer across all 13 files in one batch.
+	// Run Native self-hosted lexer across all files in one batch.
 	natArgs := append([]string{"lex-many"}, targets...)
 	natOut, err := exec.Command(nativeBin, natArgs...).CombinedOutput()
 	if err != nil {
@@ -119,10 +119,10 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 	}
 	gotNat := strings.ReplaceAll(string(natOut), "\r\n", "\n")
 	if gotNat != want {
-		reportFirstDiff(t, "all 13 files (Native vs Go)", want, gotNat)
+		reportFirstDiff(t, "all files (Native vs Go)", want, gotNat)
 	}
 
-	// Run VM self-hosted lexer across all 13 files in one batch (100% dual-backend parity).
+	// Run VM self-hosted lexer across all files in one batch.
 	vmArgs := append([]string{"run", lexerSrc, "--", "lex-many"}, targets...)
 	vmOut, err := exec.Command(animaBin, vmArgs...).CombinedOutput()
 	if err != nil {
@@ -130,7 +130,7 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 	}
 	gotVM := strings.ReplaceAll(string(vmOut), "\r\n", "\n")
 	if gotVM != want {
-		reportFirstDiff(t, "all 13 files (VM vs Go)", want, gotVM)
+		reportFirstDiff(t, "all files (VM vs Go)", want, gotVM)
 	}
 
 	// 5. Octal / leading-zero literal parity (Go strconv.ParseInt(..., 0, 64) semantics).
@@ -173,7 +173,7 @@ func TestSelfhostLexerVerificationAndDifferentialParity(t *testing.T) {
 		{"invalid_octal_literal", "x = 08\n"},
 		{"int64_overflow", "x = 9223372036854775808\n"},
 		{"inconsistent_dedent", "def f():\n    x = 1\n  y = 2\n"},
-		{"unexpected_char", "x = @\n"},
+		{"unexpected_char", "x = `\n"},
 	}
 	for _, tc := range badInputs {
 		if _, err := lexer.Lex(tc.name+".anm", tc.src); err == nil {

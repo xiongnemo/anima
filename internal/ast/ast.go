@@ -4,16 +4,21 @@ import "fmt"
 
 // Span identifies a source file location.
 type Span struct {
-	File string
-	Line int
-	Col  int
+	File      string
+	Line      int
+	Col       int
+	Expansion string `json:"expansion,omitempty"`
 }
 
 func (s Span) String() string {
 	if s.File == "" {
 		return fmt.Sprintf("line %d:%d", s.Line, s.Col)
 	}
-	return fmt.Sprintf("%s:%d:%d", s.File, s.Line, s.Col)
+	loc := fmt.Sprintf("%s:%d:%d", s.File, s.Line, s.Col)
+	if s.Expansion != "" {
+		loc += ": expanded from " + s.Expansion
+	}
+	return loc
 }
 
 // Program is the root AST node for a single .anm module.

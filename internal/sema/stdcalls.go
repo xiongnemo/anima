@@ -156,6 +156,7 @@ var stdSigs = map[string]stdSig{
 	"std.fs.write_atomic":       sig(strP("path"), strP("text")),
 
 	"std.cli.args":      sig(),
+	"std.cli.target_os": sig(),
 	"std.cli.env_get":   sig(strP("name")),
 	"std.cli.parse_int": sig(strP("text")),
 

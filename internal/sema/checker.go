@@ -3951,6 +3951,8 @@ func (c *checker) lookupModuleMemberType(modPath, member string, span ast.Span) 
 		switch member {
 		case "args":
 			return &FuncType{Return: &ListType{Elem: StrType{}}}, nil
+		case "target_os":
+			return &FuncType{Return: StrType{}}, nil
 		case "env_get":
 			return &FuncType{Return: c.instantiateADT("Option", []Type{StrType{}})}, nil
 		case "parse_int":

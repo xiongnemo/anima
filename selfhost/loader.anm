@@ -9,6 +9,8 @@ import std.bytes as bytes
 import "./ast.anm" as ast
 import "./parser_ast.anm" as par
 import "./stdlib_sources.anm" as bundled
+import "./lexer.anm" as lex
+import "./macros.anm" as macros
 
 type StrPos = int[0..1_000_000]
 type ModFuel = int[0..64]
@@ -217,8 +219,19 @@ def split_dot_once(s: str) -> list[str]:
 # Linker State & Arena Merging
 # ---------------------------------------------------------------------------
 
+entity ModuleUnit:
+    path: str
+    prog: ast.ProgramArena
+    toks: list[lex.Token]
+    expanded: bool
+
+entity Loaded:
+    prog: ast.ProgramArena
+    units: list[ModuleUnit]
+
 entity LinkerState:
     out: ast.ProgramArena
+    units: list[ModuleUnit]
     visiting: map[str, bool]
     loaded_prefix: map[str, str]
     loaded_exports: map[str, bool]
@@ -229,6 +242,7 @@ entity LinkerState:
 def new_linker() -> LinkerState:
     return LinkerState(
         out=ast.new_arena(),
+        units=[],
         visiting={},
         loaded_prefix={},
         loaded_exports={},
@@ -929,13 +943,14 @@ def merge_module_arena(
 def link_program(
     mut st: LinkerState,
     mod_path: str,
-    prog: ast.ProgramArena,
+    unit: ModuleUnit,
     is_root: bool,
     fuel: ModFuel
 ) -> Result[str, str]:
     decreases: fuel
     if fuel == 0:
         return Err("module import depth limit exceeded")
+    prog = unit.prog
     prefix = ""
     if not is_root:
         if st.next_mod_id >= 99_999:
@@ -985,7 +1000,7 @@ def link_program(
                     local_alias_path[al] = target
                 else:
                     raw = read_module(target)?
-                    sub_prog = par.parse_source(raw)?
+                    sub_prog = parse_module(target, raw)?
                     st.visiting[target] = True
                     sub_pref = link_program(mut st, target, sub_prog, False, fuel - 1)?
                     _ = st.visiting.delete(target)
@@ -1005,20 +1020,137 @@ def link_program(
                         st.loaded_exports[f"{mod_path}|{vbase}"] = True
 
     st.out = merge_module_arena(st.out, prog, prefix, is_root, own_syms, local_alias_path, std_alias_rewrite, st.loaded_prefix, st.loaded_exports)?
+    st.units = st.units.append(unit)
     return Ok(prefix)
 
-def load_source(file_path: str, src: str) -> Result[ast.ProgramArena, str]:
-    prog = par.parse_source(src)?
+def spelling(tok: lex.Token) -> str:
+    if tok.kind == "INDENT":
+        return "\t"
+    if tok.kind == "DEDENT":
+        return "\r"
+    if tok.kind == "STR":
+        return macros.quote(tok.text)
+    if tok.kind == "FSTR":
+        return "f" + macros.quote(tok.text)
+    return tok.text
+
+def macro_word(t: lex.Token) -> macros.Word:
+    return macros.Word(text=spelling(t), line=t.line, origin="", col=t.col)
+
+def macro_features() -> Result[list[str], str]:
+    features = [cli.target_os()]
+    pending = False
+    for s in cli.args():
+        value = ""
+        if pending:
+            value = s
+            pending = False
+        elif s == "--cfg":
+            pending = True
+        elif starts_with(s, "--cfg="):
+            pair = split_str(s, 61)
+            if len(pair) != 2:
+                return Err("invalid --cfg argument")
+            value = pair[1]
+        if value != "":
+            for f in split_str(value, 44):
+                features = features.append(f)
+    if pending:
+        return Err("missing --cfg argument")
+    return Ok(features)
+
+def uses_macros(toks: list[lex.Token]) -> bool:
+    after_macro = False
+    for t in toks:
+        if t.kind == "!" or t.kind == "@" or t.kind == "$":
+            return True
+        if after_macro and (t.kind == "IDENT" or t.kind == "STR" or t.kind == "def"):
+            return True
+        after_macro = t.kind == "IDENT" and t.text == "macro"
+    return False
+
+def expanded_tokens(path: str, src: str, toks: list[lex.Token]) -> Result[list[lex.Token], str]:
+    size = len(src)
+    if size > 1_000_000 or len(toks) > 4097:
+        return Err("macro input exceeds budget")
+    words: list[macros.Word] = []
+    imports: list[macros.Rule] = []
+    aliases: map[str, bool] = {}
+    skip: StrPos = 0
+    for i in 0..len(toks):
+        if i >= skip:
+            if i >= 90_000:
+                return Err("macro source too large")
+            t = toks[i]
+            if t.kind == "import" and i + 2 < len(toks) and toks[i + 1].kind == "IDENT" and toks[i + 1].text == "macro" and toks[i + 2].kind == "STR":
+                if t.col != 1 or i + 5 >= len(toks) or toks[i + 3].kind != "as" or toks[i + 4].kind != "IDENT" or toks[i + 5].kind != "NEWLINE":
+                    return Err("expected top-level import macro \"path\" as alias")
+                alias = toks[i + 4].text
+                if alias in aliases:
+                    return Err(f"duplicate macro alias {alias}")
+                aliases[alias] = True
+                target = resolve_local_import_path(path, toks[i + 2].text)
+                raw = read_module(target)?
+                if size < 0 or size > 1_000_000 or len(raw) > 1_000_000 - size:
+                    return Err("macro input exceeds budget")
+                size = size + len(raw)
+                lib: list[macros.Word] = []
+                lt = lex.lex_source(raw)?
+                if len(lt) > 4097:
+                    return Err("macro library too large")
+                for token in lt:
+                    if token.kind != "EOF":
+                        lib = lib.append(macro_word(token))
+                mod = macros.collect(lib, alias + ".")?
+                if len(mod.code) != 0:
+                    return Err(f"{target}: expected only macro declarations")
+                for r in mod.rules:
+                    if len(imports) >= 128:
+                        return Err("too many imported macro rules")
+                    imports = imports.append(r)
+                skip = i + 6
+            elif t.kind != "EOF":
+                words = words.append(macro_word(t))
+    features = macro_features()?
+    result = macros.expand(words, imports, features, path)?
+    text = macros.render(result)?
+    out = lex.lex_source(text)?
+    if len(out) == 0 or len(out) - 1 != len(result):
+        return Err("macro changed token boundaries")
+    mapped: list[lex.Token] = []
+    for j in 0..len(result):
+        if j >= len(out) or spelling(out[j]) != result[j].text:
+            return Err("invalid generated token")
+        tok = out[j]
+        ln = result[j].line
+        col = result[j].col
+        if ln < 1 or ln > 1_000_000 or col < 1 or col > 1_000_000:
+            return Err("invalid macro source location")
+        mapped = mapped.append(lex.Token(kind=tok.kind, text=tok.text, int_val=tok.int_val, line=ln, col=col))
+    if len(out) > 0:
+        mapped = mapped.append(out[len(out) - 1])
+    return Ok(mapped)
+
+def parse_module(file_path: str, src: str) -> Result[ModuleUnit, str]:
+    toks = lex.lex_source(src)?
+    active = uses_macros(toks)
+    if active:
+        toks = expanded_tokens(file_path, src, toks)?
+    prog = par.parse_tokens(toks)?
+    return Ok(ModuleUnit(file_path, prog, toks, active))
+
+def load_units(file_path: str, src: str) -> Result[Loaded, str]:
+    unit = parse_module(file_path, src)?
     has_local = False
-    for d in prog.decls:
+    for d in unit.prog.decls:
         if d.kind == "import" and not is_std_import(d.name):
             has_local = True
     if not has_local:
-        return Ok(prog)
+        return Ok(Loaded(unit.prog, [unit]))
     cpath = clean_path(file_path)
     st = new_linker()
     st.visiting[cpath] = True
-    _ = link_program(mut st, cpath, prog, True, 60)?
+    _ = link_program(mut st, cpath, unit, True, 60)?
     # Prepend deduplicated std_decls before body decls
     final_decls: list[ast.DeclNode] = []
     for sd in st.std_decls:
@@ -1026,7 +1158,11 @@ def load_source(file_path: str, src: str) -> Result[ast.ProgramArena, str]:
     for bd in st.out.decls:
         final_decls = final_decls.append(bd)
     st.out.decls = final_decls
-    return Ok(st.out)
+    return Ok(Loaded(st.out, st.units))
+
+def load_source(file_path: str, src: str) -> Result[ast.ProgramArena, str]:
+    loaded = load_units(file_path, src)?
+    return Ok(loaded.prog)
 
 def load_file(file_path: str) -> Result[ast.ProgramArena, str]:
     src = fs.read_text(file_path)?

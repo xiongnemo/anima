@@ -766,6 +766,14 @@
     "keywords": {
       "patterns": [
         {
+          "name": "keyword.other.macro.anima",
+          "match": "\\b(macro|each|emit|quote)\\b|@[A-Za-z_]\\w*|\\b[A-Za-z_]\\w*!(?=[({])"
+        },
+        {
+          "name": "variable.parameter.macro.anima",
+          "match": "\\$\\w+"
+        },
+        {
           "name": "keyword.control.import.anima",
           "match": "\\b(import|from|as)\\b"
         },

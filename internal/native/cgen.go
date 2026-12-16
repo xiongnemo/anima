@@ -1680,6 +1680,8 @@ func (g *cgen) emitStdlibCall(modPath, member string, e *ast.CallExpr) string {
 		return fmt.Sprintf("fs_read_text((%s).u.s)", args[0])
 	case "std.fs.write_atomic":
 		return fmt.Sprintf("fs_write_atomic((%s).u.s, (%s).u.s)", args[0], args[1])
+	case "std.cli.target_os":
+		return "cli_target_os()"
 	case "std.cli.args":
 		tmp := g.freshTmp("cargs")
 		g.line("AnimaVal %s = v_list_new(0, NULL); for (int _ai = 0; _ai < g_argc; _ai++) v_list_push(%s, v_str(g_argv[_ai]));", tmp, tmp)

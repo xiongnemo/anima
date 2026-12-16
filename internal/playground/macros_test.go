@@ -1,0 +1,64 @@
+package playground
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestMacroPlayground(t *testing.T) {
+	src := `macro trace($x):
+    tmp = $x
+    print(stringify!($x), "=", tmp)
+macro twice($x:value):
+    print($x, $x)
+macro constants(*$rows):
+    each $rows:
+        def ident!(read_, $0)() -> int[0..100]:
+            return $1
+constants!{(count, 42), (size, 7)}
+def next() -> int:
+    print("once")
+    return 12
+def main() -> int:
+    tmp = 3
+    trace!(read_count() + tmp)
+    twice!(next())
+    print(tmp, read_size(), "trace!($x)")
+    return 0
+`
+	resp := Execute(Request{Action: "run", Source: src})
+	if !resp.OK || resp.Stdout != "read_count() + tmp = 45\nonce\n12 12\n3 7 trace!($x)\n" {
+		t.Fatalf("%+v", resp)
+	}
+	for _, action := range []string{"format", "lint", "doc", "check"} {
+		if r := Execute(Request{Action: action, Source: src}); !r.OK {
+			t.Fatalf("%s: %+v", action, r)
+		}
+	}
+	bad := Execute(Request{Action: "run", Source: strings.Replace(src, "(size, 7)", "(size, 101)", 1)})
+	if bad.OK || bad.Stage != "verify" || bad.Stdout != "" {
+		t.Fatalf("%+v", bad)
+	}
+	for _, action := range []string{"run", "check", "format", "lint", "doc"} {
+		imp := Execute(Request{Action: action, Source: `import macro "a.anm" as a`})
+		if imp.OK || !strings.Contains(imp.Stderr, "local macro imports") {
+			t.Fatalf("%s: %+v", action, imp)
+		}
+	}
+}
+
+func TestMacroProofLocation(t *testing.T) {
+	src := `macro scale($x) = 30 / $x
+def main() -> int:
+    print(scale!(0))
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if r.OK || r.Stdout != "" || r.Stage != "verify" || len(r.Diagnostics) != 1 {
+		t.Fatal(r)
+	}
+	d := r.Diagnostics[0]
+	if d.Location == nil || d.Location.Line != 3 || d.Location.Col != 11 || !strings.Contains(d.Message, "scale! defined on line 1") {
+		t.Fatalf("lost expansion location: %+v", d)
+	}
+}

@@ -36,6 +36,8 @@ func main() {
 
 	var code int
 	switch cmd {
+	case "expand":
+		code = cmdExpand(args)
 	case "check":
 		code = cmdCheck(args)
 	case "run":
@@ -89,13 +91,14 @@ func printUsage() {
 Usage:
   anima init    [--name pkg] [--force] [dir]
   anima pkg     <sync|update|list|add> [options]
+  anima expand  [--cfg feature,...] <file.anm>
   anima fmt     [--check] [--stdout] [path...]
   anima lint    [--json] [--deny-warnings] [path...]
   anima doc     [--format md|json] [-o out_path] [path...]
   anima test    [-v] [--filter substr] [--seed N] [path...]
-  anima check   [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
-  anima run     [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
-  anima build   [-o out_bin] [--emit-c out.c] [file.anm]
+  anima check   [--cfg features] [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
+  anima run     [--cfg features] [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
+  anima build   [--cfg features] [-o out_bin] [--emit-c out.c] [file.anm]
   anima disasm  <file.anm>
   anima uml     [--format mermaid|dot] <file.anm>
   anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
@@ -115,13 +118,43 @@ type pipelineResult struct {
 	distRep  *dist.Report
 }
 
-func runFrontendAndVerify(filePath string) (*pipelineResult, error) {
+func configFlags(fs *flag.FlagSet) *[]string {
+	var flags []string
+	fs.Func("cfg", "enable comma-separated macro features", func(value string) error {
+		flags = append(flags, strings.Split(value, ",")...)
+		return nil
+	})
+	return &flags
+}
+
+func cmdExpand(args []string) int {
+	fs := flag.NewFlagSet("expand", flag.ExitOnError)
+	cfg := configFlags(fs)
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "usage: anima expand [--cfg feature,...] <file.anm>")
+		return 1
+	}
+	raw, err := os.ReadFile(fs.Arg(0))
+	if err == nil {
+		var expanded string
+		expanded, err = loader.Expand(fs.Arg(0), string(raw), *cfg)
+		if err == nil {
+			fmt.Print(expanded)
+			return 0
+		}
+	}
+	fmt.Fprintln(os.Stderr, err)
+	return 1
+}
+
+func runFrontendAndVerify(filePath string, features ...string) (*pipelineResult, error) {
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
 	src := string(raw)
-	prog, err := loader.LoadSource(filePath, src)
+	prog, err := loader.LoadConfigured(filePath, src, "", features)
 	if err != nil {
 		return nil, fmt.Errorf("parse error: %w", err)
 	}
@@ -151,6 +184,7 @@ func (p *pipelineResult) AllOK() bool {
 
 func cmdCheck(args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
+	cfg := configFlags(fs)
 	explain := fs.Bool("explain", false, "print detailed proof steps and formulas")
 	jsonOut := fs.Bool("json", false, "output structured "+diag.Schema+" JSON report")
 	jsonModel := fs.Bool("json-model", false, "output the full Studio model JSON (UML, LTS, Petri, reports)")
@@ -165,7 +199,7 @@ func cmdCheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: anima check [--explain] [--json] [file.anm]")
 		return 1
 	}
-	res, err := runFrontendAndVerify(file)
+	res, err := runFrontendAndVerify(file, *cfg...)
 	if err != nil {
 		if *jsonOut {
 			src, rerr := os.ReadFile(file)
@@ -175,7 +209,7 @@ func cmdCheck(args []string) int {
 				writeJSON(rep)
 				return 1
 			}
-			writeJSON(diag.Check(file, string(src)))
+			writeJSON(diag.Check(file, string(src), *cfg...))
 		} else if *jsonModel {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "error": err.Error()})
 		} else {
@@ -246,7 +280,7 @@ func cmdRun(args []string) int {
 			afterDash = args[i+1:]
 			break
 		}
-		if args[i] == "--seed" || args[i] == "-seed" || args[i] == "--replay" || args[i] == "-replay" {
+		if args[i] == "--seed" || args[i] == "-seed" || args[i] == "--replay" || args[i] == "-replay" || args[i] == "--cfg" || args[i] == "-cfg" {
 			i++
 			continue
 		}
@@ -257,6 +291,7 @@ func cmdRun(args []string) int {
 	}
 
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	cfg := configFlags(fs)
 	seed := fs.Int64("seed", 42, "deterministic scheduler PRNG seed")
 	animate := fs.Bool("animate", false, "interactive LTSA/Petri CLI animator mode")
 	replayPath := fs.String("replay", "", "counterexample SequenceTrace JSON file to replay deterministically")
@@ -298,7 +333,7 @@ func cmdRun(args []string) int {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1
 	}
-	prog, err := loader.LoadSource(file, string(raw))
+	prog, err := loader.LoadConfigured(file, string(raw), "", *cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "parse error: %v\n", err)
 		return 1
@@ -369,6 +404,7 @@ func cmdRun(args []string) int {
 
 func cmdBuild(args []string) int {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	cfg := configFlags(fs)
 	outBin := fs.String("o", "", "output native ELF binary path")
 	emitC := fs.String("emit-c", "", "save generated C11 source path")
 	_ = fs.Parse(args)
@@ -385,7 +421,7 @@ func cmdBuild(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: anima build [-o out_bin] [--emit-c out.c] [file.anm]")
 		return 1
 	}
-	res, err := runFrontendAndVerify(file)
+	res, err := runFrontendAndVerify(file, *cfg...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 1

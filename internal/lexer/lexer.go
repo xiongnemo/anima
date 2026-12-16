@@ -82,6 +82,9 @@ const (
 	TokRBracket // ]
 	TokLBrace   // {
 	TokRBrace   // }
+	TokBang
+	TokDollar
+	TokAt
 )
 
 var kindNames = map[TokenKind]string{
@@ -150,6 +153,9 @@ var kindNames = map[TokenKind]string{
 	TokRBracket:    "]",
 	TokLBrace:      "{",
 	TokRBrace:      "}",
+	TokBang:        "!",
+	TokDollar:      "$",
+	TokAt:          "@",
 }
 
 func (k TokenKind) String() string {
@@ -426,6 +432,11 @@ func Lex(file, src string) ([]Token, error) {
 
 			// Single-char operators & brackets
 			switch ch {
+			case '!', '$', '@':
+				kind := map[byte]TokenKind{'!': TokBang, '$': TokDollar, '@': TokAt}[ch]
+				emit(kind, string(ch), 0, lineNo, col)
+				i++
+				continue
 			case '+':
 				emit(TokPlus, "+", 0, lineNo, col)
 				i++

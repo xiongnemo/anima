@@ -50,6 +50,7 @@
         <li><a href="#protocols">12. 分布式协议（BMC）</a></li>
         <li><a href="#stdlib">13. 标准库速览</a></li>
         <li><a href="#cli">14. CLI、LSP 与诊断</a></li>
+        <li><a href="#macros">15. 宏</a></li>
       </ul>
     </aside>
 
@@ -403,6 +404,22 @@ anima version</code></pre>
           <li><strong>原生编译：</strong><code>anima build</code> 自动探测 <code>gcc</code>、<code>clang</code> 或 MSVC <code>cl.exe</code>（可用 <code>ANIMA_CC</code> 指定）。</li>
           <li><strong>编辑器集成：</strong><code>anima lsp</code> 驱动通用 VS Code / VS Code Insiders / Cursor <code>.vsix</code> 插件，随每次 GitHub Release 自动发布。</li>
         </ul>
+      </section>
+      <section id="macros" class="section-block">
+        <h2>15. 宏</h2>
+        <p>模板参数拿到的是语法，不是已经求出的值。这里 <code>stringify!</code> 显示表达式，宏内的临时变量只求值一次，不会覆盖调用方的 <code>tmp</code>。最后一行仍输出 3。</p>
+<pre data-pg-example="reference-macros-zh"><code class="language-anima">macro trace($x):
+    tmp = $x
+    print(stringify!($x), "=", tmp)
+
+def main() -&gt; int:
+    tmp = 3
+    trace!(tmp + 4)
+    print(tmp)
+    return 0</code></pre>
+        <p>用 <code>anima expand file.anm</code> 查看展开结果。要启用调试配置，在 expand、check、run、build 的文件名前加上相同的 <code>--cfg debug</code>，每种配置独立验证。</p>
+        <p><a href="./playground.html#example=macros-orders">试用五核订单流转表</a>：一张表生成监视器和带合约的状态转换函数，<code>@derive</code> 用受限过程宏筛出整数字段。把 <code>return $2</code> 改为 <code>return $1</code>，生成的合约就会失败，程序拒绝执行。</p>
+        <p>编译期过程只能检查语法和生成语法树，不能访问文件、进程和网络。<a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">规则、属性和资源限制</a>。</p>
       </section>
     </main>
   </div>
