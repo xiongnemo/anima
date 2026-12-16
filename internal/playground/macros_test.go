@@ -112,6 +112,23 @@ def main() -> int:
 	}
 }
 
+func TestMacroInterpolationNames(t *testing.T) {
+	src := `entity Order:
+    price: int
+macro show():
+    price = 42
+    print(f"{order.price} {'price'} {\"price\"} {Order(price=3).price} {price}")
+def main() -> int:
+    order = Order(7)
+    show!()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "7 price price 3 42\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroInterpolation(t *testing.T) {
 	src := `macro show():
     金额 = 42

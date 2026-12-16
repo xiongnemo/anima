@@ -324,20 +324,58 @@ def source_name(t: str) -> bool:
 def mentions_local(expr: str, locals: map[str, str]) -> Result[bool, str]:
     data = bytes.from_str(expr)
     start = -1
+    field = False
+    delimiter = 0
+    escaped = False
+    quoted = False
+    stop = 0
+    candidate = False
     for i in 0..data.len():
         c = data.read_u8(i)
-        if name_start(c):
-            if start == -1:
-                start = i
-        elif start >= 0 and start <= i and (c < 48 or c > 57):
-            name = data.slice(start, i).to_str()?
-            if name in locals:
-                return Ok(True)
-            start = -1
-    if start >= 0 and start < data.len():
+        # The outer f-string has already been rendered with canonical escapes.
+        if not quoted:
+            stop = i
+        if c == 92 and not quoted:
+            quoted = True
+        else:
+            if quoted and (c == 110 or c == 114 or c == 116):
+                c = 32
+            quoted = False
+            if delimiter != 0:
+                if escaped:
+                    escaped = False
+                elif c == 92:
+                    escaped = True
+                elif c == delimiter:
+                    delimiter = 0
+            elif name_start(c) or (start >= 0 and c >= 48 and c <= 57):
+                if start == -1:
+                    start = i
+            else:
+                if start >= 0 and start <= stop and stop <= data.len():
+                    name = data.slice(start, stop).to_str()?
+                    candidate = not field and name in locals
+                    if name == "f" and (c == 34 or c == 39):
+                        return Err("bind nested f-string interpolation to a macro local first")
+                    start = -1
+                    field = False
+                if c != 32:
+                    if candidate:
+                        if c != 61 or i >= 1_000_000 or i + 1 >= data.len():
+                            return Ok(True)
+                        following = data.read_u8(i + 1)
+                        if following == 61 or following == 62:
+                            return Ok(True)
+                    candidate = False
+                    field = c == 46 and not field
+                    if c == 34 or c == 39:
+                        delimiter = c
+    if delimiter != 0:
+        return Err("unterminated string in macro interpolation")
+    if not field and start >= 0 and start < data.len():
         last = data.slice(start, data.len()).to_str()?
         return Ok(last in locals)
-    return Ok(False)
+    return Ok(candidate)
 
 # Strings remain opaque except for complete interpolation slots. Never
 # substitute text inside a quoted literal or guess at a nested expression.
