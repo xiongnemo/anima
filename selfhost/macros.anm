@@ -313,6 +313,18 @@ def local_binding(xs: list[Word], i: Pos) -> bool:
                 return False
     return after == "="
 
+# Workflow labels are not variable references. A call such as step!():
+# or an assignment such as step = 1 is still an ordinary statement.
+def workflow_header(first: str, second: str) -> str:
+    if first == "start" and second == "->":
+        return first
+    if first == "choice" and second == ":":
+        return first
+    if first == "step" or first == "branch" or first == "fork" or first == "join" or first == "merge" or first == "choice" or first == "pool" or first == "sync" or first == "acquire" or first == "release":
+        if second == "$" or ident(second):
+            return first
+    return ""
+
 def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..64], loop: str) -> Result[list[Word], str]:
     decreases: fuel
     if b.serial >= 1024:
@@ -328,6 +340,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
     pending = ""
     iterator = ""
     header = ""
+    guard = False
     out: list[Word] = []
     skip: Pos = 0
     for i in 0..len(xs):
@@ -337,7 +350,10 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
             t = at(xs, i)
             u = at(xs, i + 1)
             if boundary(previous(xs, i)) and not boundary(t):
-                header = t
+                header = workflow_header(t, u)
+                guard = t == "when" or t == "else"
+            elif guard and previous(xs, i) == "->":
+                header = "target"
             if t == "each" and u == "$" and at(xs, i + 3) == ":":
                 if fuel == 0 or at(xs, i + 2) != env.variadic or at(xs, i + 4) != "\n" or at(xs, i + 5) != "\t":
                     return Err("expected each $args: with an indented body")
@@ -398,10 +414,10 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                         return Err("macro invocation limit exceeded")
                     iterator = t
                     t = fresh(b.serial + 1, t)
-                elif not (t in locals) and local_binding(xs, i) and ident(t):
+                elif header == "" and not (t in locals) and local_binding(xs, i) and ident(t):
                     pending = t
                     t = fresh(serial, t)
-                elif t in locals and previous(xs, i) != "." and (u != "=" or boundary(previous(xs, i))):
+                elif header == "" and t in locals and previous(xs, i) != "." and (u != "=" or boundary(previous(xs, i))):
                     t = locals[t]
                 generated = located(t, site)
                 _added = charge(mut b, generated)?

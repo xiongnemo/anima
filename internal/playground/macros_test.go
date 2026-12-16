@@ -112,6 +112,25 @@ def main() -> int:
 	}
 }
 
+func TestMacroBlockNameIsNotWorkflowSyntax(t *testing.T) {
+	src := `macro step($body):
+    $body
+macro show():
+    step!():
+        x = 42
+        print(x)
+    print(x)
+def main() -> int:
+    x = 7
+    show!()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "42\n7\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroBindingScope(t *testing.T) {
 	src := `macro show():
     x = x + 1

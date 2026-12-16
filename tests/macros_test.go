@@ -142,11 +142,11 @@ const macroWorkflow = `macro pipeline():
     workflow Pipeline() -> int:
         verify: sound, 1_safe
         start -> prepare:
-            x = 42
+            prepare = 42
         step prepare -> finish:
-            y = x
+            finish = prepare
         step finish -> done:
-            return y
+            return finish
 pipeline!()
 def main() -> int:
     print(run_workflow Pipeline())
