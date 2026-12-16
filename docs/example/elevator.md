@@ -1,4 +1,6 @@
-# Interactive Multi-Car Elevator Bank (`examples/elevator.anm`)
+# Interactive Multi-Car Elevator Bank
+
+[Open elevator.anm in the Playground](https://anima.anzupop.com/playground.html#example=elevator)
 
 A 3-car elevator bank (`E0`, `E1`, `E2`) serving floors `0..9`, driven from the terminal through `std.io`. You can press hall `UP`/`DOWN` buttons on any floor, press cabin floor buttons inside any car, step one tick at a time, run until all requests are served, or launch `auto` to simulate live passenger traffic. Three independent verification kernels check the model before anything runs.
 

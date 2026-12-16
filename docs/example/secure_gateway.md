@@ -1,4 +1,6 @@
-# Secure Gateway (`examples/secure_gateway.anm`)
+# Secure Gateway
+
+[Open secure_gateway.anm in the Playground](https://anima.anzupop.com/playground.html#example=secure_gateway)
 
 A self-contained verified network service combining JSON decoding into invariant-checked entities, functional pipelines with SMT-verified division, `ByteView` binary reads, constant-time HMAC-SHA256 verification, and loopback TCP sockets with linear handle ownership.
 

@@ -28,10 +28,10 @@ const ready = new Promise(done => {
   require(worker);
 });
 
-async function run(code) {
+async function run(code, stdin = '', action = 'run') {
   return new Promise(done => {
     self.postMessage = msg => done(msg.resp);
-    self.onmessage({ data: { type: 'exec', req: { action: 'run', source: code } } });
+    self.onmessage({ data: { type: 'exec', req: { action, source: code, stdin } } });
   });
 }
 
@@ -39,6 +39,26 @@ async function check() {
   const msg = await ready;
   assert.equal(msg.type, 'ready', msg.error);
   assert.equal(msg.schema, 'anima.diagnostics/v2');
+  const catalog = JSON.parse(readFileSync(asset(controller.match(/'(\.\/examples\.json[^']*)'/)[1]), 'utf8'));
+  assert.equal(catalog.orders_check.checkOnly, true);
+  for (const lang of ['', 'zh/']) {
+    const index = readFileSync(resolve(root, lang + 'examples.html'), 'utf8');
+    for (const [id, item] of Object.entries(catalog)) {
+      if (item.title) {
+        assert.ok(index.includes(`href="./playground.html#example=${id}"`), lang + id);
+        assert.equal(item.code, readFileSync(resolve(__dirname, '../examples', id + '.anm'), 'utf8'));
+      }
+    }
+  }
+  for (const [id, item] of Object.entries(catalog)) {
+    const result = await run(item.code, item.stdin, item.checkOnly ? 'check' : 'run');
+    if (id === 'doc-unassigned') {
+      assert.equal(result.ok, false);
+      assert.match(result.stderr, /not assigned on every path/);
+    } else {
+      assert.equal(result.ok, true, `${id}: ${result.stderr}`);
+    }
+  }
   for (const page of ['stdlib.html', 'zh/stdlib.html']) {
     const ref = readFileSync(resolve(root, page), 'utf8');
     const code = ref.match(/id="argparse"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>');
@@ -88,5 +108,5 @@ async function check() {
   }
 }
 
-const timeout = setTimeout(() => { throw new Error('Playground check timed out'); }, 30000);
+const timeout = setTimeout(() => { throw new Error('Playground check timed out'); }, 180000);
 check().finally(() => clearTimeout(timeout));

@@ -1,4 +1,6 @@
-# Concurrent UDP TFTP Server (`examples/tftp_server.anm`)
+# Concurrent UDP TFTP Server
+
+[Open tftp_server.anm in the Playground](https://anima.anzupop.com/playground.html#example=tftp_server)
 
 A concurrent UDP Trivial File Transfer Protocol server implementing RFC 1350 and the RFC 1123 §4.2.3.1 fix for the Sorcerer's Apprentice Syndrome. Each transfer runs in its own worker with an ephemeral UDP Transfer Identifier (TID), timeout-based retransmission, `octet` and `netascii` modes, and an in-memory file store.
 

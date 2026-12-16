@@ -1,4 +1,6 @@
-# Alloy File System (`examples/alloy_filesystem.anm`)
+# Alloy File System
+
+[Open alloy_filesystem.anm in the Playground](https://anima.anzupop.com/playground.html#example=alloy_filesystem)
 
 Classic Alloy relational model (adapted from Daniel Jackson, *Software Abstractions*) verified by Anima's bounded relational SAT kernel (`internal/verify/rel`).
 

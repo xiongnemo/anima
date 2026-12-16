@@ -17,6 +17,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-regex)
+
 This prints `ZZ-512`.
 
 ## Calls

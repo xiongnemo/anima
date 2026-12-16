@@ -29,6 +29,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-csv)
+
 The encoded string is `"name,note\r\n\"Li, Mei\",\"She said \"\"yes\"\".\nDone.\"\r\n"`.
 
 ## Format

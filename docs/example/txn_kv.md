@@ -1,4 +1,6 @@
-# Interactive Transactional KV (`examples/txn_kv.anm`)
+# Interactive Transactional KV
+
+[Open txn_kv.anm in the Playground](https://anima.anzupop.com/playground.html#example=txn_kv)
 
 An in-memory key-value store with `BEGIN` / `COMMIT` / `ROLLBACK`, driven from the terminal through `std.io`. Writes inside a transaction are staged and only reach the store on commit; three kernels check the rules before the REPL starts.
 

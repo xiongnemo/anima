@@ -64,31 +64,31 @@
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>经过验证的三台电梯群控</h3>
             <p>终端交互式 3 台电梯（<code>E0</code>–<code>E2</code>，<code>0..9</code> 层），支持每层楼按上下外呼（<code>up N</code> / <code>down N</code>）、轿厢内按楼层（<code>go C F</code>）、<code>step</code> / <code>run</code> 与自动客流模拟（<code>auto [N]</code>）。证明所有轿厢永不越界、门开着时电机绝不启动，且每次步进必然归还电机令牌。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=elevator">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>微型事务 KV REPL</h3>
             <p>交互式 <code>begin</code> / <code>set K V</code> / <code>get K</code> / <code>del K</code> / <code>commit</code> / <code>rollback</code>。证明暂存写入仅在提交时落盘、WAL 与锁资源不泄漏；加上网络层与复制即可延申至 <code>mini_redis.anm</code> 与 <code>mini_redis_raft.anm</code>。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/txn_kv.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=txn_kv">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>21 点（Blackjack）</h3>
             <p>与庄家对局（<code>bet 25</code>、<code>h</code> 要牌、<code>s</code> 停牌）。SPARK 证明 2,000 枚筹码与 52 张牌全程守恒且庄家永远赔得起 3:2；LTS 保证下注 &rarr; 发牌 &rarr; 结算顺序不乱。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/blackjack.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=blackjack">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>德州扑克（单挑限注）</h3>
             <p>与电脑单挑（<code>deal</code>、<code>c</code> 过牌/跟注、<code>b</code> 下注、<code>f</code> 弃牌）。证明筹码守恒、每条街边界满足 <code>pot == in_you + in_bot</code>，且严格按 <code>preflop &rarr; flop &rarr; turn &rarr; river &rarr; showdown</code> 推进。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/holdem.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=holdem">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>四子棋（Connect Four）</h3>
             <p>7&times;6 棋盘人机对弈（输入列号 <code>1</code>–<code>7</code>）。证明重力落子与棋盘下标永不越界、双方严格轮流，且每局最多 42 步必然结束。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/connect4.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=connect4">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
         </div>
 
@@ -112,49 +112,49 @@ anima studio examples/elevator.anm</code></pre>
             <span class="tag">SPARK · LTS · PETRI · PROTOCOL BMC</span>
             <h3>Mini Redis + 3 节点 Raft</h3>
             <p>支持选主、多数派日志复制与故障切换的 3 节点 KV 集群。内置 <code>RaftElection</code> 分布式协议模型（证明任一任期最多一个 Leader）与完备写路径工作流。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis_raft.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=mini_redis_raft">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>Mini Redis（RESP2 服务端）</h3>
             <p>兼容 <code>redis-cli</code> 与 <code>redis-py</code> 的并发 KV 服务端。静态证明 RESP2 帧解析有界与终止，单所有权存储 Actor、互斥监视器与完备请求工作流。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=mini_redis">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>无中心 P2P 聊天节点</h3>
             <p>向量时钟因果投递、动态 UDP Gossip 组网，以及每节点内置的 HTTP + RFC 6455 WebSocket 浏览器聊天室（经验证的 SHA-1/Base64 握手与帧编解码）。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/p2p_chat.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=p2p_chat">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>权威 UDP DNS 服务器</h3>
             <p>RFC 1035 DNS 服务端，支持 A / AAAA / CNAME / TXT / NS / SOA 记录。静态证明域名压缩指针跳转必然终止且不越界（根除死循环 DoS）。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/dns_server.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=dns_server">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>并发 TFTP 文件服务器</h3>
             <p>RFC 1350 + RFC 1123 UDP 文件服务，支持临时 TID、超时重传与 <code>octet</code>/<code>netascii</code> 模式；LTS 模型检验防止 Sorcerer's Apprentice 重复风暴。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/tftp_server.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=tftp_server">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>STUN NAT 类型探测</h3>
             <p>UDP STUN 客户端与服务端，线性管理 socket 句柄、静态证明每次数据包读取不越界，并用工作流保证探测测试顺序。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/stun.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=stun">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · TYPESTATE</span>
             <h3>并发 HTTP 服务器</h3>
             <p>基于线程池的 HTTP 服务端，每个接受的 TCP 连接以线性所有权（<code>own</code>）移交工作线程，编译期杜绝关闭后使用与跨线程竞争。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/concurrent_http.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=concurrent_http">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · TYPESTATE</span>
             <h3>安全请求网关</h3>
             <p>结合线性 socket、零拷贝 <code>ByteView</code> 解析、带不变式实体的 JSON 解码与必然终止的 <code>|&gt;</code> 数据管道。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/secure_gateway.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=secure_gateway">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
         </div>
 
@@ -173,31 +173,31 @@ anima run examples/p2p_chat.anm</code></pre>
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>托管交易服务（Escrow）</h3>
             <p>综合示范实体不变式、端口协议、带安全与活性检查的监视器，以及完备的放款/退款工作流。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/escrow_service.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=escrow_service">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">SPARK · LTS · PETRI</span>
             <h3>LLM Agent 安全沙箱</h3>
             <p>AI Agent 工具调用参考监控器：SPARK 限制调用预算，LTS 证明未经审批的 Shell 调用不可达，Petri 保证工具调用工作流必然完结。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/agent_sandbox.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=agent_sandbox">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">FSP / LTS</span>
             <h3>哲学家就餐（无死锁版）</h3>
             <p>通过非对称拿叉顺序，在完整组合状态空间上证明全局无死锁。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/dining_philosophers_safe.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=dining_philosophers_safe">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">FSP / LTS</span>
             <h3>单车道桥梁</h3>
             <p>证明双向车辆绝不同时上桥（安全性）且两边车辆都能通过（活性）。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/single_lane_bridge.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=single_lane_bridge">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">FSP / LTS</span>
             <h3>读者-写者锁</h3>
             <p>多读并发、单写互斥的经典同步原语，证明读写互斥且无死锁。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/readers_writers.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=readers_writers">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
         </div>
       </section>
@@ -211,13 +211,13 @@ anima run examples/p2p_chat.anm</code></pre>
             <span class="tag">ALLOY / KODKOD CDCL</span>
             <h3>文件系统树结构</h3>
             <p>对目录、文件与 <code>subdirs</code> 关联建模，证明无环、单父节点、子树互斥且模型可满足。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_filesystem.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=alloy_filesystem">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
           <div class="card">
             <span class="tag">ALLOY / KODKOD CDCL</span>
             <h3>RBAC 权限与职责分离</h3>
             <p>对用户、角色与权限继承建模，证明任何用户都不会通过传递角色继承同时获得互斥权限。</p>
-            <p><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_rbac.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">规格说明</a></p>
+            <p><a href="./playground.html#example=alloy_rbac">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">规格说明</a></p>
           </div>
         </div>
 
@@ -243,27 +243,27 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>examples/elevator.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/elevator.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/txn_kv.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/txn_kv.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/orders_check.anm</code></td><td>命令行 · <a href="./stdlib.html#argparse">std.argparse</a></td><td>SPARK</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/orders_check.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/blackjack.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/blackjack.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/holdem.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/holdem.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/connect4.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/connect4.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/mini_redis_raft.anm</code></td><td>分布式集群</td><td>SPARK, LTS, Petri, Protocol BMC</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis_raft.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/mini_redis.anm</code></td><td>网络服务</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/mini_redis.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/p2p_chat.anm</code></td><td>分布式 / P2P</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/p2p_chat.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/dns_server.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/dns_server.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/tftp_server.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/tftp_server.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/stun.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/stun.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/concurrent_http.anm</code></td><td>网络服务</td><td>SPARK, Typestate</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/concurrent_http.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/secure_gateway.anm</code></td><td>网络服务</td><td>SPARK, Typestate</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/secure_gateway.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/escrow_service.anm</code></td><td>工作流 / 并发</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/escrow_service.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/agent_sandbox.anm</code></td><td>安全 / AI</td><td>SPARK, LTS, Petri</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/agent_sandbox.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/dining_philosophers_safe.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/dining_philosophers_safe.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/single_lane_bridge.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/single_lane_bridge.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/readers_writers.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/readers_writers.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/alloy_filesystem.anm</code></td><td>关系模型</td><td>Alloy / Kodkod</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_filesystem.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">说明</a></td></tr>
-              <tr><td><code>examples/alloy_rbac.anm</code></td><td>关系模型</td><td>Alloy / Kodkod</td><td><a href="https://github.com/xiongnemo/anima/blob/main/examples/alloy_rbac.anm" target="_blank" rel="noopener">源码</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/elevator.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=elevator">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/txn_kv.anm</code></td><td>交互式</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=txn_kv">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/orders_check.anm</code></td><td>命令行 · <a href="./stdlib.html#argparse">std.argparse</a></td><td>SPARK</td><td><a href="./playground.html#example=orders_check">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/blackjack.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=blackjack">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/holdem.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=holdem">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/connect4.anm</code></td><td>交互式棋牌</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=connect4">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/mini_redis_raft.anm</code></td><td>分布式集群</td><td>SPARK, LTS, Petri, Protocol BMC</td><td><a href="./playground.html#example=mini_redis_raft">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis_raft.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/mini_redis.anm</code></td><td>网络服务</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=mini_redis">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/mini_redis.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/p2p_chat.anm</code></td><td>分布式 / P2P</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=p2p_chat">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/p2p_chat.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/dns_server.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=dns_server">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dns_server.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/tftp_server.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=tftp_server">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/tftp_server.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/stun.anm</code></td><td>网络协议</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=stun">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/stun.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/concurrent_http.anm</code></td><td>网络服务</td><td>SPARK, Typestate</td><td><a href="./playground.html#example=concurrent_http">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/concurrent_http.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/secure_gateway.anm</code></td><td>网络服务</td><td>SPARK, Typestate</td><td><a href="./playground.html#example=secure_gateway">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/secure_gateway.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/escrow_service.anm</code></td><td>工作流 / 并发</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=escrow_service">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/escrow_service.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/agent_sandbox.anm</code></td><td>安全 / AI</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=agent_sandbox">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/agent_sandbox.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/dining_philosophers_safe.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="./playground.html#example=dining_philosophers_safe">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/dining_philosophers_safe.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/single_lane_bridge.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="./playground.html#example=single_lane_bridge">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/single_lane_bridge.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/readers_writers.anm</code></td><td>并发经典</td><td>FSP / LTS</td><td><a href="./playground.html#example=readers_writers">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/readers_writers.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/alloy_filesystem.anm</code></td><td>关系模型</td><td>Alloy / Kodkod</td><td><a href="./playground.html#example=alloy_filesystem">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_filesystem.md" target="_blank" rel="noopener">说明</a></td></tr>
+              <tr><td><code>examples/alloy_rbac.anm</code></td><td>关系模型</td><td>Alloy / Kodkod</td><td><a href="./playground.html#example=alloy_rbac">在线试玩</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/alloy_rbac.md" target="_blank" rel="noopener">说明</a></td></tr>
             </tbody>
           </table>
         </div>

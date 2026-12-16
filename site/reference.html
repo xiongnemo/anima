@@ -73,7 +73,7 @@
           <li><strong>Strings &amp; f-strings:</strong> Single-line (<code>"hi\n"</code>, <code>'hi'</code>) and triple-quoted multiline literals (<code>"""..."""</code>, <code>'''...'''</code>, with common leading indentation stripped). Escapes: <code>\n \r \t \\ \" \' \xNN</code> (no NUL bytes). Format strings: <code>f"balance={acc.balance}"</code> and <code>f"""..."""</code> (escape braces via <code>{{</code> / <code>}}</code>).</li>
           <li><strong>Booleans &amp; none:</strong> <code>True</code>, <code>False</code>, <code>None</code>.</li>
         </ul>
-<pre><code class="language-anima">##! Module documentation comment (describes the current file).
+<pre data-pg-example="reference-banner-en"><code class="language-anima">##! Module documentation comment (describes the current file).
 
 ## Declaration documentation comment with inline `code`.
 def banner(name: str, count: int) -&gt; str:
@@ -90,7 +90,7 @@ run_workflow  and  or  not  implies  True  False  None  with</code></pre>
       <section id="modules" class="section-block">
         <h2>2. Modules &amp; imports</h2>
         <p>Standard modules and local <code>.anm</code> files are imported at the top of a file. Circular local imports are rejected, and all imported modules are verified together before execution.</p>
-<pre><code class="language-anima">import std.socket as sock  # standard library module, used as `sock.`
+<pre data-pg-example="reference-imports-en"><code class="language-anima">import std.socket as sock  # standard library module, used as `sock.`
 import std.json as json  # JSON encode/decode, used as `json.`
 import std.concurrent as conc  # verified concurrency primitives, used as `conc.`
 import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`</code></pre>
@@ -113,7 +113,7 @@ import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`</
             <tr><td><code>ByteView</code></td><td>Immutable zero-copy byte slice (<code>std.bytes</code>).</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">type Money = int[0..1_000_000]  # type alias with a range refinement
+<pre data-pg-example="reference-ranges-en"><code class="language-anima">type Money = int[0..1_000_000]  # type alias with a range refinement
 type Port  = int[1..65535]  # a TCP/UDP port number
 
 i: int[0..10] = 0  # annotated variable: SPARK tracks its range
@@ -137,8 +137,7 @@ while i &lt; 10:  # loop while i is below 10
             <tr><td>14–15</td><td><code>-x ~x</code>, <code>e? e[i] e.f e(...)</code></td><td>Unary ops, error propagation, indexing, calls</td></tr>
           </tbody>
         </table>
-<pre><code class="language-anima">double = (x) =&gt; x * 2  # lambda bound to a name
-total = [1, -2, 3, 4]  # start the pipeline with a list literal
+<pre data-pg-example="reference-pipeline-en"><code class="language-anima">total = [1, -2, 3, 4]  # start the pipeline with a list literal
     |&gt; filter((x) =&gt; x &gt; 0)  # keep only positive values
     |&gt; map((x) =&gt; x * 10)  # multiply each by 10
     |&gt; fold(0, (acc, x) =&gt; acc + x)  # add them up, starting from 0</code></pre>
@@ -146,9 +145,10 @@ total = [1, -2, 3, 4]  # start the pipeline with a list literal
 
       <section id="statements" class="section-block">
         <h2>5. Statements &amp; control flow</h2>
-<pre><code class="language-anima"># Bounded for loops
+<pre data-pg-example="reference-statements-en"><code class="language-anima"># Bounded for loops
 for i in 0..10:  # iterate over the half-open range 0..10
-    total += i  # add i to the running total
+    if total &lt;= 100:
+        total += i  # add i to the running total
 for item in items:  # iterate over the elements of a list
     print(item)  # print each element
 
@@ -167,7 +167,7 @@ label = match res:  # match used as an expression
       <section id="functions" class="section-block">
         <h2>6. Functions &amp; SPARK contracts</h2>
         <p>Functions support <code>requires</code>, <code>ensures</code>, <code>decreases</code>, <code>old(...)</code>, and <code>result</code>. Every arithmetic operation, index, map lookup, and byte slice is proved safe; vacuous contracts are rejected.</p>
-<pre><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt into escrow; mut = may modify acc
+<pre data-pg-example="reference-contracts-en"><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt into escrow; mut = may modify acc
     requires: acc.balance + acc.escrow &lt;= 1_000_000  # precondition the caller must establish
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: old(...) is the value on entry
     if acc.balance &gt;= amt:  # only lock if there is enough balance
@@ -183,7 +183,7 @@ label = match res:  # match used as an expression
 
       <section id="entities" class="section-block">
         <h2>7. Entities, relations &amp; algebraic types</h2>
-<pre><code class="language-anima">entity Customer:  # UML entity (class)
+<pre data-pg-example="reference-entities-en"><code class="language-anima">entity Customer:  # UML entity (class)
     id: int[1..100_000]  # attribute with a refined type
 
 entity Order:  # another entity
@@ -205,7 +205,7 @@ type Shape =  # algebraic data type (sum type)
       <section id="ownership" class="section-block">
         <h2>8. Ownership &amp; ports</h2>
         <p>System handles (<code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code>) have a single linear owner and must be closed or transferred on every path, including early returns via <code>?</code>.</p>
-<pre><code class="language-anima">port AuditLog:  # boundary to the outside world (UML port)
+<pre data-pg-example="reference-port-en"><code class="language-anima">port AuditLog:  # boundary to the outside world (UML port)
     extern def open_log() -&gt; unit  # foreign function, implemented outside Anima
     extern def write_entry(amt: int, ok: bool) -&gt; unit  # another foreign function
     extern def close_log() -&gt; unit  # another foreign function
@@ -220,11 +220,11 @@ type Shape =  # algebraic data type (sum type)
       <section id="concurrency" class="section-block">
         <h2>9. Concurrency models (FSP / LTS)</h2>
         <p>Processes (<code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>) are composed in a <code>system</code> and model-checked for <code>deadlock_free</code>, safety, fair progress (Tarjan SCC), and bounded FLTL (<code>ltl: always ...</code>, <code>ltl: always (a -&gt; eventually b)</code>). Export to LTSA via <code>anima export --fsp</code>.</p>
-<pre><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
-    var red:  int[0..2] = 0  # red cars currently on the bridge
-    var blue: int[0..2] = 0  # blue cars currently on the bridge
-    invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
+<pre data-pg-example="reference-bridge-en"><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
+    red:  control int[0..2] = 0  # red cars currently on the bridge
+    blue: control int[0..2] = 0  # blue cars currently on the bridge
     state Active:  # the single control state
+        invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
         on red_enter when blue == 0 and red &lt; 2 -&gt; Active:  # red may enter only if no blue and room left
             red = red + 1  # count the red car in
         on red_exit when red &gt; 0 -&gt; Active:  # a red car leaves
@@ -249,7 +249,7 @@ system SingleLaneBridge:  # compose processes and model-check them
       <section id="workflows" class="section-block">
         <h2>10. Workflows (Petri / WF-nets)</h2>
         <p>A <code>workflow</code> is checked as a Workflow Net for boundedness, 1-safety, and van der Aalst soundness, plus per-path SPARK contracts and handle ownership. Invoke with <code>run_workflow Name(args...)</code>; export ISO PNML with <code>anima export --pnml</code>.</p>
-<pre><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # Petri/WF-Net workflow for one payment
+<pre data-pg-example="reference-payment-en"><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # Petri/WF-Net workflow for one payment
     verify: sound, 1_safe  # prove: always completes, at most one token per place
     pool slot: int[0..2] = 2  # resource pool with 2 slots that must be returned
 
@@ -281,7 +281,7 @@ system SingleLaneBridge:  # compose processes and model-check them
       <section id="relational" class="section-block">
         <h2>11. Bounded relational models (Alloy)</h2>
         <p>A <code>model</code> compiles Alloy-style relational constraints over <code>entity</code> / <code>rel</code> graphs (<code>scope 1..8</code>, default 4) directly to CNF and solves them with Anima's built-in CDCL SAT solver.</p>
-<pre><code class="language-anima">entity File:  # UML entity: a file
+<pre data-pg-example="reference-filesystem-en"><code class="language-anima">entity File:  # UML entity: a file
     name: str  # file name
 
 entity Dir:  # UML entity: a directory
@@ -312,7 +312,7 @@ model FileSystem:  # Alloy-style bounded relational model
       <section id="protocols" class="section-block">
         <h2>12. Distributed protocols (BMC)</h2>
         <p>A <code>protocol</code> runs deterministic explicit-state BFS over finite-state roles and typed messages under configurable network faults (<code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code>, <code>partition</code>). Exhausting <code>max_states</code> fails verification as <code>UNKNOWN</code>.</p>
-<pre><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
+<pre data-pg-example="reference-protocol-en"><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
     role Coordinator(1):  # exactly one coordinator node
         state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
         state yes_mask: int[0..3] = 0  # bitmask of participants that voted yes
