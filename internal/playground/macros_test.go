@@ -62,3 +62,23 @@ def main() -> int:
 		t.Fatalf("lost expansion location: %+v", d)
 	}
 }
+
+func TestMacroBindingScope(t *testing.T) {
+	src := `macro show():
+    x = x + 1
+    print(x)
+    for items in items:
+        print(items)
+    print(len(items))
+def main() -> int:
+    x = 1
+    items = [3, 4]
+    show!()
+    print(x)
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "2\n3\n4\n2\n1\n" {
+		t.Fatal(r)
+	}
+}

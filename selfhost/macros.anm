@@ -301,8 +301,6 @@ def offset(i: int, n: int[0..8]) -> Pos:
 def local_binding(xs: list[Word], i: Pos) -> bool:
     before = previous(xs, i)
     after = at(xs, offset(i, 1))
-    if before == "for" and after == "in":
-        return True
     if not boundary(before):
         return False
     if after == ":":
@@ -314,7 +312,7 @@ def local_binding(xs: list[Word], i: Pos) -> bool:
                 return False
     return after == "="
 
-def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..8]) -> Result[list[Word], str]:
+def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..64], loop: str) -> Result[list[Word], str]:
     decreases: fuel
     if b.serial >= 1024:
         return Err("macro invocation limit exceeded")
@@ -324,6 +322,10 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
     for key in outer.keys():
         if key in outer:
             locals[key] = outer[key]
+    if loop != "":
+        locals[loop] = fresh(serial, loop)
+    pending = ""
+    iterator = ""
     out: list[Word] = []
     skip: Pos = 0
     for i in 0..len(xs):
@@ -353,9 +355,24 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                         for j in 0..len(cols.args):
                             vars[f"{j}"] = Tree(arg(cols.args, j))
                     sub = Bindings(vars, [], "")
-                    emitted = instantiate(body, sub, locals, site, mut b, fuel - 1)?
+                    emitted = instantiate(body, sub, locals, site, mut b, fuel - 1, "")?
                     for w in emitted:
                         out = out.append(w)
+            elif t == "\t":
+                if fuel == 0:
+                    return Err("macro nesting limit exceeded")
+                block = group(xs, i)?
+                skip = offset(block.end, 1)
+                begin = located("\t", site)
+                _open = charge(mut b, begin)?
+                out = out.append(begin)
+                nested = instantiate(arg(block.args, 0), env, locals, site, mut b, fuel - 1, iterator)?
+                iterator = ""
+                for w in nested:
+                    out = out.append(w)
+                end = located("\r", site)
+                _close = charge(mut b, end)?
+                out = out.append(end)
             elif t == "$":
                 if not (u in env.vars):
                     return Err(f"unknown macro parameter ${u}")
@@ -368,9 +385,18 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                     if last == "\n" or last == "\r":
                         skip = offset(skip, 1)
             else:
-                if ident(t) and not (t in locals) and local_binding(xs, i):
-                    locals[t] = fresh(serial, t)
-                if t in locals and previous(xs, i) != ".":
+                if t == "\n" and pending != "":
+                    locals[pending] = fresh(serial, pending)
+                    pending = ""
+                elif previous(xs, i) == "for" and u == "in" and ident(t):
+                    if b.serial >= 1024:
+                        return Err("macro invocation limit exceeded")
+                    iterator = t
+                    t = fresh(b.serial + 1, t)
+                elif not (t in locals) and local_binding(xs, i) and ident(t):
+                    pending = t
+                    t = fresh(serial, t)
+                elif t in locals and previous(xs, i) != ".":
                     t = locals[t]
                 generated = located(t, site)
                 _added = charge(mut b, generated)?
@@ -612,7 +638,7 @@ def execute_macro(rule: Rule, bound: Bindings, site: Word, mut b: Budget) -> Res
                 take = (quote(text) == op.literal) == op.equal
             if take:
                 env = Bindings(vars, [], "")
-                emitted = instantiate(op.template, env, {}, site, mut b, 8)?
+                emitted = instantiate(op.template, env, {}, site, mut b, 64, "")?
                 if rule.inline:
                     return Ok(emitted)
                 for w in emitted:
@@ -644,7 +670,7 @@ def apply_rule(rule: Rule, args: list[Tree], site: Word, mut b: Budget) -> Resul
                 pre = pre.append(located("\n", site))
                 vars[name] = Tree(one(temp, site))
     env = Bindings(vars, bound.rest, bound.variadic)
-    generated = instantiate(rule.body, env, {}, site, mut b, 8)?
+    generated = instantiate(rule.body, env, {}, site, mut b, 64, "")?
     for w in generated:
         pre = pre.append(w)
     return Ok(pre)
