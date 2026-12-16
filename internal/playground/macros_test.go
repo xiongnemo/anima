@@ -119,6 +119,9 @@ func TestMacroWorkflowWordsInStatements(t *testing.T) {
     print(choice)
     match 1:
         when -> print(price)
+    match 1:
+        workflow if price == 42 -> print(price)
+        _ -> print(0)
 def main() -> int:
     price = 7
     choice = 8
@@ -127,7 +130,7 @@ def main() -> int:
     return 0
 `
 	r := Execute(Request{Action: "run", Source: src})
-	if !r.OK || r.Stdout != "42\n42\n7 8\n" {
+	if !r.OK || r.Stdout != "42\n42\n42\n7 8\n" {
 		t.Fatal(r)
 	}
 }

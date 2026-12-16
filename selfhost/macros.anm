@@ -321,8 +321,27 @@ def source_name(t: str) -> bool:
     c = data.read_u8(0)
     return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
 
-def workflow_header(scope: str, first: str, second: str, third: str) -> str:
-    named = second == "$" or source_name(second)
+def workflow_header(scope: str, xs: list[Word], start: Pos, env: Bindings) -> str:
+    if scope != "fragment" and scope != "workflow" and scope != "fork" and scope != "branch":
+        return ""
+    prefix: list[Word] = []
+    pos = start
+    for i in 0..3:
+        if len(prefix) < 3:
+            key = at(xs, offset(pos, 1))
+            if at(xs, pos) == "$" and key in env.vars:
+                words = env.vars[key].words
+                for j in 0..3:
+                    if j < len(words):
+                        prefix = prefix.append(word(words, j))
+                pos = offset(pos, 2)
+            else:
+                prefix = prefix.append(word(xs, pos))
+                pos = offset(pos, 1)
+    first = at(prefix, 0)
+    second = at(prefix, 1)
+    third = at(prefix, 2)
+    named = source_name(second) and not keyword(second)
     if first == "workflow" and named:
         return first
     if scope == "workflow" or scope == "fragment":
@@ -368,7 +387,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                 else:
                     region = scope
             elif boundary(previous(xs, i)) and not boundary(t):
-                header = workflow_header(region, t, u, at(xs, i + 2))
+                header = workflow_header(region, xs, i, env)
             elif region == "choice" and previous(xs, i) == "->":
                 header = "target"
             if t == "each" and u == "$" and at(xs, i + 3) == ":":

@@ -138,18 +138,18 @@ func TestMacroProcedures(t *testing.T) {
 	}
 }
 
-const macroWorkflow = `macro pipeline():
-    workflow Pipeline() -> int:
+const macroWorkflow = `macro pipeline($kind, $node):
+    $kind Pipeline() -> int:
         verify: sound, 1_safe
         start -> prepare:
             prepare = 42
         step prepare -> 准备:
             x = prepare
-        step 准备 -> finish:
+        $node 准备 -> finish:
             finish = x
         step finish -> done:
             return finish
-pipeline!()
+pipeline!(workflow, step)
 def main() -> int:
     print(run_workflow Pipeline())
     return 0
