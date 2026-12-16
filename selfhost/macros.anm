@@ -327,6 +327,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
         locals[loop] = fresh(serial, loop)
     pending = ""
     iterator = ""
+    header = ""
     out: list[Word] = []
     skip: Pos = 0
     for i in 0..len(xs):
@@ -335,6 +336,8 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                 return Err("macro template too large")
             t = at(xs, i)
             u = at(xs, i + 1)
+            if boundary(previous(xs, i)) and not boundary(t):
+                header = t
             if t == "each" and u == "$" and at(xs, i + 3) == ":":
                 if fuel == 0 or at(xs, i + 2) != env.variadic or at(xs, i + 4) != "\n" or at(xs, i + 5) != "\t":
                     return Err("expected each $args: with an indented body")
@@ -359,7 +362,8 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                     emitted = instantiate(body, sub, locals, site, mut b, fuel - 1, "")?
                     for w in emitted:
                         out = out.append(w)
-            elif t == "\t":
+            # Workflow nodes share assignments across edges and joins.
+            elif t == "\t" and header != "start" and header != "step" and header != "fork" and header != "branch":
                 if fuel == 0:
                     return Err("macro nesting limit exceeded")
                 block = group(xs, i)?

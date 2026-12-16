@@ -156,6 +156,7 @@ def main() -> int:
 	samples["macro_orders"] = string(orders)
 	samples["macro_derives"] = macroDerives
 	samples["macro_procedure"] = macroProcedure
+	samples["macro_workflow"] = macroWorkflow
 	if err := os.WriteFile(filepath.Join(tmpDir, "macrolib.anm"), []byte("macro choose(answer) = cfg!(broken, 0, 2)\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -138,6 +138,25 @@ func TestMacroProcedures(t *testing.T) {
 	}
 }
 
+const macroWorkflow = `macro pipeline():
+    workflow Pipeline() -> int:
+        verify: sound, 1_safe
+        start -> prepare:
+            x = 42
+        step prepare -> finish:
+            y = x
+        step finish -> done:
+            return y
+pipeline!()
+def main() -> int:
+    print(run_workflow Pipeline())
+    return 0
+`
+
+func TestMacroWorkflowScope(t *testing.T) {
+	runOnBothBackends(t, "macro_workflow", macroWorkflow, "42\n")
+}
+
 func TestMacroModels(t *testing.T) {
 	data, err := os.ReadFile("../examples/macros/orders.anm")
 	if err != nil {
