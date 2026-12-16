@@ -157,6 +157,15 @@ def main() -> int:
 	samples["macro_derives"] = macroDerives
 	samples["macro_procedure"] = macroProcedure
 	samples["macro_workflow"] = macroWorkflow
+	samples["macro_interpolation"] = `macro show():
+    x = "private"
+    print(f"{'''it's''' + other + '''I'm'''} {f'x {other}'} {x}")
+def main() -> int:
+    x = "caller"
+    other = "safe"
+    show!()
+    return 0
+`
 	if err := os.WriteFile(filepath.Join(tmpDir, "macrolib.anm"), []byte("macro choose(answer) = cfg!(broken, 0, 2)\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

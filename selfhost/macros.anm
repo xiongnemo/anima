@@ -321,65 +321,39 @@ def source_name(t: str) -> bool:
     data = bytes.from_str(t)
     return data.len() > 0 and name_start(data.read_u8(0))
 
-def mentions_local(expr: str, locals: map[str, str]) -> Result[bool, str]:
-    data = bytes.from_str(expr)
-    start = -1
-    field = False
-    delimiter = 0
+type StringPos = int[0..1_000_000]
+
+# Decode one layer before inspecting syntax inside a quoted token.
+def unescape(text: str) -> Result[str, str]:
+    data = bytes.from_str(text)
+    parts: list[str] = []
+    start: StringPos = 0
     escaped = False
-    quoted = False
-    stop = 0
-    candidate = False
     for i in 0..data.len():
         c = data.read_u8(i)
-        # The outer f-string has already been rendered with canonical escapes.
-        if not quoted:
-            stop = i
-        if c == 92 and not quoted:
-            quoted = True
-        else:
-            if quoted and (c == 110 or c == 114 or c == 116):
-                c = 32
-            quoted = False
-            if delimiter != 0:
-                if escaped:
-                    escaped = False
-                elif c == 92:
-                    escaped = True
-                elif c == delimiter:
-                    delimiter = 0
-            elif name_start(c) or (start >= 0 and c >= 48 and c <= 57):
-                if start == -1:
-                    start = i
-            else:
-                if start >= 0 and start <= stop and stop <= data.len():
-                    name = data.slice(start, stop).to_str()?
-                    candidate = not field and name in locals
-                    if name == "f" and (c == 34 or c == 39):
-                        return Err("bind nested f-string interpolation to a macro local first")
-                    start = -1
-                    field = False
-                if c != 32:
-                    if candidate:
-                        if c != 61 or i >= 1_000_000 or i + 1 >= data.len():
-                            return Ok(True)
-                        following = data.read_u8(i + 1)
-                        if following == 61 or following == 62:
-                            return Ok(True)
-                    candidate = False
-                    field = c == 46 and not field
-                    if c == 34 or c == 39:
-                        delimiter = c
-    if delimiter != 0:
-        return Err("unterminated string in macro interpolation")
-    if not field and start >= 0 and start < data.len():
-        last = data.slice(start, data.len()).to_str()?
-        return Ok(last in locals)
-    return Ok(candidate)
+        if i >= 1_000_000 or i < start:
+            return Err("invalid macro string")
+        if escaped:
+            escaped = False
+            if c == 110 or c == 114 or c == 116 or c == 10:
+                if c == 110:
+                    parts = parts.append("\n")
+                elif c == 114:
+                    parts = parts.append("\r")
+                elif c == 116:
+                    parts = parts.append("\t")
+                start = i + 1
+        elif c == 92:
+            parts = parts.append(data.slice(start, i).to_str()?)
+            start = i + 1
+            escaped = True
+    if escaped or start > data.len():
+        return Err("invalid macro escape")
+    parts = parts.append(data.slice(start, data.len()).to_str()?)
+    return Ok(strings.join(parts, ""))
 
-# Strings remain opaque except for complete interpolation slots. Never
-# substitute text inside a quoted literal or guess at a nested expression.
-def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Result[str, str]:
+# Even parts are literal spans (including braces), odd parts are expressions.
+def slots(t: str) -> Result[list[str], str]:
     data = bytes.from_str(t)
     n = data.len()
     if n > 1_000_000:
@@ -403,21 +377,102 @@ def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Res
             elif c == 125 and depth > 0:
                 depth = depth - 1
                 if depth == 0 and start <= i:
-                    expr = data.slice(start, i).to_str()?
-                    key = strings.trim(expr)
-                    if key in locals:
-                        replacement = locals[key]
-                        _cost = charge(mut b, located(replacement, site))?
-                        parts = parts.append(replacement)
-                    else:
-                        if mentions_local(expr, locals)?:
-                            return Err(f"line {site.line}: bind complex interpolation to a macro local first")
-                        parts = parts.append(expr)
+                    parts = parts.append(data.slice(start, i).to_str()?)
                     start = i
     if start > n or depth != 0:
         return Err("unclosed macro interpolation")
     parts = parts.append(data.slice(start, n).to_str()?)
-    return Ok(strings.join(parts, ""))
+    return Ok(parts)
+
+def char_at(data: bytes.ByteView, i: int) -> int:
+    if i >= 0 and i < data.len():
+        return data.read_u8(i)
+    return -1
+
+def literal_end(data: bytes.ByteView, pos: StringPos, delimiter: int, width: int[1..3]) -> Result[int, str]:
+    escaped = False
+    for i in pos + width..data.len():
+        if i >= 0 and i < 1_000_000:
+            c = char_at(data, i)
+            if escaped:
+                escaped = False
+            elif c == 92:
+                escaped = True
+            elif c == delimiter:
+                if width == 1:
+                    return Ok(i + 1)
+                if char_at(data, i + 1) == c and char_at(data, i + 2) == c:
+                    if char_at(data, i + 3) != c:
+                        return Ok(i + 3)
+                    if char_at(data, i + 4) != c:
+                        return Ok(i + 4)
+                    return Ok(i + 5)
+    return Err("unterminated string in macro interpolation")
+
+def mentions_local(expr: str, locals: map[str, str], fuel: int[0..64]) -> Result[bool, str]:
+    decreases: fuel
+    data = bytes.from_str(expr + " ")
+    start = -1
+    field = False
+    candidate = False
+    skip = 0
+    comment = False
+    for i in 0..data.len():
+        if i >= skip and i >= 0 and i <= 1_000_000:
+            c = data.read_u8(i)
+            if comment:
+                comment = c != 10
+            elif name_start(c) or (start >= 0 and c >= 48 and c <= 57):
+                if candidate:
+                    return Ok(True)
+                if start == -1:
+                    start = i
+            else:
+                formatted = False
+                if start >= 0 and start <= i:
+                    name = data.slice(start, i).to_str()?
+                    formatted = name == "f" and (c == 34 or c == 39)
+                    candidate = not formatted and not field and name in locals
+                    start = -1
+                    field = False
+                if c == 35:
+                    comment = True
+                elif c != 32 and c != 9 and c != 10 and c != 13:
+                    following = char_at(data, i + 1)
+                    if candidate and (c != 61 or following == 61 or following == 62):
+                        return Ok(True)
+                    candidate = False
+                    field = c == 46 and not field
+                    if c == 34 or c == 39:
+                        width: int[1..3] = 1
+                        if following == c and char_at(data, i + 2) == c:
+                            width = 3
+                        skip = literal_end(data, i, c, width)?
+                        if formatted:
+                            if fuel == 0 or skip > data.len() or skip < i + width + width:
+                                return Err("invalid nested macro interpolation")
+                            raw = data.slice(i + width, skip - width).to_str()?
+                            nested: list[str] = slots(unescape(raw)?)?
+                            for j in 0..len(nested):
+                                if j % 2 == 1 and mentions_local(nested[j], locals, fuel - 1)?:
+                                    return Ok(True)
+    return Ok(candidate)
+
+def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Result[str, str]:
+    parts: list[str] = slots(t)?
+    out: list[str] = []
+    for i in 0..len(parts):
+        part = parts[i]
+        if i % 2 == 1:
+            expr = unescape(part)?
+            key = strings.trim(expr)
+            if key in locals:
+                part = locals[key]
+                _cost = charge(mut b, located(part, site))?
+            elif mentions_local(expr, locals, 64)?:
+                return Err(f"line {site.line}: bind complex interpolation to a macro local first")
+        out = out.append(part)
+    return Ok(strings.join(out, ""))
 
 def workflow_header(scope: str, xs: list[Word], start: Pos, env: Bindings) -> str:
     if scope != "fragment" and scope != "workflow" and scope != "fork" and scope != "branch":

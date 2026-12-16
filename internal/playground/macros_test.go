@@ -129,6 +129,30 @@ def main() -> int:
 	}
 }
 
+func TestMacroInterpolationQuotedScopes(t *testing.T) {
+	src := `macro show():
+    x = "private"
+    print(f"{'''it's''' + x + '''I'm'''}")
+def main() -> int:
+    x = "caller"
+    other = "safe"
+    show!()
+    return 0
+`
+	for _, expr := range []string{`'''it's''' + x + '''I'm'''`, `f'{x}'`, `f\"{x}\"`, `x in [other]`, `f'{f\"{x}\"}'`} {
+		r := Execute(Request{Action: "run", Source: strings.Replace(src, `'''it's''' + x + '''I'm'''`, expr, 1)})
+		if r.OK || r.Stdout != "" || !strings.Contains(r.Stderr, "bind complex interpolation") {
+			t.Errorf("%s: %+v", expr, r)
+		}
+	}
+	for _, expr := range []string{`f'x {other}'`, `f\"x {other}\"`, `f'''x {other}'''`, `'''x ''' + other`} {
+		r := Execute(Request{Action: "run", Source: strings.Replace(src, `'''it's''' + x + '''I'm'''`, expr, 1)})
+		if !r.OK || r.Stdout != "x safe\n" {
+			t.Errorf("%s: %+v", expr, r)
+		}
+	}
+}
+
 func TestMacroInterpolation(t *testing.T) {
 	src := `macro show():
     金额 = 42
