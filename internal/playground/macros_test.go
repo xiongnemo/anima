@@ -148,6 +148,26 @@ def main() -> int:
 	}
 }
 
+func TestMacroMultilineInterpolation(t *testing.T) {
+	src := `macro show():
+    price = "private"
+    print(f"{f'''\n    {pri\\\n    ce}\n'''}")
+def main() -> int:
+    price = "caller"
+    show!()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if r.OK || r.Stdout != "" || !strings.Contains(r.Stderr, "bind complex interpolation") {
+		t.Fatal(r)
+	}
+	safe := strings.Replace(src, `price = "private"`, `other = "private"`, 1)
+	r = Execute(Request{Action: "run", Source: safe})
+	if !r.OK || r.Stdout != "caller\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroInterpolationQuotedScopes(t *testing.T) {
 	src := `macro show():
     x = "private"
