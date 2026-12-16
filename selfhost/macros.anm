@@ -704,7 +704,7 @@ def contract_end(xs: list[Word], start: Pos) -> Result[Pos, str]:
     for i in start..len(xs):
         if pos == i:
             t = at(xs, pos)
-            if t != "requires" and t != "ensures" and t != "decreases" and t != "modifies":
+            if at(xs, offset(pos, 1)) != ":" or (t != "requires" and t != "ensures" and t != "decreases"):
                 return Ok(pos)
             stop = eol(xs, pos)?
             pos = offset(stop, 1)

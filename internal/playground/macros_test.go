@@ -63,6 +63,25 @@ def main() -> int:
 	}
 }
 
+func TestMacroWrapperOrder(t *testing.T) {
+	src := `macro wrapped($fn, $body):
+    print("before")
+    $body
+def requires() -> int:
+    print("inside")
+    return 0
+@wrapped()
+def main() -> int:
+    ensures: result == 0
+    requires()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "before\ninside\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroKeywordLabel(t *testing.T) {
 	src := `macro show():
     x = 6
