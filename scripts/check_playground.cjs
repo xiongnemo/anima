@@ -45,6 +45,8 @@ function checkReference(catalog, lang) {
     assert.ok(index.includes(`id="${anchor}"`), anchor);
   }
   const members = new Map();
+  const search = new Map([...index.matchAll(/href="\.\/(stdlib-\w+\.html#[\w.]+)" data-terms="([^"]+)"/g)]
+    .map(([, key, terms]) => [key, terms]));
   const sidebar = page => [...page.matchAll(/href="\.\/(stdlib-\w+\.html#[\w.]+)" data-terms=/g)].map(m => m[1]);
   const links = sidebar(index);
   for (const module of modules) {
@@ -60,7 +62,9 @@ function checkReference(catalog, lang) {
     assert.ok(entries.length, file);
     for (const [, id, body] of entries) {
       const key = `${file}#${id}`;
-      const sig = body.match(/<code class="api-signature">([^<]+)<\/code>/)[1].replaceAll('&gt;', '>');
+      const displayed = body.match(/<code class="api-signature">([^<]+)<\/code>/)[1];
+      assert.ok(search.get(key)?.startsWith(displayed), `missing searchable signature: ${key}`);
+      const sig = displayed.replaceAll('&gt;', '>');
       assert.match(body, /<p>[^<]+<\/p>/, key);
       if (/<small>(Function|Procedure|Method|Constructor|函数|过程|方法|构造器)<\/small>/.test(body)) {
         for (const line of sig.split('\n')) assert.match(line, /\(.*\) -> .+$/, key);

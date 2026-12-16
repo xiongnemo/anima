@@ -90,9 +90,9 @@ class Reference:
                 href = url(module)
                 summary = escape(self.modules[module][self.zh])
                 parts.append(f'<div class="api-module"><a href="{href}" title="{summary}"{active}>{self.title(module)}</a>')
-                for name, item in self.api[module].items():
-                    terms = escape(" ".join([item["signature"], *item.get("fields", []),
-                                             self.entries[module][name][self.zh]]))
+                for name in self.api[module]:
+                    sig = self.signature(module, name)
+                    terms = escape(f"{sig} {self.entries[module][name][self.zh]}")
                     parts.append(f'<a href="{href}#{name}" data-terms="{terms}">{name}</a>')
                 parts.append("</div>")
             parts.append("</div>")
@@ -110,19 +110,24 @@ class Reference:
             parts.append("</section>")
         return "\n".join(parts)
 
-    def member(self, module, name):
+    def signature(self, module, name):
         item = self.api[module][name]
         sig = item["signature"]
         kind = item["kind"]
-        if kind == "def" and sig.endswith(" -> void"):
-            kind = "procedure"
-        if (kind in ("def", "procedure") and module != "prelude") or (
+        if (kind == "def" and module != "prelude") or (
                 kind == "constructor" and module in ("concurrent", "requests")):
             alias = ALIASES.get(module, module)
             sig = "\n".join(f"{alias}.{line}" for line in sig.splitlines())
         fields = item.get("fields", [])
         if fields:
             sig += ":\n    " + "\n    ".join(fields)
+        return sig
+
+    def member(self, module, name):
+        sig = self.signature(module, name)
+        kind = self.api[module][name]["kind"]
+        if kind == "def" and sig.endswith(" -> void"):
+            kind = "procedure"
         return f'''<article class="api-entry" id="{name}">
           <h3><a href="#{name}">{name}</a> <small>{KINDS[kind][self.zh]}</small></h3>
           <code class="api-signature">{escape(sig)}</code>
