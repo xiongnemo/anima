@@ -1,4 +1,6 @@
-# Interactive Texas Hold'em (`examples/holdem.anm`)
+# Interactive Texas Hold'em
+
+[Open holdem.anm in the Playground](https://anima.anzupop.com/playground.html#example=holdem)
 
 Heads-up fixed-limit Texas Hold'em against the computer in the terminal, through `std.io`. Three kernels check, before the first hand, that no chip is ever created, lost or left unmatched in the pot.
 

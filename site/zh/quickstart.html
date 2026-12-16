@@ -511,13 +511,13 @@ anima run tcp.anm
 
       <section id="interactive" class="section-block">
         <h2>10. 交互式实战：经过验证的电梯（<code>std.io</code>）</h2>
-        <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面是一个精简的单梯版本，接受 <code>call 7</code> 等命令（仓库中的 <code>examples/elevator.anm</code> 则是完整的 3 台电梯群控，支持每层楼 <code>up</code>/<code>down</code> 外呼、轿厢内 <code>go C F</code> 与 <code>auto</code> 自动模拟），三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
+        <p>程序通过 <code>std.io</code> 读取终端输入：<code>io.prompt(text)</code> 与 <code>io.read_line()</code> 返回 <code>Result[str, str]</code>，因此输入结束（Ctrl-D）是程序必须处理的 <code>Err</code>，而不是崩溃（见<a href="./stdlib.html#io">标准库文档</a>）。下面是一个精简的单梯版本，接受 <code>call 7</code> 等命令（仓库中的 <a href="./playground.html#example=elevator"><code>examples/elevator.anm</code></a> 则是完整的 3 台电梯群控，支持每层楼 <code>up</code>/<code>down</code> 外呼、轿厢内 <code>go C F</code> 与 <code>auto</code> 自动模拟），三个验证核共同证明对电梯最关键的性质：<strong>门开着时电机绝不运行</strong>。</p>
         <ul>
           <li><strong>SPARK：</strong>轿厢永远不会离开 <code>0..9</code> 层，两个移动循环都必然终止，每次呼叫都以停在目标楼层且开门结束，并且只有门关着才能调用 <code>travel</code>。</li>
           <li><strong>FSP/LTS：</strong>控制器不可能在 <code>door == 1</code> 时处于 <code>Moving</code>，每条轨迹都遵循 <code>close &rarr; depart &rarr; arrive &rarr; open</code>，无死锁，且每次出发最终都会开门。</li>
           <li><strong>Petri / WF-Net：</strong>每次呼叫的流程总能完成，并归还唯一的驱动电机。</li>
         </ul>
-<pre><code class="language-anima">##! elevator.anm：一个同时由 SPARK + FSP/LTS + Petri 三核验证的交互式电梯
+<pre data-pg-example="quickstart-elevator-zh"><code class="language-anima">##! elevator.anm：一个同时由 SPARK + FSP/LTS + Petri 三核验证的交互式电梯
 import std.io as io  # 交互式标准输入输出：输入结束是 Err，不会崩溃
 
 type Floor = int[0..9]  # 精化类型：楼层只有 0..9
@@ -710,17 +710,17 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
         </ul>
         <p>仓库里还有更多可以直接玩的交互式示例，每个都在启动前同时通过 SPARK、FSP/LTS 与 Petri 验证（完整 21 个 demo 见<a href="./examples.html">示例专页</a>）：</p>
         <ul>
-          <li><code>anima run examples/txn_kv.anm</code>：事务 KV REPL（<code>begin</code>、<code>set K V</code>、<code>commit</code>、<code>rollback</code>），暂存的写入只有提交后才进入存储（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">说明</a>）。</li>
-          <li><code>anima run examples/blackjack.anm</code>：和庄家玩 21 点，2000 枚筹码与 52 张牌始终守恒，庄家总能按 3:2 赔付（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">说明</a>）。</li>
-          <li><code>anima run examples/holdem.anm</code>：单挑限注德州扑克，底池永远恰好等于双方投入之和，各下注轮严格按顺序进行（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md">说明</a>）。</li>
-          <li><code>anima run examples/connect4.anm</code>：四子棋，棋子总落在该列最上方，双方严格轮流，每局最多 42 步必然结束（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md">说明</a>）。</li>
+          <li><a href="./playground.html#example=txn_kv"><code>anima run examples/txn_kv.anm</code></a>：事务 KV REPL（<code>begin</code>、<code>set K V</code>、<code>commit</code>、<code>rollback</code>），暂存的写入只有提交后才进入存储（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">说明</a>）。</li>
+          <li><a href="./playground.html#example=blackjack"><code>anima run examples/blackjack.anm</code></a>：和庄家玩 21 点，2000 枚筹码与 52 张牌始终守恒，庄家总能按 3:2 赔付（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">说明</a>）。</li>
+          <li><a href="./playground.html#example=holdem"><code>anima run examples/holdem.anm</code></a>：单挑限注德州扑克，底池永远恰好等于双方投入之和，各下注轮严格按顺序进行（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/holdem.md">说明</a>）。</li>
+          <li><a href="./playground.html#example=connect4"><code>anima run examples/connect4.anm</code></a>：四子棋，棋子总落在该列最上方，双方严格轮流，每局最多 42 步必然结束（<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/connect4.md">说明</a>）。</li>
         </ul>
       </section>
 
       <section id="modules-tools" class="section-block">
         <h2>11. 多文件模块、UML 视图与 Web Studio</h2>
         <p>使用 <code>import "./file.anm" as alias</code> 拆分多文件工程；导入函数的 <code>requires</code> / <code>ensures</code> 契约会跨模块保留并参与调用方证明。</p>
-<pre><code class="language-anima">##! math_utils.anm
+<pre data-pg-example="quickstart-clamp-zh"><code class="language-anima">##! math_utils.anm
 def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt; int:  # 把 x 限制在 [lo, hi] 内；参数都是细化整数
     requires: lo &lt;= hi  # 前置条件：区间非空
     ensures: result &gt;= lo and result &lt;= hi  # 后置条件：结果落在区间内
@@ -729,7 +729,7 @@ def clamp(x: int[-1000..1000], lo: int[-1000..1000], hi: int[-1000..1000]) -&gt;
     if x &gt; hi:  # 高于上限？
         return hi  # 返回上限
     return x  # 已在区间内</code></pre>
-<pre><code class="language-anima">##! main.anm
+<pre data-pg-example="quickstart-module-zh"><code class="language-anima">##! main.anm
 import "./math_utils.anm" as math  # 导入本地文件，通过 math. 访问其中定义
 
 def main() -&gt; int:  # 程序入口

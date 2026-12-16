@@ -18,6 +18,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-datetime)
+
 ```text
 1710054000125
 2024-03-10T03:00:00.125-04:00

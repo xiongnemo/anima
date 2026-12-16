@@ -1,4 +1,6 @@
-# Authoritative UDP DNS Server (`examples/dns_server.anm`)
+# Authoritative UDP DNS Server
+
+[Open dns_server.anm in the Playground](https://anima.anzupop.com/playground.html#example=dns_server)
 
 An authoritative UDP DNS server implementing RFC 1035 wire encoding and decoding. It serves an in-memory zone (`example.anima.`) with `A`, `AAAA`, `CNAME` (including chained resolution), `TXT`, `NS`, `SOA`, and `ANY` records, and includes a built-in self-test.
 

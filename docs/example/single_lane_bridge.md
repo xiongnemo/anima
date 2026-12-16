@@ -1,4 +1,6 @@
-# Single-Lane Bridge (`examples/single_lane_bridge.anm`)
+# Single-Lane Bridge
+
+[Open single_lane_bridge.anm in the Playground](https://anima.anzupop.com/playground.html#example=single_lane_bridge)
 
 A classic mutual-exclusion and liveness concurrency model (from Magee & Kramer's FSP/LTSA): red and blue cars share a single-lane bridge controlled by a monitor that prevents opposite-direction collisions.
 

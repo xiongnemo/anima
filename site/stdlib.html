@@ -69,7 +69,7 @@
       <section id="overview" class="section-block">
         <h2>Overview &amp; calling rules</h2>
         <p>Every standard library module is imported by its <code>std.*</code> name (optionally aliased with <code>as</code>). Functions take positional arguments in exact order, with <code>timeout_ms=</code> passed as the trailing named argument where required. Optional parameters are marked <code>?</code> below.</p>
-<pre><code data-lang="anima">import std.concurrent as conc  # verified concurrency (mutex, channel, tasks)
+<pre data-pg-example="stdlib-imports-en"><code data-lang="anima">import std.concurrent as conc  # verified concurrency (mutex, channel, tasks)
 import std.socket as sock  # TCP/UDP sockets
 import std.requests as req  # HTTP client
 import std.json as json  # JSON encode/decode into entities
@@ -95,7 +95,7 @@ import std.time as time  # clocks and sleeping</code></pre>
             <tr><td>Option / Result</td><td><code>filter_ok</code>, <code>unwrap_or</code>, <code>and_then</code></td><td>Total error/option chaining without panics.</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # sum of doubled positive values
+<pre data-pg-example="stdlib-sum-en"><code data-lang="anima">def total_positive(xs: list[int[0..100]]) -&gt; int:  # sum of doubled positive values
     requires: len(xs) &lt;= 1000  # precondition: bounded length keeps the sum bounded
     return xs |&gt; filter(x =&gt; x &gt; 0) |&gt; map(x =&gt; x * 2) |&gt; sum()  # pipeline: keep x &gt; 0, double each, add them up</code></pre>
       </section>
@@ -162,7 +162,7 @@ import std.time as time  # clocks and sleeping</code></pre>
             <tr><td><code>ip</code></td><td><code>bytes.ByteView</code></td><td>4 raw bytes on IPv4, 16 raw bytes on IPv6.</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">import std.socket as sock  # socket module
+<pre data-pg-example="stdlib-udp-en"><code data-lang="anima">import std.socket as sock  # socket module
 import std.bytes as bytes  # byte helpers
 
 def main():
@@ -298,7 +298,7 @@ def main():
             <tr><td><code>io.write</code></td><td><code>text</code></td><td>Writes <code>text</code> without a newline and flushes it (<code>print</code> adds one).</td></tr>
           </tbody>
         </table>
-<pre><code data-lang="anima">import std.io as io  # interactive terminal I/O
+<pre data-pg-example="stdlib-echo-en"><code data-lang="anima">import std.io as io  # interactive terminal I/O
 
 def main() -&gt; int:  # entry point; the exit code is the return value
     n: int[0..100] = 0  # turns taken, a refinement-bounded counter
@@ -343,7 +343,7 @@ def main() -&gt; int:
             print(ap.text(args, "file"), ap.number(args, "count"), ap.has(args, "verbose"))
     return 0</code></pre>
         <p>Use <code>option(name, short, fallback, desc)</code> for strings, <code>required(name, short, desc)</code> for required options and <code>remaining(name, desc)</code> for trailing arguments in <code>args.rest</code>. Use <code>""</code> for no short alias and <code>--</code> to stop parsing options. Unknown or repeated options, missing values and integer overflow return <code>Err</code>; the library never exits.</p>
-        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">Full API</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md">Try the order reconciliation CLI</a></p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/stdlib.md#stdargparse">Full API</a> · <a href="./playground.html#example=orders_check">Try the order reconciliation CLI</a></p>
       </section>
 
       <section id="strings" class="section-block">

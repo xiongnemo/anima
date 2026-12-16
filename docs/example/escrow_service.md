@@ -1,4 +1,6 @@
-# Escrow Service (`examples/escrow_service.anm`)
+# Escrow Service
+
+[Open escrow_service.anm in the Playground](https://anima.anzupop.com/playground.html#example=escrow_service)
 
 A unified showcase combining all three Anima verification kernels in a single file: UML entities with refinement invariants and SPARK conservation contracts, a linear `port` typestate protocol (`AuditLog`), an FSP/LTS monitor with safety, progress, and FLTL checks, and a sound Petri workflow net.
 

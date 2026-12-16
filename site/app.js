@@ -378,16 +378,20 @@
 
     const codeEl = pre.querySelector('code');
     const isAnimaCode = codeEl && (codeEl.classList.contains('language-anima') || codeEl.getAttribute('data-lang') === 'anima');
-    if (isAnimaCode && !document.getElementById('pg-editor')) {
+    if ((isAnimaCode || pre.dataset.pgExample) && !document.getElementById('pg-editor')) {
       const preset = codeEl.dataset && codeEl.dataset.pgPreset;
       const raw = ((codeEl.dataset && codeEl.dataset.rawCode) || pre.textContent || '').trim();
       if (preset || raw.length > 0) {
         const tryLink = document.createElement('a');
         tryLink.className = 'try-btn';
         tryLink.textContent = copyLabels.tryPg;
-        tryLink.href = preset
-          ? `./playground.html#preset=${encodeURIComponent(preset)}`
-          : `./playground.html#code=${window.AnimaEncodeCode(raw + '\n')}`;
+        if (pre.dataset.pgExample) {
+          tryLink.href = `./playground.html#example=${encodeURIComponent(pre.dataset.pgExample)}`;
+        } else {
+          tryLink.href = preset
+            ? `./playground.html#preset=${encodeURIComponent(preset)}`
+            : `./playground.html#code=${window.AnimaEncodeCode(raw + '\n')}`;
+        }
         actions.appendChild(tryLink);
       }
     }

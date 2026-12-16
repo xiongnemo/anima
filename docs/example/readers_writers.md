@@ -1,4 +1,6 @@
-# Fair Readers-Writers Lock (`examples/readers_writers.anm`)
+# Fair Readers-Writers Lock
+
+[Open readers_writers.anm in the Playground](https://anima.anzupop.com/playground.html#example=readers_writers)
 
 Classic LTSA/FSP concurrency model (Magee & Kramer, *Concurrency*, Ch. 7) verifying mutual exclusion between readers and writers, deadlock freedom, fair progress, and FLTL response.
 

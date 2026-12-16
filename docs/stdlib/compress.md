@@ -19,6 +19,8 @@ def main() -> int:
     return 0
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-compress)
+
 The example prints the 11-byte block followed by the original 16 bytes.
 
 ```text

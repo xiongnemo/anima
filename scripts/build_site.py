@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from playground_examples import write_catalog
 
 
 def version_urls(root, page, urls):
@@ -27,10 +28,12 @@ def build(wasm, out):
     shutil.copytree("site", out)
     shutil.copyfile(wasm, out / "anima.wasm")
     shutil.copyfile(runtime, out / "wasm_exec.js")
+    write_catalog(out)
 
     # Hash dependencies first so a new WASM binary changes the worker and page URLs.
     version_urls(out, out / "playground-worker.js", ["./wasm_exec.js", "./anima.wasm"])
-    version_urls(out, out / "playground.js", ["../playground-worker.js", "./playground-worker.js"])
+    version_urls(out, out / "playground.js", ["../playground-worker.js", "./playground-worker.js",
+                                             "../examples.json", "./examples.json"])
     for directory, prefix in [(out, "./"), (out / "zh", "../")]:
         for page in directory.glob("*.html"):
             urls = [prefix + "styles.css", prefix + "app.js"]

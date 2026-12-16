@@ -44,6 +44,8 @@ import std.concurrent as conc  # verified concurrency primitives, used as `conc.
 import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-imports)
+
 - **Standard modules**: see the [standard library](stdlib.md) or run `anima stdlib`.
 - **Local modules**: Relative paths (`"./mod.anm"`, `"../common/util.anm"`) load another `.anm` file. Circular imports are rejected. All imported modules are verified together before execution.
 
@@ -74,6 +76,8 @@ type Port  = int[1..65535]  # a TCP/UDP port number
 type MaybeUser = Option[User]  # alias for an optional User
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-aliases)
+
 ### Range preservation
 
 A variable declared with a refinement type keeps its range across all subsequent assignments and loop iterations:
@@ -84,6 +88,8 @@ while i < 10:  # loop while i is below 10
     decreases: 10 - i  # termination measure: must shrink each iteration
     i = i + 1  # advance the counter
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-range)
 
 SPARK proves `i + 1` stays within `0..10` and cannot overflow `int64`.
 
@@ -114,12 +120,13 @@ SPARK proves `i + 1` stays within `0..10` and cannot overflow `int64`.
 ### Lambdas & pipelines
 
 ```anima
-double = (x) => x * 2  # lambda bound to a name
 total = [1, -2, 3, 4]  # start the pipeline with a list literal
     |> filter((x) => x > 0)  # keep only positive values
     |> map((x) => x * 10)  # multiply each by 10
     |> fold(0, (acc, x) => acc + x)  # add them up, starting from 0
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-pipeline)
 
 Pipeline stages include `map`, `filter`, `fold`, `take`, `drop`, `any`, `all`, `sum`, `count`, `reverse`, `unwrap_or`, `and_then`, plus any user-defined function taking the piped value as its first argument.
 
@@ -139,14 +146,19 @@ On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns
   xs[0] = 42
   acc.balance = acc.balance - amt
   ```
+
+  [Try in Playground](https://anima.anzupop.com/playground.html#example=doc-assignment)
 - **Conditionals**: `if cond: ... elif cond2: ... else: ...`
 - **Bounded `for` loops**:
   ```anima
   for i in 0..10:       # 0, 1, ..., 9
-      sum += i
+      if sum <= 100:
+          sum += i
   for item in items:    # iterate over list[T]
       print(item)
   ```
+
+  [Try in Playground](https://anima.anzupop.com/playground.html#example=doc-for)
 - **`while` loops with termination**:
   ```anima
   while n > 0:
@@ -154,12 +166,16 @@ On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns
       decreases: n
       n = n - 1
   ```
+
+  [Try in Playground](https://anima.anzupop.com/playground.html#example=doc-while)
 - **Exhaustive `match`** (statement or expression):
   ```anima
   label = match res:
       Ok(v)  -> f"ok:{v}"
       Err(e) -> f"err:{e}"
   ```
+
+  [Try in Playground](https://anima.anzupop.com/playground.html#example=doc-match)
   All constructors of an `Option`, `Result`, or user `type` ADT must be covered unless a wildcard `_` arm is present.
 
 ---
@@ -178,6 +194,8 @@ def lock_funds(mut acc: Account, amt: int[1..10_000]) -> bool:  # move amt into 
         return True  # report success
     return False  # not enough balance: change nothing
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-contracts)
 
 - **Parameter modes**:
   - Default: immutable value (entities/lists/maps passed by reference without mutating fields unless `mut`).
@@ -214,6 +232,8 @@ entity Order:  # another entity
     invariant: amount > 0  # class invariant checked by SPARK
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-entities)
+
 - **Multiplicities**:
   - `1 T` → field of type `T`
   - `0..1 T` → field of type `Option[T]`
@@ -229,6 +249,8 @@ type Shape =  # algebraic data type (sum type)
     | Rect(w: int[1..1000], h: int[1..1000])  # variant with two fields
     | Empty  # variant with no payload
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-adt)
 
 Construct with `Circle(radius=10)` or `Circle(10)`, and deconstruct exhaustively with `match`.
 
@@ -261,6 +283,8 @@ port AuditLog:  # boundary to the outside world (UML port)
             on close_log -> Closed  # closing returns to Closed
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-port)
+
 See [docs/ownership.md](ownership.md) for handle rules.
 
 ---
@@ -271,11 +295,10 @@ Anima includes a complete FSP/LTSA-style concurrency modeling kernel (`machine`,
 
 ```anima
 monitor BridgeController:  # FSP/LTS monitor guarding the bridge
-    var red:  int[0..2] = 0  # red cars currently on the bridge
-    var blue: int[0..2] = 0  # blue cars currently on the bridge
-    invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
-
+    red:  control int[0..2] = 0  # red cars currently on the bridge
+    blue: control int[0..2] = 0  # blue cars currently on the bridge
     state Active:  # the single control state
+        invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
         on red_enter when blue == 0 and red < 2 -> Active:  # red may enter only if no blue and room left
             red = red + 1  # count the red car in
         on red_exit when red > 0 -> Active:  # a red car leaves
@@ -307,6 +330,8 @@ system SingleLaneBridge:  # compose processes and model-check them
         satisfies RedProgress  # red cars are never starved
         ltl: always (red_enter -> eventually red_exit)  # LTL: every red car that enters eventually exits
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-bridge)
 
 - **Supported checks**: `deadlock_free`, `satisfies <Property>`, `satisfies <Progress>` (Tarjan SCC under fair choice), `ltl: always <act>`, `ltl: always (<a1> -> eventually <a2>)` (with vacuity detection).
 - **Composition operators**: shared-action synchronization, bound instances `Phil(left=f0)`, relabeling `B / {a -> b}`, hiding `hide: {tau_act}`, and `priority_low: {act}`.
@@ -350,6 +375,8 @@ workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -> bool:  # Petri
         return False  # workflow result: failure
 ```
 
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-payment)
+
 Invoke from a function with `run_workflow ProcessPayment(mut acc, 250)`. Export ISO PNML via `anima export --pnml out.pnml <file.anm>`. See [docs/workflows.md](workflows.md).
 
 ---
@@ -381,6 +408,8 @@ model FileSystem:  # Alloy-style bounded relational model
 
     run NonTrivialTree: exists r: Dir => exists c: Dir => exists f: File => c in r.^subdirs and f in c.files  # run: the facts allow a nested file (not vacuous)
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-filesystem)
 
 - **Scope**: `scope N` or `scope Entity = N` (`1..8` atoms per entity, default `4`).
 - **Built-in relation predicates**: `acyclic(E.r)`, `irreflexive(E.r)`, `reflexive(E.r)`, `symmetric(E.r)`, `antisymmetric(E.r)`, `transitive(E.r)`, `injective(E.r)`, `surjective(E.r)`, `functional(E.r)`, `total(E.r)`.
@@ -442,6 +471,8 @@ protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
     reachable CanCommit:  # reachability check: guards against a vacuous model
         exists p in Participant: p.phase == 2  # some participant can actually commit
 ```
+
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-protocol)
 
 - **Fault flags**: `async`, `fifo`, `drop`, `duplicate`, `reorder`, `crash`, `partition`.
 - **Bounds**: `max_inflight` (`0..16`), `max_crashes`, `bound` (`1..64`), `max_states` (`100..500000`). Exhausting `max_states` fails verification as `UNKNOWN`.

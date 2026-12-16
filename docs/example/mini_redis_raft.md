@@ -1,4 +1,6 @@
-# Mini Redis with 3-Node Raft Replication (`examples/mini_redis_raft.anm`)
+# Mini Redis with 3-Node Raft Replication
+
+[Open mini_redis_raft.anm in the Playground](https://anima.anzupop.com/playground.html#example=mini_redis_raft)
 
 A 3-node Raft-replicated Mini Redis cluster over TCP (client RESP2) and UDP (inter-node Raft RPCs). It supports leader election, quorum log replication, follower write rejection (`-ERR not leader`), automatic failover on leader crash (`SIGKILL`), and log catch-up when a restarted node rejoins. It is compatible with `redis-cli` (including `--pipe`) and Python `redis-py`.
 

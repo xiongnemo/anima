@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "docs/**"
+      - "examples/**"
+      - "scripts/playground_examples.py"
       - "scripts/build_site.py"
       - "cmd/anima-wasm/**"
       - "internal/**"

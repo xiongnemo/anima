@@ -1,4 +1,6 @@
-# STUN NAT detection (`examples/stun.anm`)
+# STUN NAT detection
+
+[Open stun.anm in the Playground](https://anima.anzupop.com/playground.html#example=stun)
 
 The example asks a STUN server what the NAT in front of a host does to its UDP. It is a client, a server to try the client against, and the two run against each other in 15 simulated NATs. IPv4 only.
 
