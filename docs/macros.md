@@ -157,5 +157,6 @@ Macro modules are limited to 4,096 input tokens each and 1,000,000 input
 bytes including direct macro imports. Expansion must stabilize within 32
 passes. The engine budgets 8,192 token/step charges and 1,000,000 charged
 bytes, including intermediate work, and at most 1,024 template instantiations.
+Hygiene checks allow 256 slots per format string and 64 nested format strings.
 Procedures have at most 32 instructions. Exceeding a limit stops compilation;
 no partial expansion is run.

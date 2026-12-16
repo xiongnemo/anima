@@ -323,34 +323,17 @@ def source_name(t: str) -> bool:
 
 type StringPos = int[0..1_000_000]
 
-# Decode one layer before inspecting syntax inside a quoted token.
-def unescape(text: str) -> Result[str, str]:
-    data = bytes.from_str(text)
-    parts: list[str] = []
-    start: StringPos = 0
-    escaped = False
-    for i in 0..data.len():
-        c = data.read_u8(i)
-        if i >= 1_000_000 or i < start:
-            return Err("invalid macro string")
-        if escaped:
-            escaped = False
-            if c == 110 or c == 114 or c == 116 or c == 10:
-                if c == 110:
-                    parts = parts.append("\n")
-                elif c == 114:
-                    parts = parts.append("\r")
-                elif c == 116:
-                    parts = parts.append("\t")
-                start = i + 1
-        elif c == 92:
-            parts = parts.append(data.slice(start, i).to_str()?)
-            start = i + 1
-            escaped = True
-    if escaped or start > data.len():
-        return Err("invalid macro escape")
-    parts = parts.append(data.slice(start, data.len()).to_str()?)
-    return Ok(strings.join(parts, ""))
+# Fixed linear passes: protect literal @ and doubled backslashes first.
+def unescape(text: str) -> str:
+    v = strings.join(strings.split(text, "@"), "@0")
+    v = strings.join(strings.split(v, "\\\\"), "@1")
+    v = strings.join(strings.split(v, "\\\n"), "")
+    v = strings.join(strings.split(v, "\\n"), "\n")
+    v = strings.join(strings.split(v, "\\r"), "\r")
+    v = strings.join(strings.split(v, "\\t"), "\t")
+    v = strings.join(strings.split(v, "\\"), "")
+    v = strings.join(strings.split(v, "@1"), "\\")
+    return strings.join(strings.split(v, "@0"), "@")
 
 # Even parts are literal spans (including braces), odd parts are expressions.
 def slots(t: str) -> Result[list[str], str]:
@@ -369,6 +352,8 @@ def slots(t: str) -> Result[list[str], str]:
                 if depth == 0 and i + 1 < n and data.read_u8(i + 1) == 123:
                     skip = i + 2
                 elif depth == 0 and start <= i:
+                    if len(parts) >= 512:
+                        return Err("macro interpolation budget exceeded")
                     parts = parts.append(data.slice(start, i + 1).to_str()?)
                     start = i + 1
                     depth = 1
@@ -452,7 +437,7 @@ def mentions_local(expr: str, locals: map[str, str], fuel: int[0..64]) -> Result
                             if fuel == 0 or skip > data.len() or skip < i + width + width:
                                 return Err("invalid nested macro interpolation")
                             raw = data.slice(i + width, skip - width).to_str()?
-                            nested: list[str] = slots(unescape(raw)?)?
+                            nested: list[str] = slots(unescape(raw))?
                             for j in 0..len(nested):
                                 if j % 2 == 1 and mentions_local(nested[j], locals, fuel - 1)?:
                                     return Ok(True)
@@ -464,7 +449,7 @@ def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Res
     for i in 0..len(parts):
         part = parts[i]
         if i % 2 == 1:
-            expr = unescape(part)?
+            expr = unescape(part)
             key = strings.trim(expr)
             if key in locals:
                 part = locals[key]

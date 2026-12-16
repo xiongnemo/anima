@@ -129,6 +129,25 @@ def main() -> int:
 	}
 }
 
+func TestMacroInterpolationBudget(t *testing.T) {
+	src := `macro show():
+    x = 42
+    print(f"{len('CSV')} {x}")
+def main() -> int:
+    show!()
+    return 0
+`
+	csv := strings.Repeat(`\"`, 8192) + `@0@1`
+	r := Execute(Request{Action: "run", Source: strings.Replace(src, "CSV", csv, 1)})
+	if !r.OK || r.Stdout != "8196 42\n" {
+		t.Fatal(r)
+	}
+	r = Execute(Request{Action: "run", Source: strings.Replace(src, "{x}", strings.Repeat("{x}", 256), 1)})
+	if r.OK || r.Stdout != "" || !strings.Contains(r.Stderr, "interpolation budget") {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroInterpolationQuotedScopes(t *testing.T) {
 	src := `macro show():
     x = "private"
