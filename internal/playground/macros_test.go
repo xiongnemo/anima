@@ -63,6 +63,19 @@ def main() -> int:
 	}
 }
 
+func TestMacroDefaultLocation(t *testing.T) {
+	src := `macro where($n = line!()) = $n
+def main() -> int:
+    print(where!())
+    print(where!(), where!(42))
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "3\n4 42\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroWrapperOrder(t *testing.T) {
 	src := `macro wrapped($fn, $body):
     print("before")
