@@ -112,6 +112,26 @@ def main() -> int:
 	}
 }
 
+func TestMacroWorkflowWordsInStatements(t *testing.T) {
+	src := `macro show():
+    price = 42
+    choice: int = price
+    print(choice)
+    match 1:
+        when -> print(price)
+def main() -> int:
+    price = 7
+    choice = 8
+    show!()
+    print(price, choice)
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "42\n42\n7 8\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroBlockNameIsNotWorkflowSyntax(t *testing.T) {
 	src := `macro step($body):
     $body

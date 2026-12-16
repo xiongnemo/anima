@@ -143,8 +143,10 @@ const macroWorkflow = `macro pipeline():
         verify: sound, 1_safe
         start -> prepare:
             prepare = 42
-        step prepare -> finish:
-            finish = prepare
+        step prepare -> 准备:
+            x = prepare
+        step 准备 -> finish:
+            finish = x
         step finish -> done:
             return finish
 pipeline!()

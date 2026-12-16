@@ -313,19 +313,32 @@ def local_binding(xs: list[Word], i: Pos) -> bool:
                 return False
     return after == "="
 
-# Workflow labels are not variable references. A call such as step!():
-# or an assignment such as step = 1 is still an ordinary statement.
-def workflow_header(first: str, second: str) -> str:
-    if first == "start" and second == "->":
+# Already lexed names can include Unicode letters, unlike ident! fragments.
+def source_name(t: str) -> bool:
+    data = bytes.from_str(t)
+    if data.len() == 0:
+        return False
+    c = data.read_u8(0)
+    return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
+
+def workflow_header(scope: str, first: str, second: str, third: str) -> str:
+    named = second == "$" or source_name(second)
+    if first == "workflow" and named:
         return first
-    if first == "choice" and second == ":":
-        return first
-    if first == "step" or first == "branch" or first == "fork" or first == "join" or first == "merge" or first == "choice" or first == "pool" or first == "sync" or first == "acquire" or first == "release":
-        if second == "$" or ident(second):
+    if scope == "workflow" or scope == "fragment":
+        if first == "start" and second == "->":
             return first
+        if first == "choice" and second == ":" and third == "\n":
+            return first
+        if named and (first == "step" or first == "fork" or first == "join" or first == "merge" or first == "choice" or first == "pool"):
+            return first
+    if named and (scope == "fork" or scope == "fragment") and first == "branch":
+        return first
+    if named and (scope == "branch" or scope == "fragment") and (first == "sync" or first == "acquire" or first == "release" or first == "step"):
+        return first
     return ""
 
-def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..64], loop: str) -> Result[list[Word], str]:
+def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..64], loop: str, scope: str) -> Result[list[Word], str]:
     decreases: fuel
     if b.serial >= 1024:
         return Err("macro invocation limit exceeded")
@@ -340,7 +353,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
     pending = ""
     iterator = ""
     header = ""
-    guard = False
+    region = scope
     out: list[Word] = []
     skip: Pos = 0
     for i in 0..len(xs):
@@ -349,10 +362,14 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                 return Err("macro template too large")
             t = at(xs, i)
             u = at(xs, i + 1)
-            if boundary(previous(xs, i)) and not boundary(t):
-                header = workflow_header(t, u)
-                guard = t == "when" or t == "else"
-            elif guard and previous(xs, i) == "->":
+            if t == "\r":
+                if region == "branch" and scope == "workflow":
+                    region = "fork"
+                else:
+                    region = scope
+            elif boundary(previous(xs, i)) and not boundary(t):
+                header = workflow_header(region, t, u, at(xs, i + 2))
+            elif region == "choice" and previous(xs, i) == "->":
                 header = "target"
             if t == "each" and u == "$" and at(xs, i + 3) == ":":
                 if fuel == 0 or at(xs, i + 2) != env.variadic or at(xs, i + 4) != "\n" or at(xs, i + 5) != "\t":
@@ -375,7 +392,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                         for j in 0..len(cols.args):
                             vars[f"{j}"] = Tree(arg(cols.args, j))
                     sub = Bindings(vars, [], "")
-                    emitted = instantiate(body, sub, locals, site, mut b, fuel - 1, "")?
+                    emitted = instantiate(body, sub, locals, site, mut b, fuel - 1, "", region)?
                     for w in emitted:
                         out = out.append(w)
             # Workflow nodes share assignments across edges and joins.
@@ -387,7 +404,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                 begin = located("\t", site)
                 _open = charge(mut b, begin)?
                 out = out.append(begin)
-                nested = instantiate(arg(block.args, 0), env, locals, site, mut b, fuel - 1, iterator)?
+                nested = instantiate(arg(block.args, 0), env, locals, site, mut b, fuel - 1, iterator, header)?
                 iterator = ""
                 for w in nested:
                     out = out.append(w)
@@ -406,15 +423,17 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                     if last == "\n" or last == "\r":
                         skip = offset(skip, 1)
             else:
-                if t == "\n" and pending != "":
+                if t == "\t":
+                    region = header
+                elif t == "\n" and pending != "":
                     locals[pending] = fresh(serial, pending)
                     pending = ""
-                elif previous(xs, i) == "for" and u == "in" and ident(t):
+                elif previous(xs, i) == "for" and u == "in" and source_name(t):
                     if b.serial >= 1024:
                         return Err("macro invocation limit exceeded")
                     iterator = t
                     t = fresh(b.serial + 1, t)
-                elif header == "" and not (t in locals) and local_binding(xs, i) and ident(t):
+                elif header == "" and not (t in locals) and local_binding(xs, i) and source_name(t):
                     pending = t
                     t = fresh(serial, t)
                 elif header == "" and t in locals and previous(xs, i) != "." and (u != "=" or boundary(previous(xs, i))):
@@ -659,7 +678,7 @@ def execute_macro(rule: Rule, bound: Bindings, site: Word, mut b: Budget) -> Res
                 take = (quote(text) == op.literal) == op.equal
             if take:
                 env = Bindings(vars, [], "")
-                emitted = instantiate(op.template, env, {}, site, mut b, 64, "")?
+                emitted = instantiate(op.template, env, {}, site, mut b, 64, "", "fragment")?
                 if rule.inline:
                     return Ok(emitted)
                 for w in emitted:
@@ -691,7 +710,7 @@ def apply_rule(rule: Rule, args: list[Tree], site: Word, mut b: Budget) -> Resul
                 pre = pre.append(located("\n", site))
                 vars[name] = Tree(one(temp, site))
     env = Bindings(vars, bound.rest, bound.variadic)
-    generated = instantiate(rule.body, env, {}, site, mut b, 64, "")?
+    generated = instantiate(rule.body, env, {}, site, mut b, 64, "", "fragment")?
     for w in generated:
         pre = pre.append(w)
     return Ok(pre)
