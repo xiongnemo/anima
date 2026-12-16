@@ -494,6 +494,11 @@ def parse_fstr_parts(mut a: ast.ProgramArena, raw: str, ln: int, cl: int, fuel: 
                 if sn > 1_000_000:
                     return Err("f-string expression too long")
                 er = parse_expr(mut a, sub_toks, 0, sn, fuel - 1)?
+                if er.next_pos > sn:
+                    return Err(f"line {ln}: invalid f-string expression")
+                tail = skip_newlines(sub_toks, er.next_pos, sn)
+                if tok_kind(sub_toks, tail, sn) != "EOF":
+                    return Err(f"line {ln}: unexpected tokens in f-string expression")
                 parts = parts.append(ast.FStrPartNode(is_expr=True, text="", expr_id=er.id))
                 i = j
                 lit_start = i

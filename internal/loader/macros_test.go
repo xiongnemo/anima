@@ -81,6 +81,12 @@ def main() -> int:
 
 func TestMacroRejections(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
+		{`macro x() = 42
+def main() -> int:
+    x = 7
+    print(f"{x!()}")
+    return 0
+`, "unexpected tokens in f-string expression"},
 		{"macro if() = True\ndef main() -> int:\n    print(if!())\n    return 0\n", "reserved macro name"},
 		{"macro cfg($feature, $x, $y) = $x\n", "reserved macro name"},
 		{"macro half() = 3 +\ndef main() -> int:\n    return half!() 6\n", "incomplete inline syntax"},

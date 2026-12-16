@@ -2818,6 +2818,10 @@ func (p *Parser) parseFStr(t lexer.Token) (ast.Expr, error) {
 			if err != nil {
 				return nil, err
 			}
+			subP.skipNewlines()
+			if !subP.at(lexer.TokEOF) {
+				return nil, p.errAt(t, "unexpected tokens in f-string expression")
+			}
 			parts = append(parts, ast.FStrPart{IsExpr: true, Expr: subExpr})
 			i = j
 			continue
