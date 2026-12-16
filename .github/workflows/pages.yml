@@ -10,6 +10,8 @@ on:
       - "scripts/playground_examples.py"
       - "scripts/build_site.py"
       - "cmd/anima-wasm/**"
+      - "selfhost/macros.anm"
+      - "selfhost/embed.go"
       - "internal/**"
       - "go.mod"
       - "go.sum"

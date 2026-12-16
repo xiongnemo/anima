@@ -90,10 +90,14 @@ def complete(key, code, snippets):
 
 def write_catalog(out):
     catalog = {}
-    for source in sorted(Path("examples").glob("*.anm")):
+    for source in sorted(Path("examples").rglob("*.anm")):
+        relative = source.relative_to("examples")
+        key = "-".join(relative.with_suffix("").parts)
+        if key in catalog:
+            raise ValueError(f"duplicate example key: {key}")
         code = source.read_text(encoding="utf-8")
-        catalog[source.stem] = dict(title=source.name, code=code, stdin=STDIN.get(source.stem, ""),
-                                    checkOnly=bool(re.search(r"^import std\.(?:socket|fs)\b", code, re.M)))
+        catalog[key] = dict(title=relative.as_posix(), code=code, stdin=STDIN.get(key, ""),
+                            checkOnly=bool(re.search(r"^import std\.(?:socket|fs)\b", code, re.M)))
 
     snippets = {}
     links = set()

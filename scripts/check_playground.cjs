@@ -46,7 +46,7 @@ async function check() {
     for (const [id, item] of Object.entries(catalog)) {
       if (item.title) {
         assert.ok(index.includes(`href="./playground.html#example=${id}"`), lang + id);
-        assert.equal(item.code, readFileSync(resolve(__dirname, '../examples', id + '.anm'), 'utf8'));
+        assert.equal(item.code, readFileSync(resolve(__dirname, '../examples', item.title), 'utf8'));
       }
     }
   }
@@ -87,6 +87,14 @@ async function check() {
     }
   }
   const expected = ['proved', 'proved', 'proved', 'bounded_pass', 'bounded_pass'];
+  const table = catalog['macros-orders'].code;
+  const orders = await run(table);
+  assert.equal(orders.stdout.trim(), '700 True');
+  assert.deepEqual(orders.kernels.map(k => k.status), expected);
+  const broken = await run(table.replace('return $2', 'return $1'));
+  assert.equal(broken.ok, false);
+  assert.equal(broken.stage, 'verify');
+  assert.ok(!broken.stdout);
   const result = await run(source);
   assert.equal(result.ok, true, result.stderr);
   assert.deepEqual(result.kernels.map(k => k.status), expected);
