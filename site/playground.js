@@ -671,6 +671,9 @@ def main() -> int:
   const DRAFT_KEY = 'anima-pg-lang-draft';
   const exampleId = new URLSearchParams(location.hash.slice(1)).get('example');
   const exampleNote = document.createElement('p');
+  exampleNote.textContent = isZh
+    ? '此示例默认只验证。实际网络或文件操作需要在本地运行。'
+    : 'Check only by default. Run locally for real network or file access.';
   exampleNote.hidden = true;
   exampleNote.setAttribute('role', 'status');
   document.querySelector('.pg-toolbar').after(exampleNote);
@@ -691,11 +694,6 @@ def main() -> int:
     editor.value = item.code;
     stdinInput.value = item.stdin || '';
     if (item.stdin) stdinInput.closest('details').open = true;
-    if (item.checkOnly) {
-      exampleNote.textContent = isZh
-        ? '此示例默认只验证。实际网络或文件操作需要在本地运行。'
-        : 'Check only by default. Run locally for real network or file access.';
-    }
     exampleNote.hidden = !item.checkOnly;
     renderEditor();
   }
@@ -707,6 +705,7 @@ def main() -> int:
       try {
         sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
           hash: location.hash,
+          checkOnly: !exampleNote.hidden,
           code: editor.value,
           stdin: stdinInput ? stdinInput.value : '',
           preset: presetSelect ? presetSelect.value : ''
@@ -726,8 +725,10 @@ def main() -> int:
         if (parsed && parsed.hash === location.hash && typeof parsed.code === 'string') {
           if (presetSelect && typeof parsed.preset === 'string' && PRESET_SOURCES[parsed.preset]) {
             presetSelect.value = parsed.preset;
-            exampleNote.hidden = !PRESET_SOURCES[parsed.preset].checkOnly;
+          } else {
+            presetSelect.selectedIndex = -1;
           }
+          exampleNote.hidden = !parsed.checkOnly;
           editor.value = parsed.code;
           if (stdinInput && typeof parsed.stdin === 'string') {
             stdinInput.value = parsed.stdin;
@@ -745,6 +746,8 @@ def main() -> int:
     if (match) {
       try {
         editor.value = decodeCode(match[1]);
+        presetSelect.selectedIndex = -1;
+        exampleNote.hidden = new URLSearchParams(hash.slice(1)).get('check') !== '1';
         const stdinMatch = hash.match(/(?:^#|&)stdin=([^&]+)/);
         if (stdinMatch && stdinInput) {
           stdinInput.value = decodeCode(stdinMatch[1]);
@@ -930,7 +933,7 @@ def main() -> int:
         setBusy(false);
         setStatus('ready', T.ready);
         if (autoRunOnReady) {
-          runAction(PRESET_SOURCES[presetSelect.value]?.checkOnly ? 'check' : 'run');
+          runAction(exampleNote.hidden ? 'run' : 'check');
         }
         return;
       }
@@ -1076,6 +1079,7 @@ def main() -> int:
   });
   btnShare.addEventListener('click', async () => {
     let hash = '#code=' + encodeCode(editor.value);
+    if (!exampleNote.hidden) hash += '&check=1';
     if (stdinInput && stdinInput.value) {
       hash += '&stdin=' + encodeCode(stdinInput.value);
     }
