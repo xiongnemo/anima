@@ -85,7 +85,7 @@ var Modules = []ModuleSpec{
 	},
 	{
 		Path:                  "std.fp",
-		Description:           "Total-terminating higher-order combinators (map, filter, fold, sum, zip, take, drop, find, any, all, flat_map, filter_ok, unwrap_or, and_then)",
+		Description:           "Total-terminating higher-order combinators (map, filter, fold, sum, take, drop, find, any, all, flat_map, filter_ok, unwrap_or, and_then)",
 		VerificationGuarantee: "Guaranteed termination without decreases clauses + linear length/sum bound propagation in AnimaSMT",
 	},
 	{

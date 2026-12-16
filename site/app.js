@@ -415,6 +415,88 @@
     wrap.appendChild(actions);
   });
 
+  // Static module links remain usable without JavaScript.
+  const apiSearch = document.querySelector('[data-api-search]');
+  if (apiSearch) {
+    const panel = apiSearch.closest('details');
+    const nav = panel.querySelector('nav');
+    const narrow = window.matchMedia('(max-width: 900px)');
+    const resize = () => { panel.open = !narrow.matches; };
+    resize();
+    narrow.addEventListener('change', resize);
+    const current = nav.querySelector('[aria-current="page"]');
+    const groups = Array.from(nav.querySelectorAll('.api-group'));
+    const modules = Array.from(nav.querySelectorAll('.api-module'), el => {
+      const link = el.firstElementChild;
+      const name = link.textContent;
+      const path = link.getAttribute('href').slice('./stdlib-'.length, -'.html'.length);
+      return {
+        el,
+        text: `${name} ${path} ${link.title}`.toLowerCase(),
+        members: Array.from(el.querySelectorAll('[data-terms]'), a => ({
+          a, text: `${name}.${a.textContent} ${path}.${a.textContent} ${a.dataset.terms}`.toLowerCase()
+        }))
+      };
+    });
+    const filter = () => {
+      const q = apiSearch.value.trim().toLowerCase();
+      nav.classList.toggle('filtering', !!q);
+      for (const mod of modules) {
+        const match = mod.text.includes(q);
+        let found = match;
+        for (const member of mod.members) {
+          member.a.hidden = !match && !member.text.includes(q);
+          if (!member.a.hidden) found = true;
+        }
+        mod.el.hidden = !found;
+      }
+      groups.forEach(group => { group.hidden = !group.querySelector('.api-module:not([hidden])'); });
+      nav.querySelector('[role="status"]').hidden = groups.some(group => !group.hidden);
+      nav.scrollTop = 0;
+    };
+    const locate = () => {
+      const id = location.hash.slice(1);
+      // Old single-page bookmarks point at the corresponding index row.
+      const legacy = document.getElementById(id);
+      if (legacy?.classList.contains('api-row')) {
+        location.replace(legacy.href);
+        return;
+      }
+      if (!current) return;
+      let selected = current;
+      current.parentElement.querySelectorAll('[data-terms]').forEach(a => {
+        if (id && a.hash === location.hash) {
+          a.setAttribute('aria-current', 'location');
+          selected = a;
+        } else {
+          a.removeAttribute('aria-current');
+        }
+      });
+      if (panel.open && !apiSearch.value) {
+        nav.scrollTop += selected.getBoundingClientRect().top - nav.getBoundingClientRect().top - 48;
+      }
+    };
+    apiSearch.addEventListener('input', filter);
+    document.addEventListener('keydown', e => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          !e.target.matches('input, textarea, [contenteditable]')) {
+        e.preventDefault();
+        panel.open = true;
+        apiSearch.focus();
+      } else if (e.key === 'Escape' && document.activeElement === apiSearch) {
+        apiSearch.value = '';
+        filter();
+        apiSearch.blur();
+        locate();
+      }
+    });
+    nav.addEventListener('click', e => {
+      if (narrow.matches && e.target.closest('a')) panel.open = false;
+    });
+    window.addEventListener('hashchange', locate);
+    window.addEventListener('pageshow', () => { filter(); locate(); });
+  }
+
   // 5. Reference search filter & TOC active highlight
   const searchInput = document.querySelector('[data-ref-search]');
   const tocLinks = Array.from(document.querySelectorAll('.toc-list a'));

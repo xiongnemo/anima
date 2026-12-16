@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func TestParameterModes(t *testing.T) {
+	doc, err := BuildModuleDoc("test.anm", "def update(mut xs: list[int], own file: fs.File):\n    file.close()\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Items[0].Signature; got != "def update(mut xs: list[int], own file: fs.File) -> void" {
+		t.Fatal(got)
+	}
+}
+
 func TestExtractModuleAndItemDocs(t *testing.T) {
 	src := `##! Bank account module.
 ##!

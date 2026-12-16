@@ -130,7 +130,8 @@ def write_catalog(out):
         if key == "doc-io" or key.startswith("stdlib-echo-"):
             stdin = "hello\nquit\n"
         catalog[key] = dict(code=code, stdin=stdin,
-                            checkOnly="sock.bind_udp(" in code or "fs.open(" in code)
+                            checkOnly="sock.bind_udp(" in code or "fs.open(" in code
+                            or key.startswith("stdlib-requests-"))
     if missing := links - catalog.keys():
         raise ValueError(f"missing Playground examples: {sorted(missing)}")
     (out / "examples.json").write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")

@@ -9,6 +9,8 @@ on:
       - "examples/**"
       - "scripts/playground_examples.py"
       - "scripts/build_site.py"
+      - "scripts/stdlib_reference.py"
+      - "scripts/stdlibapi/**"
       - "cmd/anima-wasm/**"
       - "selfhost/macros.anm"
       - "selfhost/embed.go"

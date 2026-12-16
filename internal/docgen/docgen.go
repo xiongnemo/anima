@@ -240,6 +240,11 @@ func FromProgram(filePath, src string, prog *ast.Program) (*ModuleDoc, error) {
 			params := make([]string, 0, len(decl.Params))
 			for _, p := range decl.Params {
 				ps := p.Name
+				if p.Mut {
+					ps = "mut " + ps
+				} else if p.Own {
+					ps = "own " + ps
+				}
 				if p.Type != nil {
 					ps += ": " + formatType(p.Type)
 				}

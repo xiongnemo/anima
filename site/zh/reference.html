@@ -362,22 +362,9 @@ model FileSystem:  # Alloy 风格的有界关系模型
         <h2>13. 标准库速览</h2>
         <p>完整的逐模块函数签名、范围证明义务与所有权规则请查阅 <a href="./stdlib.html">标准库参考</a>。</p>
         <table>
-          <thead><tr><th>模块</th><th>核心内容</th></tr></thead>
+          <thead><tr><th>分类</th><th>模块</th></tr></thead>
           <tbody>
-            <tr><td><code>std.fp</code>（预导入）</td><td><code>map</code>、<code>filter</code>、<code>fold</code>、<code>sum</code>、<code>zip</code>、<code>take</code>、<code>drop</code>、<code>find</code>、<code>any</code>、<code>all</code>、<code>flat_map</code>、<code>filter_ok</code>、<code>unwrap_or</code>、<code>and_then</code>、<code>abs</code>、<code>min</code>、<code>max</code>、<code>str</code>、<code>len</code>、<code>assert</code>、<code>print</code></td></tr>
-            <tr><td><code>std.concurrent</code></td><td><code>ThreadPool</code>、<code>Channel</code>、<code>Mutex</code>（<code>with_lock</code>）、<code>Semaphore</code>、<code>Future</code>、<code>parallel_map</code></td></tr>
-            <tr><td><code>std.socket</code></td><td><code>listen_tcp</code>、<code>connect_tcp</code>、<code>send_text</code>/<code>recv_text</code>/<code>send_bytes</code>/<code>recv_bytes</code>、<code>bind_udp</code>、<code>send_to</code>/<code>recv_from</code></td></tr>
-            <tr><td><a href="./stdlib.html#requests">std.requests</a></td><td>HTTP/HTTPS 客户端（<code>get</code>、<code>post</code>、<code>Session</code>、<code>get_async</code>、<code>gather</code>、<code>download</code>）</td></tr>
-            <tr><td><code>std.json</code></td><td><code>encode</code>、<code>decode</code>、<code>decode[Entity]</code>（校验实体不变式与 <code>rel</code> 边界）</td></tr>
-            <tr><td><code>std.bytes</code></td><td>不可变 <code>ByteView</code>（<code>from_str</code>、<code>from_hex</code>、<code>u8</code>/<code>u16_be</code>/<code>u32_be</code>、<code>random</code>、<code>concat</code>、<code>slice</code>、<code>read_u8</code>/<code>u16_be</code>/<code>u32_be</code>、<code>to_hex</code>、<code>to_str</code>）</td></tr>
-            <tr><td><code>std.crypto</code></td><td><code>sha256</code>、<code>hmac_sha256</code>、<code>constant_time_eq</code></td></tr>
-            <tr><td><a href="./stdlib.html#fs">std.fs、std.path</a></td><td>文本与二进制流、原子写入、刷盘、目录与斜杠路径</td></tr>
-            <tr><td><a href="./stdlib.html#collections">std.sort, std.set, std.deque</a></td><td>排序、集合和双端队列</td></tr>
-            <tr><td><a href="./stdlib.html#context">std.context, std.log</a></td><td>取消和日志</td></tr>
-            <tr><td><a href="./stdlib.html#data">std.decimal, std.csv, std.toml, std.datetime, std.regex, std.compress</a></td><td>数据格式、日期和匹配</td></tr>
-            <tr><td><a href="./stdlib.html#strings">std.strings、std.utf8</a></td><td>拆分、拼接、去空白、查找、ASCII 大小写、整数解析、严格 UTF-8</td></tr>
-            <tr><td><code>std.cli</code>、<code>std.time</code></td><td><code>cli.args()</code>、<code>cli.env_get(name)</code>、<code>cli.parse_int(text)</code>、<code>time.now_ms()</code>、<code>time.monotonic_ms()</code>、<code>time.sleep_ms(ms)</code></td></tr>
-            <tr><td><a href="./stdlib.html#argparse"><code>std.argparse</code></a></td><td><code>parse</code>、<code>parse_args</code>、<code>usage</code>：开关、选项、位置参数与自动帮助</td></tr>
+            <!-- API groups -->
           </tbody>
         </table>
       </section>
