@@ -396,7 +396,7 @@ def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word,
                 elif not (t in locals) and local_binding(xs, i) and ident(t):
                     pending = t
                     t = fresh(serial, t)
-                elif t in locals and previous(xs, i) != ".":
+                elif t in locals and previous(xs, i) != "." and (u != "=" or boundary(previous(xs, i))):
                     t = locals[t]
                 generated = located(t, site)
                 _added = charge(mut b, generated)?

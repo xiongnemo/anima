@@ -63,6 +63,23 @@ def main() -> int:
 	}
 }
 
+func TestMacroKeywordLabel(t *testing.T) {
+	src := `macro show():
+    x = 6
+    x = 7
+    print(answer(x=x))
+def answer(x: int) -> int:
+    return x
+def main() -> int:
+    show!()
+    return 0
+`
+	r := Execute(Request{Action: "run", Source: src})
+	if !r.OK || r.Stdout != "7\n" {
+		t.Fatal(r)
+	}
+}
+
 func TestMacroBindingScope(t *testing.T) {
 	src := `macro show():
     x = x + 1
