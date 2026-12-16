@@ -22,6 +22,11 @@ def main(body):
 def complete(key, code, snippets):
     """Supply omitted declarations and sample arguments, keeping the snippet editable."""
     case = re.sub(r"-(en|zh)$", "", key).split("-", 1)[1]
+    if case == "bridge":
+        bridge = Path("examples/single_lane_bridge.anm").read_text(encoding="utf-8")
+        cars = bridge[bridge.index("machine RedCar"):bridge.index("## Bridge controller")]
+        properties = bridge[bridge.index("property OneWaySafety"):bridge.index("progress BlueProgress")]
+        return cars + ("" if "property OneWaySafety" in code else properties + "\n") + code
     if case == "imports":
         code = re.sub(r'^import "\./', '# Local only: import "./', code, flags=re.M)
         return code + main('print("Modules loaded")')

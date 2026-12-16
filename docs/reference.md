@@ -295,11 +295,10 @@ Anima includes a complete FSP/LTSA-style concurrency modeling kernel (`machine`,
 
 ```anima
 monitor BridgeController:  # FSP/LTS monitor guarding the bridge
-    var red:  int[0..2] = 0  # red cars currently on the bridge
-    var blue: int[0..2] = 0  # blue cars currently on the bridge
-    invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
-
+    red:  control int[0..2] = 0  # red cars currently on the bridge
+    blue: control int[0..2] = 0  # blue cars currently on the bridge
     state Active:  # the single control state
+        invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
         on red_enter when blue == 0 and red < 2 -> Active:  # red may enter only if no blue and room left
             red = red + 1  # count the red car in
         on red_exit when red > 0 -> Active:  # a red car leaves
@@ -332,7 +331,7 @@ system SingleLaneBridge:  # compose processes and model-check them
         ltl: always (red_enter -> eventually red_exit)  # LTL: every red car that enters eventually exits
 ```
 
-[Try in Playground](https://anima.anzupop.com/playground.html#example=single_lane_bridge)
+[Try in Playground](https://anima.anzupop.com/playground.html#example=doc-bridge)
 
 - **Supported checks**: `deadlock_free`, `satisfies <Property>`, `satisfies <Progress>` (Tarjan SCC under fair choice), `ltl: always <act>`, `ltl: always (<a1> -> eventually <a2>)` (with vacuity detection).
 - **Composition operators**: shared-action synchronization, bound instances `Phil(left=f0)`, relabeling `B / {a -> b}`, hiding `hide: {tau_act}`, and `priority_low: {act}`.

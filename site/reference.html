@@ -220,11 +220,11 @@ type Shape =  # algebraic data type (sum type)
       <section id="concurrency" class="section-block">
         <h2>9. Concurrency models (FSP / LTS)</h2>
         <p>Processes (<code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>) are composed in a <code>system</code> and model-checked for <code>deadlock_free</code>, safety, fair progress (Tarjan SCC), and bounded FLTL (<code>ltl: always ...</code>, <code>ltl: always (a -&gt; eventually b)</code>). Export to LTSA via <code>anima export --fsp</code>.</p>
-<pre data-pg-example="single_lane_bridge"><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
-    var red:  int[0..2] = 0  # red cars currently on the bridge
-    var blue: int[0..2] = 0  # blue cars currently on the bridge
-    invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
+<pre data-pg-example="reference-bridge-en"><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
+    red:  control int[0..2] = 0  # red cars currently on the bridge
+    blue: control int[0..2] = 0  # blue cars currently on the bridge
     state Active:  # the single control state
+        invariant: red == 0 or blue == 0  # safety invariant: never both colours at once
         on red_enter when blue == 0 and red &lt; 2 -&gt; Active:  # red may enter only if no blue and room left
             red = red + 1  # count the red car in
         on red_exit when red &gt; 0 -&gt; Active:  # a red car leaves
