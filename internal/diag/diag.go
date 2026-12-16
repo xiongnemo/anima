@@ -130,9 +130,9 @@ func FrontendDiagnostic(kernel, code string, err error) Diagnostic {
 }
 
 // Check runs the full frontend and all verification kernels on src.
-func Check(filePath, src string) *Report {
+func Check(filePath, src string, features ...string) *Report {
 	rep := &Report{Schema: Schema, File: filePath, Summary: map[string]KernelSummary{}, Diagnostics: []Diagnostic{}}
-	prog, err := loader.LoadSource(filePath, src)
+	prog, err := loader.LoadConfigured(filePath, src, "", features)
 	if err != nil {
 		rep.Stage = "parse"
 		rep.Diagnostics = append(rep.Diagnostics, FrontendDiagnostic(KernelParser, "parse_error", err))
@@ -222,6 +222,9 @@ func FromReports(rep *Report, sp *spark.Report, lr *lts.Report, pr *petri.Report
 				Message:  vc.Explain,
 				Location: locFromSpan(vc.Span),
 				Formula:  vc.Formula,
+			}
+			if vc.Span.Expansion != "" {
+				d.Message += " (expanded from " + vc.Span.Expansion + ")"
 			}
 			if vc.Status == spark.VCUnknown {
 				d.Status = "unknown"

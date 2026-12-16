@@ -12,7 +12,6 @@ import (
 	"github.com/xiongnemo/anima/internal/format"
 	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/loader"
-	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/verify/dist"
 	"github.com/xiongnemo/anima/internal/verify/lts"
@@ -119,7 +118,7 @@ func Execute(req Request) (resp Response) {
 }
 
 func execFormat(req Request) Response {
-	formatted, err := format.Format(defaultFile, req.Source)
+	formatted, err := format.FormatSingle(defaultFile, req.Source)
 	if err != nil {
 		return Response{
 			OK:     false,
@@ -137,7 +136,7 @@ func execFormat(req Request) Response {
 }
 
 func execLint(req Request) Response {
-	findings, err := lint.AnalyzeSource(defaultFile, req.Source)
+	prog, err := loader.ParseSingle(defaultFile, req.Source)
 	if err != nil {
 		return Response{
 			OK:     false,
@@ -146,6 +145,7 @@ func execLint(req Request) Response {
 			Stderr: err.Error(),
 		}
 	}
+	findings := lint.Analyze(prog)
 	var out strings.Builder
 	diags := make([]diag.Diagnostic, 0, len(findings))
 	for _, f := range findings {
@@ -175,7 +175,11 @@ func execLint(req Request) Response {
 }
 
 func execDoc(req Request) Response {
-	mod, err := docgen.BuildModuleDoc(defaultFile, req.Source)
+	prog, err := loader.ParseSingle(defaultFile, req.Source)
+	if err != nil {
+		return Response{Action: "doc", Stage: "parse", Stderr: err.Error()}
+	}
+	mod, err := docgen.FromProgram(defaultFile, req.Source, prog)
 	if err != nil {
 		return Response{
 			OK:     false,
@@ -198,7 +202,7 @@ func execVerifyAndRun(req Request, doRun bool) Response {
 		action = "run"
 	}
 
-	prog, err := parser.Parse(defaultFile, req.Source)
+	prog, err := loader.ParseSingle(defaultFile, req.Source)
 	if err != nil {
 		return Response{
 			OK:          false,

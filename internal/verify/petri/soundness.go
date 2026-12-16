@@ -529,12 +529,13 @@ func checkAsyncResourceFutures(info *sema.ProgramInfo, fn *ast.FuncDecl) ([]stri
 // any one path, so an await never ends the wait for a request on a path
 // where the name holds another.
 type pendingFutures struct {
-	open    map[ast.Span]string // request -> the name it was made under
-	holders map[ast.Span]map[string]bool
+	// Distinct assignments can share one macro call's source coordinates.
+	open    map[*ast.LetAssignStmt]string
+	holders map[*ast.LetAssignStmt]map[string]bool
 }
 
 func newPending() *pendingFutures {
-	return &pendingFutures{open: map[ast.Span]string{}, holders: map[ast.Span]map[string]bool{}}
+	return &pendingFutures{open: map[*ast.LetAssignStmt]string{}, holders: map[*ast.LetAssignStmt]map[string]bool{}}
 }
 
 func (p *pendingFutures) clone() *pendingFutures {
@@ -603,8 +604,8 @@ func (p *pendingFutures) await(name string) {
 // assign gives name another value: what from holds when from is a name, a
 // new request when made is set, anything else otherwise. It returns the
 // requests that are still open and that no name holds any more.
-func (p *pendingFutures) assign(name, from string, made *ast.Span) map[ast.Span]string {
-	lost := map[ast.Span]string{}
+func (p *pendingFutures) assign(name, from string, made *ast.LetAssignStmt) map[*ast.LetAssignStmt]string {
+	lost := map[*ast.LetAssignStmt]string{}
 	if name != "_" {
 		for sp := range p.open {
 			keeps := from != "" && from != name && p.holders[sp][from]
@@ -626,8 +627,8 @@ func (p *pendingFutures) assign(name, from string, made *ast.Span) map[ast.Span]
 		}
 	}
 	if made != nil {
-		p.open[*made] = name
-		p.holders[*made] = map[string]bool{name: true}
+		p.open[made] = name
+		p.holders[made] = map[string]bool{name: true}
 	}
 	return lost
 }
@@ -656,14 +657,14 @@ func (c *futureCheck) report(msg string) {
 }
 
 // leak reports the requests in open, which were not awaited.
-func (c *futureCheck) leak(open map[ast.Span]string, when string) {
-	spans := make([]ast.Span, 0, len(open))
-	for sp := range open {
-		spans = append(spans, sp)
+func (c *futureCheck) leak(open map[*ast.LetAssignStmt]string, when string) {
+	messages := make([]string, 0, len(open))
+	for stmt, name := range open {
+		messages = append(messages, fmt.Sprintf("%s: Petri Future token leak in %s: %q created by async call is not awaited or gathered %s", stmt.Span, c.fn, name, when))
 	}
-	sort.Slice(spans, func(i, j int) bool { return spans[i].String() < spans[j].String() })
-	for _, sp := range spans {
-		c.report(fmt.Sprintf("%s: Petri Future token leak in %s: %q created by async call is not awaited or gathered %s", sp, c.fn, open[sp], when))
+	sort.Strings(messages)
+	for _, message := range messages {
+		c.report(message)
 	}
 }
 
@@ -788,7 +789,7 @@ func (c *futureCheck) block(stmts []ast.Stmt, st *pendingFutures) bool {
 				// A second name for a future holds the same request.
 				from = id.Name
 			}
-			var made *ast.Span
+			var made *ast.LetAssignStmt
 			kind := futureKind(c.info, s.Value)
 			c.checked = c.checked || kind != ""
 			switch {
@@ -799,7 +800,7 @@ func (c *futureCheck) block(stmts []ast.Stmt, st *pendingFutures) bool {
 			case kind == "request" && s.Name == "_":
 				c.report(fmt.Sprintf("%s: Petri Future token leak in %s: the future made here is discarded and nothing waits for it", s.Span, c.fn))
 			case kind == "request":
-				made = &s.Span
+				made = s
 			}
 			c.leak(st.assign(s.Name, from, made), "before the name is given another value")
 
@@ -877,7 +878,7 @@ func (c *futureCheck) loop(loopVar string, body []ast.Stmt, st *pendingFutures) 
 			c.leak(b.assign(loopVar, "", nil), "before the name is given another value")
 		}
 		c.block(body, b)
-		made := map[ast.Span]string{}
+		made := map[*ast.LetAssignStmt]string{}
 		for sp, name := range b.open {
 			if _, before := st.open[sp]; !before {
 				made[sp] = name

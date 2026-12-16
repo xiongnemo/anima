@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
-	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/loader"
 )
 
 // DocIndex holds extracted `##!` module documentation and line-indexed `##`
@@ -151,10 +151,14 @@ type ModuleDoc struct {
 // BuildModuleDoc parses `src` and builds structured documentation from `##!`,
 // `##`, signatures, and formal contracts.
 func BuildModuleDoc(filePath, src string) (*ModuleDoc, error) {
-	prog, err := parser.Parse(filePath, src)
+	prog, err := loader.ParseModule(filePath, src)
 	if err != nil {
 		return nil, err
 	}
+	return FromProgram(filePath, src, prog)
+}
+
+func FromProgram(filePath, src string, prog *ast.Program) (*ModuleDoc, error) {
 	idx := Extract(src)
 	base := filepath.Base(filePath)
 	modName := strings.TrimSuffix(base, filepath.Ext(base))

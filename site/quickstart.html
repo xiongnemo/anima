@@ -708,7 +708,7 @@ Verified elevator, floors 0..9. Commands: call N (or just N), status, help, quit
           <li><strong>FSP/LTS:</strong> write <code>moving = 1</code> under <code>on arrive -&gt; Stopped</code> &rarr; <code>Elevator arrives in Stopped[door=0,moving=1] where the invariant of Stopped ... does not hold</code>.</li>
           <li><strong>Petri:</strong> delete <code>release motor</code> &rarr; <code>PETRI ERROR (Request): IMPROPER COMPLETION</code>: the motor token is leaked.</li>
         </ul>
-        <p>More interactive examples to play in the repository, each checked by SPARK, FSP/LTS, and Petri before it starts (see the <a href="./examples.html">Examples</a> page for all 21 demos):</p>
+        <p>More interactive examples to play in the repository, each checked by SPARK, FSP/LTS, and Petri before it starts (see the <a href="./examples.html">Examples</a> page for the full list):</p>
         <ul>
           <li><a href="./playground.html#example=txn_kv"><code>anima run examples/txn_kv.anm</code></a>: a transactional key-value REPL (<code>begin</code>, <code>set K V</code>, <code>commit</code>, <code>rollback</code>); staged writes reach the store only on commit (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md">details</a>).</li>
           <li><a href="./playground.html#example=blackjack"><code>anima run examples/blackjack.anm</code></a>: Blackjack against the dealer; the 2000 chips and 52 cards are conserved and the house can always pay 3:2 (<a href="https://github.com/xiongnemo/anima/blob/main/docs/example/blackjack.md">details</a>).</li>

@@ -1,0 +1,109 @@
+##! One transition table generates a monitor and checked state updates.
+##! The workflow, temporal property and business rules are independent clients.
+type Phase = int[0..1]
+
+macro transition($from, $to):
+    requires: phase == $from
+    ensures: result == $to
+
+macro transitions(*$rows):
+    monitor Ledger:
+        each $rows:
+            state ident!(Phase_, $1):
+                on $0 -> ident!(Phase_, $2)
+    each $rows:
+        def ident!(do_, $0)(phase: Phase) -> int[$2..$2]:
+            transition!($1, $2)
+            ensures: result + phase == 1
+            return $2
+
+transitions!{(reserve, 0, 1), (post, 1, 0)}
+
+macro def Numeric(T: Syntax, fields: list[Syntax]):
+    for field in fields:
+        if field.kind == "int":
+            emit:
+                def ident!(read_, $0)(item: $T) -> int:
+                    return item.$0
+
+entity Account:
+    id: int
+
+@derive(Numeric)
+entity Order:
+    cents: int
+    rel buyer -> 1 Account
+
+macro checkout($flow, $lock):
+    workflow $flow() -> bool:
+        verify: sound, 1_safe
+        pool $lock: int[0..1] = 1
+        start -> begin_order
+        fork begin_order:
+            branch booking:
+                sync Ledger.reserve
+                sync Ledger.post
+            branch audit:
+                acquire $lock
+                step record_order
+                release $lock
+        join recorded
+        step finish_order after recorded -> done:
+            return True
+
+checkout!(Settle, slot)
+
+system Checkout:
+    compose:
+        order: Settle
+        ledger: Ledger
+    check:
+        deadlock_free
+        ltl: always (order.reserve -> eventually order.post)
+
+macro ownership($scope):
+    model Ownership:
+        scope Order = $scope
+        scope Account = 2
+        assert UniqueBuyer: forall a, b: Account => (a != b => no(a.~buyer & b.~buyer))
+        run HasOrder: exists o: Order => some(o.buyer)
+
+ownership!(3)
+
+macro delivery($bound):
+    protocol Posting:
+        role Sender(1):
+            state sent: bool = False
+        role LedgerNode(1):
+            state credits: int[0..2] = 0
+        message Credit()
+        network: async, duplicate
+        max_inflight: 2
+        bound: $bound
+        action Sender.submit(self):
+            when not self.sent
+            self.sent = True
+            send LedgerNode[0]: Credit()
+        action LedgerNode.receive_credit(self) on recv Credit():
+            when self.credits == 0
+            self.credits = self.credits + 1
+        invariant AtMostOnce:
+            forall b in LedgerNode: b.credits <= 1
+        reachable CanPost:
+            exists b in LedgerNode: b.credits == 1
+
+delivery!(4)
+
+def settle() -> bool:
+    held = do_reserve(0)
+    if held == 1:
+        return do_post(held) == 0
+    return False
+
+def main() -> int:
+    order = Order(cents=700, buyer=Account(1))
+    if not settle():
+        return 1
+    ok = run_workflow Settle()
+    print(read_cents(order), ok)
+    return 0

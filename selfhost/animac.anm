@@ -11,8 +11,6 @@
 import std.cli as cli
 import std.fs as fs
 import "./ast.anm" as ast
-import "./lexer.anm" as lex
-import "./parser_ast.anm" as par
 import "./loader.anm" as loader
 import "./sema.anm" as sema
 import "./cgen.anm" as cgen
@@ -21,54 +19,6 @@ import "./petri.anm" as petri
 import "./lts.anm" as lts
 import "./rel.anm" as rel
 import "./dist.anm" as dist
-
-type ModFuel = int[0..64]
-
-entity ModUnit:
-    path: str
-    prog: ast.ProgramArena
-    toks: list[lex.Token]
-
-entity ModCollector:
-    visited: map[str, bool]
-    units: list[ModUnit]
-
-def collect_local_units_with_src(path: str, src: str, mut mc: ModCollector, fuel: ModFuel) -> Result[int, str]:
-    decreases: fuel
-    cp = loader.clean_path(path)
-    if cp in mc.visited:
-        return Ok(0)
-    mc.visited[cp] = True
-    toks = lex.lex_source(src)?
-    prog = par.parse_tokens(toks)?
-    for d in prog.decls:
-        if d.kind == "import":
-            if not loader.is_std_import(d.name):
-                if fuel == 0:
-                    return Err(f"import nesting limit exceeded at {path}")
-                imp_file = loader.resolve_local_import_path(cp, d.name)
-                _r = collect_local_units(imp_file, mut mc, fuel - 1)?
-    mc.units = mc.units.append(ModUnit(path=cp, prog=prog, toks=toks))
-    return Ok(0)
-
-def collect_local_units(path: str, mut mc: ModCollector, fuel: ModFuel) -> Result[int, str]:
-    decreases: fuel
-    cp = loader.clean_path(path)
-    if cp in mc.visited:
-        return Ok(0)
-    mc.visited[cp] = True
-    src = loader.read_module(cp)?
-    toks = lex.lex_source(src)?
-    prog = par.parse_tokens(toks)?
-    for d in prog.decls:
-        if d.kind == "import":
-            if not loader.is_std_import(d.name):
-                if fuel == 0:
-                    return Err(f"import nesting limit exceeded at {path}")
-                imp_file = loader.resolve_local_import_path(cp, d.name)
-                _r = collect_local_units(imp_file, mut mc, fuel - 1)?
-    mc.units = mc.units.append(ModUnit(path=cp, prog=prog, toks=toks))
-    return Ok(0)
 
 def cmd_check(path: str) -> Result[int, str]:
     a = loader.load_file(path)?
@@ -80,11 +30,8 @@ def cmd_check(path: str) -> Result[int, str]:
     print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
     return Ok(0)
 
-def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.SemaInfo) -> Result[int, str]:
-    mc = ModCollector(visited={}, units=[])
-    _c = collect_local_units_with_src(path, entry_src, mut mc, 60)?
-
-    sr = spark.verify_program(a)
+def verify_loaded(path: str, loaded: loader.Loaded) -> Result[int, str]:
+    sr = spark.verify_program(loaded.prog)
     lts_ok = True
     lts_sys = 0
     petri_ok = True
@@ -100,7 +47,7 @@ def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.Sem
     dist_unknown = 0
     err_lines: list[str] = []
 
-    for u in mc.units:
+    for u in loaded.units:
         lr = lts.verify_program(u.prog, u.toks)
         if not lr.ok:
             lts_ok = False
@@ -156,7 +103,7 @@ def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.Sem
     if not all_ok:
         for vc in sr.vcs:
             if vc.status != "PROVED":
-                print(f"  SPARK {vc.status} [{vc.name}]: {vc.reason}")
+                print(f"  SPARK {vc.status} [{vc.name}] {vc.line}:{vc.col}: {vc.reason}")
         for el in err_lines:
             print(el)
         return Err("self-hosted formal verification failed")
@@ -165,46 +112,39 @@ def verify_loaded(path: str, entry_src: str, a: ast.ProgramArena, info: sema.Sem
 
 def cmd_verify(path: str) -> Result[int, str]:
     entry_src = fs.read_text(path)?
-    a = loader.load_source(path, entry_src)?
-    info = sema.check_program(a)
+    loaded = loader.load_units(path, entry_src)?
+    info = sema.check_program(loaded.prog)
     if len(info.errors) > 0:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    return verify_loaded(path, entry_src, a, info)
+    return verify_loaded(path, loaded)
 
-def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
-    a = loader.load_file(in_path)?
-    info = sema.check_program(a)
-    if len(info.errors) > 0:
-        for e in info.errors:
-            print(f"error: {e.msg}")
-        return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    rt_hdr = fs.read_text(runtime_path)?
-    c_src = cgen.emit_c(a, info, rt_hdr)?
-    _w = fs.write_atomic(out_path, c_src)?
-    return Ok(0)
-
-def cmd_verify_and_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
+def cmd_emit_c(in_path: str, out_path: str, runtime_path: str, verify: bool) -> Result[int, str]:
     entry_src = fs.read_text(in_path)?
-    a = loader.load_source(in_path, entry_src)?
-    info = sema.check_program(a)
+    loaded = loader.load_units(in_path, entry_src)?
+    info = sema.check_program(loaded.prog)
     if len(info.errors) > 0:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    _v = verify_loaded(in_path, entry_src, a, info)?
+    check_required = verify
+    for unit in loaded.units:
+        if unit.expanded:
+            check_required = True
+    if check_required:
+        _v = verify_loaded(in_path, loaded)?
     rt_hdr = fs.read_text(runtime_path)?
-    c_src = cgen.emit_c(a, info, rt_hdr)?
+    c_src = cgen.emit_c(loaded.prog, info, rt_hdr)?
     _w = fs.write_atomic(out_path, c_src)?
     return Ok(0)
 
 def main() -> Result[int, str]:
     args = cli.args()
     if len(args) >= 5 and args[1] == "emit-c":
-        return cmd_emit_c(args[2], args[3], args[4])
+        return cmd_emit_c(args[2], args[3], args[4], False)
     if len(args) >= 5 and args[1] == "verify-and-emit-c":
-        return cmd_verify_and_emit_c(args[2], args[3], args[4])
+        return cmd_emit_c(args[2], args[3], args[4], True)
     if len(args) >= 3 and args[1] == "check":
         return cmd_check(args[2])
     if len(args) >= 3 and args[1] == "verify":

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
-	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/pkg"
 	"github.com/xiongnemo/anima/internal/stdlib"
 )
@@ -19,6 +18,7 @@ type loadedModule struct {
 }
 
 type linker struct {
+	features    []string
 	imports     pkg.ImportResolver
 	allowedRoot string // when non-empty, local imports must stay within this directory
 	visiting    map[string]bool
@@ -58,15 +58,24 @@ func LoadSourceConfined(filePath, src, allowedRoot string) (*ast.Program, error)
 }
 
 func loadSourceWithRoot(filePath, src, allowedRoot string) (*ast.Program, error) {
-	prog, err := parser.Parse(filePath, src)
+	return LoadConfigured(filePath, src, allowedRoot, nil)
+}
+
+func LoadConfigured(filePath, src, allowedRoot string, features []string) (*ast.Program, error) {
+	l := &linker{allowedRoot: allowedRoot, features: features}
+	prog, err := l.parse(filePath, src, true)
 	if err != nil {
 		return nil, err
 	}
-	return Link(prog, allowedRoot)
+	return link(prog, allowedRoot, features)
 }
 
 // Link resolves imports in a parsed program. It rewrites the AST in place.
 func Link(prog *ast.Program, allowedRoot string) (*ast.Program, error) {
+	return link(prog, allowedRoot, nil)
+}
+
+func link(prog *ast.Program, allowedRoot string, features []string) (*ast.Program, error) {
 	filePath := prog.File
 	needsLink := false
 	for _, d := range prog.Decls {
@@ -84,6 +93,7 @@ func Link(prog *ast.Program, allowedRoot string) (*ast.Program, error) {
 		absRoot = filepath.Clean(filePath)
 	}
 	l := &linker{
+		features:    features,
 		allowedRoot: allowedRoot,
 		visiting:    map[string]bool{absRoot: true},
 		loaded:      map[string]*loadedModule{},
@@ -259,7 +269,7 @@ func (l *linker) linkProgram(absPath string, prog *ast.Program, isRoot bool) (*l
 			}
 			src = string(raw)
 		}
-		subProg, err := parser.Parse(absTarget, src)
+		subProg, err := l.parse(absTarget, src, true)
 		if err != nil {
 			return nil, fmt.Errorf("in imported module %s: %w", imp.Path, err)
 		}

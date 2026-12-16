@@ -1,0 +1,1142 @@
+##! Token-tree expansion shared by the host VM and the native compiler.
+import std.strings as strings
+import std.bytes as bytes
+
+type Pos = int[0..100_000]
+
+# Quoted literals are indivisible. Newline, indent and dedent are \n, \t and \r.
+entity Word:
+    text: str
+    line: int
+    origin: str
+    col: int
+
+def located(t: str, site: Word) -> Word:
+    return Word(t, site.line, site.origin, site.col)
+
+entity Tree:
+    words: list[Word]
+
+entity Group:
+    args: list[Tree]
+    end: Pos
+
+entity Instruction:
+    subject: str
+    member: str
+    equal: bool
+    literal: str
+    template: list[Word]
+
+entity Rule:
+    name: str
+    params: list[Tree]
+    body: list[Word]
+    inline: bool
+    line: int
+    iterator: str
+    program: list[Instruction]
+
+entity Bindings:
+    vars: map[str, Tree]
+    rest: list[Tree]
+    variadic: str
+
+entity Budget:
+    count: Pos
+    size: int[0..1_000_000]
+    serial: Pos
+
+def word(xs: list[Word], i: int) -> Word:
+    if i >= 0 and i < len(xs):
+        return xs[i]
+    return Word("", 0, "", 0)
+
+def at(xs: list[Word], i: int) -> str:
+    return word(xs, i).text
+
+def cut(xs: list[Word], start: int, stop: int) -> list[Word]:
+    ys: list[Word] = []
+    if start >= 0 and start < stop and stop <= len(xs):
+        for i in start..stop:
+            ys = ys.append(word(xs, i))
+    return ys
+
+def charge(mut b: Budget, w: Word) -> Result[int, str]:
+    n = len(w.text)
+    if b.count >= 8192 or n > 1_000_000 - b.size:
+        return Err(f"line {w.line}: macro expansion budget exceeded {w.origin}")
+    b.count = b.count + 1
+    b.size = b.size + n
+    return Ok(0)
+
+def quote(s: str) -> str:
+    v = strings.join(strings.split(s, "\\"), "\\\\")
+    v = strings.join(strings.split(v, "\""), "\\\"")
+    v = strings.join(strings.split(v, "\n"), "\\n")
+    v = strings.join(strings.split(v, "\r"), "\\r")
+    v = strings.join(strings.split(v, "\t"), "\\t")
+    return "\"" + v + "\""
+
+def ident(s: str) -> bool:
+    data = bytes.from_str(s)
+    for i in 0..data.len():
+        c = data.read_u8(i)
+        if c != 95 and not (c >= 65 and c <= 90) and not (c >= 97 and c <= 122):
+            if i == 0 or c < 48 or c > 57:
+                return False
+    return len(s) > 0
+
+def keyword(s: str) -> bool:
+    for k in ["import", "as", "def", "mut", "if", "elif", "else", "match", "for", "in", "while", "return", "run_workflow", "and", "or", "not", "implies", "True", "False", "None", "with"]:
+        if s == k:
+            return True
+    return False
+
+def reserved(s: str) -> bool:
+    return keyword(s) or s == "macro" or s == "cfg" or s == "ident" or s == "stringify" or s == "line" or s == "file" or s == "quote" or s == "derive"
+
+def render(xs: list[Word]) -> Result[str, str]:
+    pieces: list[str] = []
+    pad = ""
+    prev = ""
+    depth: int[0..64] = 0
+    for w in xs:
+        t = w.text
+        if t == "\t":
+            if depth == 64:
+                return Err("macro indentation limit exceeded")
+            depth = depth + 1
+            pad = pad + "    "
+        elif t == "\r":
+            if depth == 0:
+                return Err("unbalanced macro indentation")
+            depth = depth - 1
+            pad = ""
+            for d in 0..depth:
+                pad = pad + "    "
+        elif t == "\n":
+            pieces = pieces.append(t)
+            prev = ""
+        else:
+            if prev == "":
+                pieces = pieces.append(pad)
+            elif prev != "." and prev != "(" and prev != "[" and prev != "{" and t != "." and t != ")" and t != "]" and t != "}" and t != "," and t != ":" and not ((t == "(" or t == "[") and ident(prev)) and not (prev == "1" and t == "_safe"):
+                pieces = pieces.append(" ")
+            pieces = pieces.append(t)
+            prev = t
+    if depth != 0:
+        return Err("unbalanced macro block")
+    return Ok(strings.join(pieces, ""))
+
+def close(t: str) -> str:
+    if t == "(":
+        return ")"
+    if t == "[":
+        return "]"
+    if t == "{":
+        return "}"
+    if t == "\t":
+        return "\r"
+    return ""
+
+def group(xs: list[Word], start: Pos) -> Result[Group, str]:
+    first = word(xs, start)
+    end = close(first.text)
+    if end == "":
+        return Err(f"line {first.line}: expected macro argument group or block")
+    args: list[Tree] = []
+    stack: list[str] = [end]
+    depth: int[1..64] = 1
+    lo: Pos = start
+    for i in start..len(xs):
+        if i > start and i < 99_999:
+            t = at(xs, i)
+            if close(t) != "":
+                if depth >= 64:
+                    return Err("macro nesting limit exceeded")
+                if depth < len(stack):
+                    stack[depth] = close(t)
+                else:
+                    stack = stack.append(close(t))
+                depth = depth + 1
+            elif t == ")" or t == "]" or t == "}" or t == "\r":
+                if depth > len(stack) or stack[depth - 1] != t:
+                    return Err(f"line {first.line}: mismatched macro delimiter")
+                if depth == 1:
+                    if i > lo + 1:
+                        args = args.append(Tree(cut(xs, lo + 1, i)))
+                    return Ok(Group(args, i))
+                depth = depth - 1
+            elif t == "," and depth == 1 and end != "\r":
+                if i == lo + 1 or len(args) >= 255:
+                    return Err(f"line {first.line}: empty or excessive macro arguments")
+                args = args.append(Tree(cut(xs, lo + 1, i)))
+                lo = i
+    return Err(f"line {first.line}: unterminated macro group")
+
+def arg(args: list[Tree], i: int) -> list[Word]:
+    if i >= 0 and i < len(args):
+        return args[i].words
+    empty: list[Word] = []
+    return empty
+
+entity Pattern:
+    matched: bool
+    params: list[Tree]
+    args: list[Tree]
+
+# A tuple pattern matches one delimited argument, not the rest of the call.
+def destructure(ps: list[Tree], args: list[Tree], checking: bool) -> Result[Pattern, str]:
+    params: list[Tree] = []
+    values: list[Tree] = []
+    for i in 0..len(ps):
+        p = arg(ps, i)
+        if at(p, 0) == "(":
+            parts = group(p, 0)?
+            if offset(parts.end, 1) != len(p) or len(parts.args) == 0:
+                return Err("expected nonempty tuple pattern")
+            for field in parts.args:
+                if at(field.words, 0) == "*" or at(field.words, 2) == "=":
+                    return Err("tuple fields cannot be optional or variadic")
+                params = params.append(field)
+            if not checking:
+                a = arg(args, i)
+                if at(a, 0) != "(":
+                    return Ok(Pattern(False, [], []))
+                row = group(a, 0)?
+                if offset(row.end, 1) != len(a) or len(row.args) != len(parts.args):
+                    return Ok(Pattern(False, [], []))
+                for value in row.args:
+                    values = values.append(value)
+        else:
+            params = params.append(Tree(p))
+            if i < len(args):
+                values = values.append(Tree(arg(args, i)))
+    for j in len(ps)..len(args):
+        values = values.append(Tree(arg(args, j)))
+    return Ok(Pattern(True, params, values))
+
+def matches(rule: Rule, args: list[Tree]) -> bool:
+    for i in 0..len(rule.params):
+        p = arg(rule.params, i)
+        a = arg(args, i)
+        if at(p, 0) == "*":
+            return True
+        if at(p, 0) == "$":
+            if len(a) == 0 and at(p, 2) != "=":
+                return False
+            if at(p, 2) == ":" and at(p, 3) == "ident":
+                if len(a) != 1 or not ident(at(a, 0)) or keyword(at(a, 0)):
+                    return False
+        elif len(a) != 1 or at(a, 0) != at(p, 0):
+            return False
+    return len(args) <= len(rule.params)
+
+def bind(rule: Rule, args: list[Tree], call: Word) -> Result[Bindings, str]:
+    vars: map[str, Tree] = {}
+    rest: list[Tree] = []
+    variadic = ""
+    for i in 0..len(rule.params):
+        p = arg(rule.params, i)
+        a = arg(args, i)
+        if at(p, 0) == "*":
+            variadic = at(p, 2)
+            joined: list[Word] = []
+            for j in i..len(args):
+                tail = arg(args, j)
+                rest = rest.append(Tree(tail))
+                if j > i:
+                    joined = joined.append(located(",", call))
+                for w in tail:
+                    joined = joined.append(w)
+            vars[variadic] = Tree(joined)
+        elif at(p, 0) == "$":
+            name = at(p, 1)
+            if len(a) == 0:
+                for w in cut(p, 3, len(p)):
+                    a = a.append(located(w.text, call))
+            vars[name] = Tree(a)
+    return Ok(Bindings(vars, rest, variadic))
+
+def validate(ps: list[Tree]) -> Result[int, str]:
+    seen: map[str, bool] = {}
+    for i in 0..len(ps):
+        p = arg(ps, i)
+        name = ""
+        if at(p, 0) == "*":
+            if len(p) != 3 or at(p, 1) != "$" or i != len(ps) - 1:
+                return Err("expected final *$args")
+            name = at(p, 2)
+        elif at(p, 0) == "$":
+            name = at(p, 1)
+            if len(p) != 2 and not (len(p) >= 4 and at(p, 2) == "=") and not (len(p) == 4 and at(p, 2) == ":" and (at(p, 3) == "ident" or at(p, 3) == "value")):
+                return Err("expected $name, $name:ident, $name:value or $name=default")
+        elif len(p) != 1:
+            return Err("macro rule literals must be single tokens")
+        if at(p, 0) == "*" or at(p, 0) == "$":
+            if not ident(name) or name in seen:
+                return Err(f"invalid or repeated macro parameter {name}")
+            seen[name] = True
+    return Ok(0)
+
+def boundary(t: str) -> bool:
+    return t == "" or t == "\n" or t == "\t" or t == "\r"
+
+def fresh(serial: Pos, name: str) -> str:
+    return f"__anm_macro_{serial}_{name}"
+
+def previous(xs: list[Word], i: Pos) -> str:
+    return at(xs, i - 1)
+
+def last_index(n: int) -> int:
+    if n > 0 and n <= 100_000:
+        return n - 1
+    return -1
+
+def offset(i: int, n: int[0..8]) -> Pos:
+    if i < 0 or i > 99_990:
+        return 100_000
+    return i + n
+
+def local_binding(xs: list[Word], i: Pos) -> bool:
+    before = previous(xs, i)
+    after = at(xs, offset(i, 1))
+    if not boundary(before):
+        return False
+    if after == ":":
+        for j in i..len(xs):
+            token = at(xs, j)
+            if token == "=":
+                return True
+            if boundary(token):
+                return False
+    return after == "="
+
+# Already lexed names can include Unicode letters, unlike ident! fragments.
+def name_start(c: int) -> bool:
+    return c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 128
+
+def source_name(t: str) -> bool:
+    data = bytes.from_str(t)
+    return data.len() > 0 and name_start(data.read_u8(0))
+
+type StringPos = int[0..1_000_000]
+
+# Fixed linear passes: protect literal @ and doubled backslashes first.
+def unescape(text: str) -> str:
+    v = strings.join(strings.split(text, "@"), "@0")
+    v = strings.join(strings.split(v, "\\\\"), "@1")
+    v = strings.join(strings.split(v, "\\\n"), "")
+    v = strings.join(strings.split(v, "\\n"), "\n")
+    v = strings.join(strings.split(v, "\\r"), "\r")
+    v = strings.join(strings.split(v, "\\t"), "\t")
+    v = strings.join(strings.split(v, "\\"), "")
+    v = strings.join(strings.split(v, "@1"), "\\")
+    return strings.join(strings.split(v, "@0"), "@")
+
+# Even parts are literal spans (including braces), odd parts are expressions.
+def slots(t: str) -> Result[list[str], str]:
+    data = bytes.from_str(t)
+    n = data.len()
+    if n > 1_000_000:
+        return Err("macro string too large")
+    parts: list[str] = []
+    start: int[0..1_000_000] = 0
+    depth: int[0..1_000_000] = 0
+    skip: int[0..1_000_000] = 0
+    for i in 0..n:
+        if i >= skip and i >= 0 and i < n:
+            c = data.read_u8(i)
+            if c == 123:
+                if depth == 0 and i + 1 < n and data.read_u8(i + 1) == 123:
+                    skip = i + 2
+                elif depth == 0 and start <= i:
+                    if len(parts) >= 512:
+                        return Err("macro interpolation budget exceeded")
+                    parts = parts.append(data.slice(start, i + 1).to_str()?)
+                    start = i + 1
+                    depth = 1
+                elif depth < 1_000_000:
+                    depth = depth + 1
+            elif c == 125 and depth > 0:
+                depth = depth - 1
+                if depth == 0 and start <= i:
+                    parts = parts.append(data.slice(start, i).to_str()?)
+                    start = i
+    if start > n or depth != 0:
+        return Err("unclosed macro interpolation")
+    parts = parts.append(data.slice(start, n).to_str()?)
+    return Ok(parts)
+
+def char_at(data: bytes.ByteView, i: int) -> int:
+    if i >= 0 and i < data.len():
+        return data.read_u8(i)
+    return -1
+
+def literal_end(data: bytes.ByteView, pos: StringPos, delimiter: int, width: int[1..3]) -> Result[int, str]:
+    escaped = False
+    for i in pos + width..data.len():
+        if i >= 0 and i < 1_000_000:
+            c = char_at(data, i)
+            if escaped:
+                escaped = False
+            elif c == 92:
+                escaped = True
+            elif c == delimiter:
+                if width == 1:
+                    return Ok(i + 1)
+                if char_at(data, i + 1) == c and char_at(data, i + 2) == c:
+                    if char_at(data, i + 3) != c:
+                        return Ok(i + 3)
+                    if char_at(data, i + 4) != c:
+                        return Ok(i + 4)
+                    return Ok(i + 5)
+    return Err("unterminated string in macro interpolation")
+
+def margin(line: str, tail: bool) -> int:
+    data = bytes.from_str(line)
+    for i in 0..data.len():
+        c = data.read_u8(i)
+        if c != 32 and c != 9:
+            if tail and c == 92 and i < 1_000_000 and i + 1 == data.len():
+                return -1
+            return i
+    return -1
+
+# Match the lexer's common margin before decoding line continuations.
+# Leading/trailing blank lines outside the slots don't affect name resolution.
+def dedent_slots(raw: str) -> Result[str, str]:
+    lines: list[str] = strings.split(raw, "\n")
+    n = len(lines)
+    if n < 2:
+        return Ok(raw)
+    if n > 1_000_000:
+        return Err("too many macro string lines")
+    trim = margin(lines[n - 1], False) == -1
+    minimum = -1
+    for i in 0..n:
+        width = margin(lines[i], trim and i == n - 2)
+        if width >= 0 and (minimum < 0 or width < minimum):
+            minimum = width
+    if minimum <= 0:
+        return Ok(raw)
+    for i in 0..n:
+        line = lines[i]
+        data = bytes.from_str(line)
+        if margin(line, False) < 0:
+            lines[i] = ""
+        elif minimum <= data.len():
+            lines[i] = data.slice(minimum, data.len()).to_str()?
+    return Ok(strings.join(lines, "\n"))
+
+def mentions_local(expr: str, locals: map[str, str], fuel: int[0..64]) -> Result[bool, str]:
+    decreases: fuel
+    data = bytes.from_str(strings.join(strings.split(expr, "\r\n"), "\n") + " ")
+    start = -1
+    field = False
+    candidate = False
+    skip = 0
+    comment = False
+    for i in 0..data.len():
+        if i >= skip and i >= 0 and i <= 1_000_000:
+            c = data.read_u8(i)
+            if comment:
+                comment = c != 10
+            elif name_start(c) or (start >= 0 and c >= 48 and c <= 57):
+                if candidate:
+                    return Ok(True)
+                if start == -1:
+                    start = i
+            else:
+                formatted = False
+                if start >= 0 and start <= i:
+                    name = data.slice(start, i).to_str()?
+                    formatted = name == "f" and (c == 34 or c == 39)
+                    candidate = not formatted and not field and name in locals
+                    start = -1
+                    field = False
+                if c == 35:
+                    comment = True
+                elif c != 32 and c != 9 and c != 10 and c != 13:
+                    following = char_at(data, i + 1)
+                    if candidate and (c != 61 or following == 61 or following == 62):
+                        return Ok(True)
+                    candidate = False
+                    field = c == 46 and not field
+                    if c == 34 or c == 39:
+                        width: int[1..3] = 1
+                        if following == c and char_at(data, i + 2) == c:
+                            width = 3
+                        skip = literal_end(data, i, c, width)?
+                        if formatted:
+                            if fuel == 0 or skip > data.len() or skip < i + width + width:
+                                return Err("invalid nested macro interpolation")
+                            raw = data.slice(i + width, skip - width).to_str()?
+                            if width == 3:
+                                raw = dedent_slots(raw)?
+                            nested: list[str] = slots(unescape(raw))?
+                            for j in 0..len(nested):
+                                if j % 2 == 1 and mentions_local(nested[j], locals, fuel - 1)?:
+                                    return Ok(True)
+    return Ok(candidate)
+
+def interpolate(t: str, locals: map[str, str], site: Word, mut b: Budget) -> Result[str, str]:
+    parts: list[str] = slots(t)?
+    out: list[str] = []
+    for i in 0..len(parts):
+        part = parts[i]
+        if i % 2 == 1:
+            expr = unescape(part)
+            key = strings.trim(expr)
+            if key in locals:
+                part = locals[key]
+                _cost = charge(mut b, located(part, site))?
+            elif mentions_local(expr, locals, 64)?:
+                return Err(f"line {site.line}: bind complex interpolation to a macro local first")
+        out = out.append(part)
+    return Ok(strings.join(out, ""))
+
+def workflow_header(scope: str, xs: list[Word], start: Pos, env: Bindings) -> str:
+    if scope != "fragment" and scope != "workflow" and scope != "fork" and scope != "branch":
+        return ""
+    prefix: list[Word] = []
+    pos = start
+    for i in 0..3:
+        if len(prefix) < 3:
+            key = at(xs, offset(pos, 1))
+            if at(xs, pos) == "$" and key in env.vars:
+                words = env.vars[key].words
+                for j in 0..3:
+                    if j < len(words):
+                        prefix = prefix.append(word(words, j))
+                pos = offset(pos, 2)
+            else:
+                prefix = prefix.append(word(xs, pos))
+                pos = offset(pos, 1)
+    first = at(prefix, 0)
+    second = at(prefix, 1)
+    third = at(prefix, 2)
+    named = source_name(second) and not keyword(second)
+    if first == "workflow" and named:
+        return first
+    if scope == "workflow" or scope == "fragment":
+        if first == "start" and second == "->":
+            return first
+        if first == "choice" and second == ":" and third == "\n":
+            return first
+        if named and (first == "step" or first == "fork" or first == "join" or first == "merge" or first == "choice" or first == "pool"):
+            return first
+    if named and (scope == "fork" or scope == "fragment") and first == "branch":
+        return first
+    if named and (scope == "branch" or scope == "fragment") and (first == "sync" or first == "acquire" or first == "release" or first == "step"):
+        return first
+    return ""
+
+def instantiate(xs: list[Word], env: Bindings, outer: map[str, str], site: Word, mut b: Budget, fuel: int[0..64], loop: str, scope: str) -> Result[list[Word], str]:
+    decreases: fuel
+    if b.serial >= 1024:
+        return Err("macro invocation limit exceeded")
+    b.serial = b.serial + 1
+    serial = b.serial
+    locals: map[str, str] = {}
+    for key in outer.keys():
+        if key in outer:
+            locals[key] = outer[key]
+    if loop != "":
+        locals[loop] = fresh(serial, loop)
+    pending = ""
+    iterator = ""
+    header = ""
+    region = scope
+    out: list[Word] = []
+    skip: Pos = 0
+    for i in 0..len(xs):
+        if i >= skip:
+            if i < 0 or i >= 90_000:
+                return Err("macro template too large")
+            t = at(xs, i)
+            u = at(xs, i + 1)
+            if t == "\r":
+                if region == "branch" and scope == "workflow":
+                    region = "fork"
+                else:
+                    region = scope
+            elif boundary(previous(xs, i)) and not boundary(t):
+                header = workflow_header(region, xs, i, env)
+            elif region == "choice" and previous(xs, i) == "->":
+                header = "target"
+            if t == "each" and u == "$" and at(xs, i + 3) == ":":
+                if fuel == 0 or at(xs, i + 2) != env.variadic or at(xs, i + 4) != "\n" or at(xs, i + 5) != "\t":
+                    return Err("expected each $args: with an indented body")
+                block = group(xs, i + 5)?
+                body = arg(block.args, 0)
+                if block.end >= 99_999:
+                    return Err("macro block too large")
+                skip = offset(block.end, 1)
+                for row in env.rest:
+                    vars: map[str, Tree] = {}
+                    for name in env.vars.keys():
+                        if name in env.vars:
+                            vars[name] = env.vars[name]
+                    vars["item"] = row
+                    if at(row.words, 0) == "(":
+                        cols = group(row.words, 0)?
+                        if offset(cols.end, 1) != len(row.words):
+                            return Err("unexpected tokens after macro table row")
+                        for j in 0..len(cols.args):
+                            vars[f"{j}"] = Tree(arg(cols.args, j))
+                    sub = Bindings(vars, [], "")
+                    emitted = instantiate(body, sub, locals, site, mut b, fuel - 1, "", region)?
+                    for w in emitted:
+                        out = out.append(w)
+            # Workflow nodes share assignments across edges and joins.
+            elif t == "\t" and header != "start" and header != "step" and header != "fork" and header != "branch":
+                if fuel == 0:
+                    return Err("macro nesting limit exceeded")
+                block = group(xs, i)?
+                skip = offset(block.end, 1)
+                begin = located("\t", site)
+                _open = charge(mut b, begin)?
+                out = out.append(begin)
+                nested = instantiate(arg(block.args, 0), env, locals, site, mut b, fuel - 1, iterator, header)?
+                iterator = ""
+                for w in nested:
+                    out = out.append(w)
+                end = located("\r", site)
+                _close = charge(mut b, end)?
+                out = out.append(end)
+            elif t == "$":
+                if not (u in env.vars):
+                    return Err(f"unknown macro parameter ${u}")
+                for w in env.vars[u].words:
+                    _charged = charge(mut b, w)?
+                    out = out.append(w)
+                skip = i + 2
+                if at(xs, skip) == "\n" and len(out) > 0:
+                    last = at(out, last_index(len(out)))
+                    if last == "\n" or last == "\r":
+                        skip = offset(skip, 1)
+            else:
+                if t == "\t":
+                    region = header
+                elif t == "\n" and pending != "":
+                    locals[pending] = fresh(serial, pending)
+                    pending = ""
+                elif previous(xs, i) == "for" and u == "in" and source_name(t):
+                    if b.serial >= 1024:
+                        return Err("macro invocation limit exceeded")
+                    iterator = t
+                    t = fresh(b.serial + 1, t)
+                elif strings.starts_with(t, "f\"") and len(locals) > 0:
+                    t = interpolate(t, locals, site, mut b)?
+                elif header == "" and not (t in locals) and local_binding(xs, i) and source_name(t):
+                    pending = t
+                    t = fresh(serial, t)
+                elif header == "" and t in locals and previous(xs, i) != "." and (u != "=" or boundary(previous(xs, i))):
+                    t = locals[t]
+                generated = located(t, site)
+                _added = charge(mut b, generated)?
+                out = out.append(generated)
+    return Ok(out)
+
+entity Module:
+    rules: list[Rule]
+    code: list[Word]
+
+def eol(xs: list[Word], start: Pos) -> Result[Pos, str]:
+    for i in start..len(xs):
+        if i < 99_999 and at(xs, i) == "\n":
+            return Ok(i)
+    return Err("expected end of line")
+
+# Compile a total subset before executing any rule, including unselected arms.
+# A procedure either returns one tree on every path or visits a finite list
+# once. No untyped expression, dynamic call or host capability enters the IR.
+def instructions(xs: list[Word], names: map[str, bool], inline: bool) -> Result[list[Instruction], str]:
+    ops: list[Instruction] = []
+    skip: Pos = 0
+    complete = False
+    for i in 0..len(xs):
+        if i >= skip:
+            if complete or i >= 90_000 or len(ops) >= 32:
+                return Err("unreachable or excessive macro instructions")
+            subject = ""
+            member = ""
+            equal = True
+            literal = ""
+            pos: Pos = i
+            end: Pos = 0
+            if at(xs, i) == "if":
+                subject = at(xs, i + 1)
+                member = at(xs, i + 3)
+                op = at(xs, i + 4)
+                literal = at(xs, i + 5)
+                if not (subject in names) or at(xs, i + 2) != "." or (member != "text" and member != "name" and member != "kind"):
+                    return Err("expected a Syntax.text, .name or .kind test")
+                if (op != "==" and op != "!=") or not strings.starts_with(literal, "\"") or at(xs, i + 6) != ":" or at(xs, i + 7) != "\n" or at(xs, i + 8) != "\t":
+                    return Err("expected == or != and a string literal")
+                equal = op == "=="
+                arm = group(xs, i + 8)?
+                end = arm.end
+                pos = i + 9
+            template: list[Word] = []
+            if inline:
+                if at(xs, pos) != "return" or at(xs, offset(pos, 1)) != "quote" or at(xs, offset(pos, 2)) != "!" or at(xs, offset(pos, 3)) != "(":
+                    return Err("procedural macro must return quote!(syntax)")
+                expr = group(xs, offset(pos, 3))?
+                if len(expr.args) != 1 or at(xs, offset(expr.end, 1)) != "\n":
+                    return Err("expected one quoted syntax tree")
+                template = arg(expr.args, 0)
+                skip = offset(expr.end, 2)
+                complete = subject == ""
+            else:
+                if at(xs, pos) != "emit" or at(xs, offset(pos, 1)) != ":" or at(xs, offset(pos, 2)) != "\n" or at(xs, offset(pos, 3)) != "\t":
+                    return Err("expected emit: in bounded macro loop")
+                block = group(xs, offset(pos, 3))?
+                template = arg(block.args, 0)
+                skip = offset(block.end, 1)
+            if subject != "":
+                if skip != end:
+                    return Err("expected one instruction per macro branch")
+                skip = offset(end, 1)
+            for j in 0..len(template):
+                if j >= 90_000 or (at(template, j) == "$" and not (at(template, j + 1) in names)):
+                    return Err("unknown syntax binding in procedure")
+            ops = ops.append(Instruction(subject, member, equal, literal, template))
+    if len(ops) == 0 or (inline and not complete):
+        return Err("procedural macro must return on every path")
+    return Ok(ops)
+
+def procedure(name: str, params: list[Tree], body: list[Word], inline: bool, line: int) -> Result[Rule, str]:
+    ps: list[Tree] = []
+    names: map[str, bool] = {}
+    rest = ""
+    for p in params:
+        key = at(p.words, 0)
+        if not ident(key) or key in names or rest != "" or at(p.words, 1) != ":":
+            return Err("invalid procedural macro parameters")
+        if len(p.words) == 3 and at(p.words, 2) == "Syntax":
+            ps = ps.append(Tree([Word("$", line, "", 1), word(p.words, 0)]))
+            names[key] = True
+        elif not inline and len(p.words) == 6 and at(p.words, 2) == "list" and at(p.words, 3) == "[" and at(p.words, 4) == "Syntax" and at(p.words, 5) == "]":
+            rest = key
+            ps = ps.append(Tree([Word("*", line, "", 1), Word("$", line, "", 1), word(p.words, 0)]))
+        else:
+            return Err("procedures accept Syntax and a final list[Syntax] only")
+    it = ""
+    code = body
+    if not inline:
+        it = at(body, 1)
+        if rest == "" or at(body, 0) != "for" or not ident(it) or it in names or it == rest or at(body, 2) != "in" or at(body, 3) != rest or at(body, 4) != ":" or at(body, 5) != "\n" or at(body, 6) != "\t":
+            return Err("expected a bounded for over the Syntax list")
+        loop = group(body, 6)?
+        if offset(loop.end, 1) != len(body):
+            return Err("only the bounded loop is allowed")
+        names[it] = True
+        names["0"] = True
+        names["1"] = True
+        code = arg(loop.args, 0)
+    ops = instructions(code, names, inline)?
+    return Ok(Rule(name, ps, [], inline, line, it, ops))
+
+def collect(xs: list[Word], prefix: str) -> Result[Module, str]:
+    if len(xs) > 4096:
+        return Err("macro input exceeds token budget")
+    for token in xs:
+        if strings.starts_with(token.text, "__anm_macro_"):
+            return Err("reserved macro identifier")
+    rules: list[Rule] = []
+    code: list[Word] = []
+    skip: Pos = 0
+    level: int[0..64] = 0
+    for i in 0..len(xs):
+        if i >= skip:
+            if i >= 90_000:
+                return Err("macro source too large")
+            w = word(xs, i)
+            if w.text == "macro" and level == 0 and boundary(previous(xs, i)) and ident(at(xs, i + 1)):
+                proc = at(xs, i + 1) == "def"
+                start: Pos = i + 1
+                if proc:
+                    start = i + 2
+                base = at(xs, start)
+                name = f"{prefix}{base}"
+                if reserved(base):
+                    return Err(f"line {w.line}: reserved macro name {base}")
+                if not ident(base) or at(xs, offset(start, 1)) != "(" or len(rules) >= 128:
+                    return Err(f"line {w.line}: expected macro signature or too many rules")
+                ps = group(xs, offset(start, 1))?
+                if ps.end > 90_000:
+                    return Err("macro signature too large")
+                tail = ps.end
+                inline = at(xs, offset(tail, 1)) == "="
+                if proc and at(xs, offset(tail, 1)) == "->" and at(xs, offset(tail, 2)) == "Syntax":
+                    tail = offset(tail, 2)
+                    inline = True
+                body: list[Word] = []
+                if inline and not proc:
+                    stop = eol(xs, offset(ps.end, 2))?
+                    if stop >= 99_999:
+                        return Err("macro body too large")
+                    body = cut(xs, offset(ps.end, 2), stop)
+                    skip = offset(stop, 1)
+                elif at(xs, offset(tail, 1)) == ":" and at(xs, offset(tail, 2)) == "\n" and at(xs, offset(tail, 3)) == "\t":
+                    block = group(xs, offset(tail, 3))?
+                    if block.end >= 99_999:
+                        return Err("macro body too large")
+                    body = arg(block.args, 0)
+                    skip = offset(block.end, 1)
+                if len(body) == 0:
+                    return Err(f"line {w.line}: expected macro template")
+                if proc:
+                    compiled = procedure(name, ps.args, body, inline, w.line)?
+                    rules = rules.append(compiled)
+                else:
+                    pattern = destructure(ps.args, [], True)?
+                    _valid = validate(pattern.params)?
+                    rules = rules.append(Rule(name, ps.args, body, inline, w.line, "", []))
+            else:
+                if w.text == "\t":
+                    if level >= 64:
+                        return Err("macro indentation too deep")
+                    level = level + 1
+                elif w.text == "\r":
+                    if level == 0:
+                        return Err("unexpected macro dedent")
+                    level = level - 1
+                code = code.append(w)
+    return Ok(Module(rules, code))
+
+def one(t: str, site: Word) -> list[Word]:
+    return [located(t, site)]
+
+def builtin(name: str, args: list[Tree], site: Word, features: list[str], path: str) -> Result[list[Word], str]:
+    if name == "stringify" and len(args) == 1:
+        s = render(arg(args, 0))?
+        return Ok(one(quote(s), site))
+    if name == "ident" and len(args) > 0:
+        s = ""
+        for part in args:
+            t = at(part.words, 0)
+            if len(part.words) != 1 or len(t) > 255 or len(s) > 255:
+                return Err("expected short identifier components")
+            s = f"{s}{t}"
+        if ident(s) and not keyword(s) and not strings.starts_with(s, "__anm_macro_"):
+            return Ok(one(s, site))
+        return Err("invalid constructed identifier")
+    if name == "cfg" and len(args) == 3 and len(arg(args, 0)) == 1:
+        key = at(arg(args, 0), 0)
+        for feature in features:
+            if key == feature or key == quote(feature):
+                return Ok(arg(args, 1))
+        return Ok(arg(args, 2))
+    if name == "line" and len(args) == 0:
+        return Ok(one(f"{site.line}", site))
+    if name == "file" and len(args) == 0:
+        return Ok(one(quote(path), site))
+    return Err(f"line {site.line}: no matching macro rule for {name}! {site.origin}")
+
+def execute_macro(rule: Rule, bound: Bindings, site: Word, mut b: Budget) -> Result[list[Word], str]:
+    rows = bound.rest
+    if rule.inline:
+        rows = [Tree([])]
+    out: list[Word] = []
+    for row in rows:
+        vars: map[str, Tree] = {}
+        for name in bound.vars.keys():
+            if name in bound.vars:
+                vars[name] = bound.vars[name]
+        if not rule.inline:
+            vars[rule.iterator] = row
+            if at(row.words, 0) == "(":
+                pair = group(row.words, 0)?
+                if offset(pair.end, 1) != len(row.words):
+                    return Err("invalid syntax tuple")
+                for i in 0..len(pair.args):
+                    vars[f"{i}"] = Tree(arg(pair.args, i))
+        for op in rule.program:
+            _step = charge(mut b, site)?
+            key = op.subject
+            take = key == ""
+            if key in vars:
+                xs = vars[key].words
+                if op.member != "text":
+                    if at(xs, 0) != "(":
+                        return Err("expected (name, type) syntax")
+                    field = group(xs, 0)?
+                    if len(field.args) != 2 or offset(field.end, 1) != len(xs):
+                        return Err("expected (name, type) syntax")
+                    if op.member == "kind":
+                        xs = arg(field.args, 1)
+                    else:
+                        xs = arg(field.args, 0)
+                text = render(xs)?
+                take = (quote(text) == op.literal) == op.equal
+            if take:
+                env = Bindings(vars, [], "")
+                emitted = instantiate(op.template, env, {}, site, mut b, 64, "", "fragment")?
+                if rule.inline:
+                    return Ok(emitted)
+                for w in emitted:
+                    out = out.append(w)
+    if rule.inline:
+        return Err("missing procedural macro return")
+    return Ok(out)
+
+def apply_rule(rule: Rule, args: list[Tree], site: Word, mut b: Budget) -> Result[list[Word], str]:
+    bound = bind(rule, args, site)?
+    if len(rule.program) > 0:
+        return execute_macro(rule, bound, site, mut b)
+    vars: map[str, Tree] = {}
+    for key in bound.vars.keys():
+        if key in bound.vars:
+            vars[key] = bound.vars[key]
+    pre: list[Word] = []
+    for p in rule.params:
+        if at(p.words, 2) == ":" and at(p.words, 3) == "value":
+            if rule.inline:
+                return Err("value bindings require a statement macro")
+            name = at(p.words, 1)
+            if name in bound.vars:
+                temp = f"__anm_macro_arg_{b.serial}_{name}"
+                pre = pre.append(located(temp, site))
+                pre = pre.append(located("=", site))
+                for w in bound.vars[name].words:
+                    pre = pre.append(w)
+                pre = pre.append(located("\n", site))
+                vars[name] = Tree(one(temp, site))
+    env = Bindings(vars, bound.rest, bound.variadic)
+    generated = instantiate(rule.body, env, {}, site, mut b, 64, "", "fragment")?
+    for w in generated:
+        pre = pre.append(w)
+    return Ok(pre)
+
+entity Pass:
+    code: list[Word]
+    changed: bool
+
+def preserves_block(rule: Rule) -> bool:
+    p = arg(rule.params, last_index(len(rule.params)))
+    if len(p) != 2 or at(p, 0) != "$":
+        return False
+    name = at(p, 1)
+    used = False
+    depth: int[0..64] = 0
+    for i in 0..len(rule.body):
+        if i >= 90_000 or at(rule.body, i) == "each":
+            return False
+        if at(rule.body, i) == "\t" and depth < 64:
+            depth = depth + 1
+        elif at(rule.body, i) == "\r" and depth > 0:
+            depth = depth - 1
+        if at(rule.body, i) == "$" and at(rule.body, i + 1) == name:
+            if used or depth != 0 or not boundary(previous(rule.body, i)) or at(rule.body, i + 2) != "\n":
+                return False
+            used = True
+    return used
+
+def contract_end(xs: list[Word], start: Pos) -> Result[Pos, str]:
+    pos: Pos = start
+    for i in start..len(xs):
+        if pos == i:
+            t = at(xs, pos)
+            if at(xs, offset(pos, 1)) != ":" or (t != "requires" and t != "ensures" and t != "decreases"):
+                return Ok(pos)
+            stop = eol(xs, pos)?
+            pos = offset(stop, 1)
+    return Err("expected function body")
+
+# Derives receive (Type, (field, type), ...), excluding invariant and method bodies.
+def fields(xs: list[Word], start: Pos, stop: Pos, site: Word) -> Result[list[Word], str]:
+    out: list[Word] = []
+    skip = start
+    for i in start..stop:
+        if i >= skip:
+            if i >= 90_000:
+                return Err("entity too large")
+            if at(xs, i) == "\t":
+                g = group(xs, i)?
+                skip = offset(g.end, 1)
+            else:
+                end = eol(xs, i)?
+                if at(xs, i) != "invariant" and at(xs, i + 1) == ":":
+                    out = out.append(located(",", site))
+                    out = out.append(located("(", site))
+                    out = out.append(word(xs, i))
+                    out = out.append(located(",", site))
+                    for w in cut(xs, i + 2, end):
+                        out = out.append(w)
+                    out = out.append(located(")", site))
+                skip = offset(end, 1)
+    return Ok(out)
+
+entity Decoration:
+    words: list[Word]
+    next: Pos
+
+def decorate(xs: list[Word], i: Pos, mut b: Budget) -> Result[Decoration, str]:
+    site = word(xs, i)
+    name = at(xs, offset(i, 1))
+    qualified = at(xs, offset(i, 2)) == "."
+    arg_start = offset(i, 2)
+    if qualified:
+        if not ident(at(xs, offset(i, 3))):
+            return Err("expected qualified macro name")
+        arg_start = offset(i, 4)
+    params = group(xs, arg_start)?
+    start = offset(params.end, 2)
+    if at(xs, offset(params.end, 1)) != "\n" or not ident(name):
+        return Err(f"line {site.line}: invalid attribute")
+    header = eol(xs, start)?
+    block = group(xs, offset(header, 1))?
+    body = offset(header, 2)
+    target = word(xs, offset(start, 1))
+    out: list[Word] = []
+    if name == "derive" and not qualified:
+        if at(xs, start) != "entity" or len(params.args) == 0:
+            return Err("derive requires an entity and at least one macro")
+        out = cut(xs, start, offset(block.end, 1))
+        rows = fields(xs, body, block.end, site)?
+        for p in params.args:
+            simple = len(p.words) == 1
+            qualified_name = len(p.words) == 3 and at(p.words, 1) == "." and ident(at(p.words, 2))
+            if not (simple or qualified_name) or not ident(at(p.words, 0)):
+                return Err("derive expects macro names")
+            for part in p.words:
+                out = out.append(part)
+            out = out.append(located("!", site))
+            out = out.append(located("(", site))
+            out = out.append(target)
+            for field in rows:
+                _charged = charge(mut b, field)?
+                out = out.append(field)
+            out = out.append(located(")", site))
+            out = out.append(located("\n", site))
+    else:
+        if at(xs, start) != "def":
+            return Err("function attribute requires def")
+        first = contract_end(xs, body)?
+        out = cut(xs, start, first)
+        out = out.append(located(name, site))
+        if qualified:
+            out = out.append(located(".", site))
+            out = out.append(word(xs, offset(i, 3)))
+        out = out.append(located("!", site))
+        out = out.append(located("(", site))
+        out = out.append(target)
+        for a in params.args:
+            out = out.append(located(",", site))
+            for w in a.words:
+                out = out.append(w)
+        out = out.append(located(")", site))
+        out = out.append(located(":", site))
+        out = out.append(located("\n", site))
+        out = out.append(located("\t", site))
+        for tok in cut(xs, first, block.end):
+            out = out.append(tok)
+        out = out.append(located("\r", site))
+        out = out.append(located("\r", site))
+    after = offset(block.end, 1)
+    if after < 0 or after > 100_000:
+        return Err("invalid attribute end")
+    return Ok(Decoration(out, after))
+
+def inline_syntax(xs: list[Word], site: Word) -> Result[int, str]:
+    first = at(xs, 0)
+    tail = at(xs, last_index(len(xs)))
+    if first == "" or first == "return" or first == "if" or first == "else" or first == "while" or first == "for" or first == "def" or first == "import":
+        return Err(f"line {site.line}: incomplete inline syntax ({site.origin})")
+    for op in ["+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "=", "->", "=>", "|>", "and", "or", "not", "implies", "in", "with", ":", ".", ",", "..", "|", "&", "^", "<<", ">>", "!", "$"]:
+        if tail == op or (first == op and op != "-" and op != "not"):
+            return Err(f"line {site.line}: incomplete inline syntax ({site.origin})")
+    return Ok(0)
+
+def expand_pass(xs: list[Word], rules: list[Rule], features: list[str], path: str, mut b: Budget) -> Result[Pass, str]:
+    out: list[Word] = []
+    changed = False
+    skip: Pos = 0
+    for i in 0..len(xs):
+        if i >= skip:
+            if i >= 90_000:
+                return Err("macro expansion too large")
+            w = word(xs, i)
+            name = w.text
+            bang: Pos = i + 1
+            if at(xs, i + 1) == "." and at(xs, i + 3) == "!":
+                name = name + "." + at(xs, i + 2)
+                bang = i + 3
+            if name == "@":
+                attr = decorate(xs, i, mut b)?
+                skip = attr.next
+                changed = True
+                for token in attr.words:
+                    _added = charge(mut b, token)?
+                    out = out.append(token)
+            elif at(xs, bang) == "!" and (at(xs, bang + 1) == "(" or at(xs, bang + 1) == "{"):
+                changed = True
+                g = group(xs, bang + 1)?
+                if g.end > 90_000:
+                    return Err("macro invocation too large")
+                skip = offset(g.end, 1)
+                args = g.args
+                if boundary(previous(xs, i)) and at(xs, skip) == ":" and at(xs, offset(skip, 1)) == "\n" and at(xs, offset(skip, 2)) == "\t":
+                    block = group(xs, offset(skip, 2))?
+                    if block.end >= 99_999:
+                        return Err("macro block too large")
+                    args = args.append(Tree(arg(block.args, 0)))
+                    skip = offset(block.end, 1)
+                found = False
+                emitted: list[Word] = []
+                for candidate in rules:
+                    if not found and candidate.name == name:
+                        pat = destructure(candidate.params, args, False)?
+                        rule = Rule(name, pat.params, candidate.body, candidate.inline, candidate.line, candidate.iterator, candidate.program)
+                        if pat.matched and matches(rule, pat.args):
+                            found = True
+                            note = f"{name}! defined on line {rule.line}"
+                            if w.origin != "" and len(w.origin) < 512:
+                                note = f"{note} via {w.origin}"
+                            site = Word(name, w.line, note, w.col)
+                            if skip != offset(g.end, 1) and not preserves_block(rule):
+                                return Err(f"line {w.line}: {name}! must retain the block exactly once")
+                            if not rule.inline:
+                                if not boundary(previous(xs, i)) or (skip == offset(g.end, 1) and at(xs, skip) != "\n"):
+                                    return Err(f"line {w.line}: block macro must occupy a full line ({site.origin})")
+                                if skip == offset(g.end, 1):
+                                    if skip >= 99_999:
+                                        return Err("macro invocation too large")
+                                    skip = offset(skip, 1)
+                            elif skip != offset(g.end, 1):
+                                return Err("inline macro cannot take a block")
+                            emitted = apply_rule(rule, pat.args, site, mut b)?
+                            if rule.inline:
+                                _whole = inline_syntax(emitted, site)?
+                if not found:
+                    if skip != offset(g.end, 1):
+                        return Err(f"line {w.line}: no block rule for {name}!")
+                    emitted = builtin(name, args, w, features, path)?
+                    if name == "cfg":
+                        _whole_cfg = inline_syntax(emitted, w)?
+                for tok in emitted:
+                    _charged = charge(mut b, tok)?
+                    out = out.append(tok)
+            else:
+                out = out.append(w)
+    return Ok(Pass(out, changed))
+
+def expand(xs: list[Word], imports: list[Rule], features: list[str], path: str) -> Result[list[Word], str]:
+    b = Budget(0, 0, 0)
+    for w in xs:
+        _checked = charge(mut b, w)?
+    m = collect(xs, "")?
+    rules = m.rules
+    for r in imports:
+        rules = rules.append(r)
+    code = m.code
+    for d in 0..32:
+        step = expand_pass(code, rules, features, path, mut b)?
+        code = step.code
+        if not step.changed:
+            return Ok(code)
+    return Err("macro recursion limit exceeded")

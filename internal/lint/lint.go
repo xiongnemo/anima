@@ -7,7 +7,7 @@ import (
 	"unicode"
 
 	"github.com/xiongnemo/anima/internal/ast"
-	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/loader"
 )
 
 // Severity classifies a lint finding.
@@ -30,7 +30,7 @@ type Finding struct {
 
 // AnalyzeSource parses src and runs all Anima lint rules on the resulting AST.
 func AnalyzeSource(filePath, src string) ([]Finding, error) {
-	prog, err := parser.Parse(filePath, src)
+	prog, err := loader.ParseModule(filePath, src)
 	if err != nil {
 		return nil, err
 	}

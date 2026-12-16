@@ -543,3 +543,10 @@ anima version
 Run `anima pkg sync` and commit `anima.lock`. Sync restores pinned Git commits even if a branch or tag moves, adds new dependencies and checks SHA-256 over Anima sources and manifests (including path dependencies). Normal imports only read local files: missing Git pins, changed revisions and checksum mismatches stop the load. Restore the original files or run `anima pkg update` to deliberately refresh **all** pins and local checksums. Never edit the Git cache as a way to update a dependency.
 
 In CI run `anima pkg sync --locked` before `anima test` to populate the cache without changing the lock. Use `anima pkg sync --offline` for a read-only check of a pre-populated cache; it also requires an exact lock and fails if a checkout is missing or at the wrong commit.
+
+## 15. Macros
+
+[Macro syntax and limits](macros.md) · [Try the five-kernel order table in Playground](https://anima.anzupop.com/playground.html#example=macros-orders)
+
+Use `anima expand [--cfg debug] file.anm` to inspect the selected expansion.
+Run `check`, `run` or `build` with the same flags. Expanding is not proof.

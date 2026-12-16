@@ -20,6 +20,7 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -549,6 +550,8 @@ func (vm *VM) dispatchCall(cm CallMeta, args []Value) (Value, error) {
 		}
 		return VOk(VInt(int64(len(content)))), nil
 
+	case "std.cli.target_os":
+		return VStr(runtime.GOOS), nil
 	case "std.cli.args":
 		out := make([]Value, len(vm.opts.Args))
 		for i, a := range vm.opts.Args {

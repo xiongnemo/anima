@@ -534,6 +534,8 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
             return "bool"
         return "any"
     if mod_path == "std.cli":
+        if fn_name == "target_os":
+            return "str"
         if fn_name == "args":
             return "list[str]"
         if fn_name == "env_get":

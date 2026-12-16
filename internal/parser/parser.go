@@ -16,6 +16,11 @@ func Parse(file, src string) (*ast.Program, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseTokens(file, toks)
+}
+
+// ParseTokens accepts a complete lexer stream, including its EOF marker.
+func ParseTokens(file string, toks []lexer.Token) (*ast.Program, error) {
 	p := &Parser{file: file, toks: toks}
 	return p.parseProgram()
 }
@@ -2812,6 +2817,10 @@ func (p *Parser) parseFStr(t lexer.Token) (ast.Expr, error) {
 			subExpr, err := subP.parseExpr()
 			if err != nil {
 				return nil, err
+			}
+			subP.skipNewlines()
+			if !subP.at(lexer.TokEOF) {
+				return nil, p.errAt(t, "unexpected tokens in f-string expression")
 			}
 			parts = append(parts, ast.FStrPart{IsExpr: true, Expr: subExpr})
 			i = j

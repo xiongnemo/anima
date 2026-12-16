@@ -39,7 +39,7 @@ func TestSelfHostBootstrapFixedPointAndParity(t *testing.T) {
 	animacSrc := filepath.Join("..", "selfhost", "animac.anm")
 	runtimeHdr := filepath.Join("..", "internal", "native", "anima_runtime.h")
 
-	// Stage 0 (Go) -> Stage 1 (verifies all 7 self-hosted modules with all 3 formal kernels, then builds native Stage 1).
+	// Stage 0 (Go) verifies the self-hosted modules, then builds native Stage 1.
 	stage1Bin := filepath.Join(tmpDir, "animac-stage1"+ext)
 	cmdS1 := exec.Command(animaBin, "build", "-o", stage1Bin, animacSrc)
 	if out, err := cmdS1.CombinedOutput(); err != nil {
@@ -130,6 +130,7 @@ def main() -> int:
 		{"examples/single_lane_bridge.anm", filepath.Join("..", "examples", "single_lane_bridge.anm"), true},
 		{"examples/alloy_filesystem.anm", filepath.Join("..", "examples", "alloy_filesystem.anm"), true},
 		{"examples/orders_check.anm", filepath.Join("..", "examples", "orders_check.anm"), true},
+		{"selfhost/macros.anm", filepath.Join("..", "selfhost", "macros.anm"), true},
 		{"stage2_pos_2pc.anm", pos2PC, true},
 		{"tests/bugs/rel_filesystem_cycle.anm", filepath.Join("..", "tests", "bugs", "rel_filesystem_cycle.anm"), false},
 		{"tests/bugs/dist_2pc_unilateral_commit.anm", filepath.Join("..", "tests", "bugs", "dist_2pc_unilateral_commit.anm"), false},
@@ -148,6 +149,44 @@ def main() -> int:
 	}
 
 	samples := map[string]string{"collections": collectionsSource, "context": contextSource}
+	orders, err := os.ReadFile("../examples/macros/orders.anm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples["macro_orders"] = string(orders)
+	samples["macro_derives"] = macroDerives
+	samples["macro_procedure"] = macroProcedure
+	samples["macro_workflow"] = macroWorkflow
+	samples["macro_interpolation"] = `macro show():
+    x = "private"
+    print(f"{'''it's''' + other + '''I'm'''} {f'x {other}'} {x}")
+def main() -> int:
+    x = "caller"
+    other = "safe"
+    show!()
+    return 0
+`
+	if err := os.WriteFile(filepath.Join(tmpDir, "macrolib.anm"), []byte("macro choose(answer) = cfg!(broken, 0, 2)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	samples["macro_import"] = `import macro "./macrolib.anm" as lib
+def main() -> int:
+    print(10 / lib.choose!(answer))
+    return 0
+`
+	for _, cmd := range []string{"emit-c", "verify-and-emit-c"} {
+		path := filepath.Join(tmpDir, "reject_macro.anm")
+		if err := os.WriteFile(path, []byte(samples["macro_import"]), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command(stage2Bin, cmd, path, path+".c", runtimeHdr, "--cfg=broken").CombinedOutput()
+		if err == nil || !bytes.Contains(out, []byte("div_zero")) {
+			t.Fatalf("Stage 2 %s failed to reject configured division by zero: %s", cmd, out)
+		}
+		if _, err := os.Stat(path + ".c"); !os.IsNotExist(err) {
+			t.Fatalf("wrote unverified C: %v", err)
+		}
+	}
 	samples["csv_stages"] = csvShadowSource
 	samples["string_order"] = `import std.sort as s
 def main() -> int:

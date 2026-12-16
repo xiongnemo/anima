@@ -14,7 +14,6 @@ import (
 	"github.com/xiongnemo/anima/internal/docgen"
 	"github.com/xiongnemo/anima/internal/lint"
 	"github.com/xiongnemo/anima/internal/loader"
-	"github.com/xiongnemo/anima/internal/parser"
 	"github.com/xiongnemo/anima/internal/sema"
 	"github.com/xiongnemo/anima/internal/stdlib"
 	"github.com/xiongnemo/anima/internal/verify/dist"
@@ -140,7 +139,7 @@ func analyzeDocument(uri, text string, prev *docSnapshot) *docSnapshot {
 	}
 
 	// Always parse raw AST first so symbols/hover/definition/outline work even if loader/sema fails.
-	rawProg, parseErr := parser.Parse(filePath, text)
+	rawProg, parseErr := loader.ParseModule(filePath, text)
 	if rawProg != nil {
 		snap.Program = rawProg
 		indexProgramSymbols(snap, rawProg, uri, filePath)
@@ -655,7 +654,7 @@ func (s *Server) importedSymbols(imp importEntry) *docSnapshot {
 }
 
 func sourceSymbols(targetFS, uri, src string) *docSnapshot {
-	prog, err := parser.Parse(targetFS, src)
+	prog, err := loader.ParseModule(targetFS, src)
 	if prog == nil && err != nil {
 		return nil
 	}

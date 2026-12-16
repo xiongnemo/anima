@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/xiongnemo/anima/internal/ast"
 	"github.com/xiongnemo/anima/internal/lexer"
-	"github.com/xiongnemo/anima/internal/parser"
+	"github.com/xiongnemo/anima/internal/loader"
 )
 
 // Format formats valid Anima source code into canonical style while preserving
@@ -21,10 +22,18 @@ import (
 //   - Safety guarantee: the formatted result is re-parsed and verified to preserve the exact
 //     non-whitespace token sequence of the input.
 func Format(file, src string) (string, error) {
+	return format(file, src, loader.ParseModule)
+}
+
+func FormatSingle(file, src string) (string, error) {
+	return format(file, src, loader.ParseSingle)
+}
+
+func format(file, src string, parse func(string, string) (*ast.Program, error)) (string, error) {
 	if strings.TrimSpace(src) == "" {
 		return "", nil
 	}
-	if _, err := parser.Parse(file, src); err != nil {
+	if _, err := parse(file, src); err != nil {
 		return "", fmt.Errorf("cannot format invalid Anima source: %w", err)
 	}
 	origToks, err := lexer.Lex(file, src)
@@ -134,7 +143,7 @@ func Format(file, src string) (string, error) {
 	result := strings.Join(outLines, "\n") + "\n"
 
 	// Safety check: re-parse and verify token stream equivalence.
-	if _, err := parser.Parse(file, result); err != nil {
+	if _, err := parse(file, result); err != nil {
 		return "", fmt.Errorf("internal formatter error (re-parse failed): %w", err)
 	}
 	newToks, err := lexer.Lex(file, result)

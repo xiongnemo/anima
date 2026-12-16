@@ -50,6 +50,7 @@
         <li><a href="#protocols">12. Distributed protocols (BMC)</a></li>
         <li><a href="#stdlib">13. Standard library</a></li>
         <li><a href="#cli">14. CLI, LSP &amp; diagnostics</a></li>
+        <li><a href="#macros">15. Macros</a></li>
       </ul>
     </aside>
 
@@ -403,6 +404,22 @@ anima version</code></pre>
           <li><strong>Native compilation:</strong> <code>anima build</code> auto-detects <code>gcc</code>, <code>clang</code>, or MSVC <code>cl.exe</code> (override with <code>ANIMA_CC</code>).</li>
           <li><strong>Editor integration:</strong> <code>anima lsp</code> powers the universal VS Code / VS Code Insiders / Cursor <code>.vsix</code> extension published with every GitHub Release.</li>
         </ul>
+      </section>
+      <section id="macros" class="section-block">
+        <h2>15. Macros</h2>
+        <p>A template takes syntax, not a precomputed value. Here <code>stringify!</code> prints the expression and a private temporary evaluates it once. The caller's <code>tmp</code> stays 3.</p>
+<pre data-pg-example="reference-macros-en"><code class="language-anima">macro trace($x):
+    tmp = $x
+    print(stringify!($x), "=", tmp)
+
+def main() -&gt; int:
+    tmp = 3
+    trace!(tmp + 4)
+    print(tmp)
+    return 0</code></pre>
+        <p>Inspect the result with <code>anima expand file.anm</code>. Use the same <code>--cfg debug</code> before the file with expand, check, run and build. Each configuration is checked independently.</p>
+        <p><a href="./playground.html#example=macros-orders">Try the five-kernel order table</a>. A rule generates both a monitor and checked transitions. A bounded procedure selects integer fields for <code>@derive</code>. Change <code>return $2</code> to <code>return $1</code>: the generated contract fails and execution stops.</p>
+        <p>Procedures only inspect syntax and emit trees, without file, process or network access. <a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">Rules, attributes and limits</a>.</p>
       </section>
     </main>
   </div>
