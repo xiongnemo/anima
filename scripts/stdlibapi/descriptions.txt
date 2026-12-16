@@ -1,0 +1,279 @@
+# Module rows start with @. Names sharing a description are space-separated.
+# Names | English | 简体中文
+@prelude|Built-ins available without an import|无需导入的内置类型、函数和方法
+int|Signed integer. A refinement restricts its value to an inclusive interval.|有符号整数。精化范围包含上下界。
+bool|Boolean value, either True or False.|布尔类型，取值为 True 或 False。
+void|The return type of a procedure that yields no value.|不产生返回值的过程所用的返回类型。
+list|An ordered collection of values of type T. Indices start at zero.|按顺序存放类型为 T 的元素，下标从零开始。
+map|Associate keys of type K with values of type V. Prove a key exists before indexing.|将 K 类型的键映射到 V 类型的值。读取前须证明键存在。
+Option|A value that may be absent. Match Some or None.|可缺省的值，用 Some 和 None 匹配。
+Result|A success value or an error. Match Ok or Err.|成功值或错误，用 Ok 和 Err 匹配。
+byte|An unsigned eight-bit value.|无符号八位整数。
+None|An absent value. Write None without parentheses.|表示没有值，直接写 None，不加括号。
+Some|Wrap a present value.|包装一个存在的值。
+Ok|Construct a successful result.|构造成功结果。
+Err|Construct a failed result with an error payload.|构造携带错误值的失败结果。
+abs|Return the absolute value. The result must fit in an int.|取绝对值，结果必须能用 int 表示。
+min|Return the smaller integer.|返回较小的整数。
+max|Return the larger integer.|返回较大的整数。
+len|Count list elements, map entries or string bytes.|返回列表元素数、映射条目数或字符串字节数。
+print|Write values separated by spaces and end with a newline.|向标准输出写入多个值，用空格分隔，末尾换行。
+assert|Require a true condition, with an optional failure message.|断言条件成立，可附带失败信息。
+str|The string type contains no NUL bytes. As a function, convert a value to text.|字符串类型，不含 NUL 字节。用作函数时将值转换为文本。
+to_str|Convert a value to its text representation.|把值转换为文本表示。
+list.append|Return a new list with the item at the end. Keep the result.|返回末尾追加元素的新列表，使用时要接收返回值。
+list.len|Count elements, not capacity.|返回元素个数，而不是容量。
+str.len|Count bytes, not Unicode scalar values. For the latter use std.utf8.count.|返回字节数；要统计 Unicode 标量值请用 std.utf8.count。
+map.keys|Return a sorted snapshot of string, integer or boolean keys.|按序返回字符串、整数或布尔键的快照。
+map.delete|Remove a key in place. Return False if it was absent.|原地删除键，不存在时返回 False。
+
+@fp|List pipelines, Option and Result combinators|列表管道、Option 和 Result 组合子
+map|Transform each element in order.|按原顺序变换每个元素。
+filter|Keep elements that satisfy the predicate.|保留满足条件的元素。
+flat_map|Concatenate the lists returned by the callback in order.|把回调返回的各个列表按顺序合并。
+fold|Starting with init, pass the accumulator and each item to f.|以 init 为初值，依次把累积值和当前元素传给 f。
+sum|Add the integers. An empty list gives zero.|对整数求和，空列表返回零。
+take|Keep at most the first n items. A nonpositive n gives an empty list.|最多取前 n 项；n 非正时返回空列表。
+drop|Skip the first n items. A nonpositive n skips none.|跳过前 n 项；n 非正时不跳过。
+find|Return the first matching item wrapped in Some, or None.|返回首个匹配元素的 Some 包装，无匹配则返回 None。
+any|Test whether at least one element matches. False for an empty list.|至少有一项满足条件时为真，空列表返回 False。
+all|Test whether every element matches. True for an empty list.|判断是否全部满足条件，空列表返回 True。
+filter_ok|Collect the contents of Ok or Some, discarding Err or None.|收集 Ok 或 Some 的内容，跳过 Err 或 None。
+unwrap_or|Return the value inside Some or Ok, otherwise the fallback.|取出 Some 或 Ok 中的值，失败或缺省时返回备用值。
+and_then|Apply f only to Some or Ok. Propagate None or Err unchanged.|仅对 Some 或 Ok 的内容调用 f，原样传递 None 或 Err。
+
+@strings|String operations and checked integer parsing|字符串处理和整数解析
+split|Keep empty fields. An empty separator leaves the input as one field.|保留空字段；分隔符为空时返回仅含原文的列表。
+join|Insert sep between adjacent parts.|用 sep 连接各段，首尾不加分隔符。
+trim|Strip ASCII whitespace from both ends.|移除两端的 ASCII 空白字符。
+starts_with|Test for a literal prefix.|检查是否以指定前缀开头。
+ends_with|Test for a literal suffix.|检查是否以指定后缀结尾。
+contains|Test for a literal substring, not a pattern.|查找字面子串，不按正则表达式解释。
+lower_ascii|Convert A–Z to a–z and keep all other bytes.|把 A–Z 转成 a–z，其他字节不变。
+upper_ascii|Convert a–z to A–Z and keep all other bytes.|把 a–z 转成 A–Z，其他字节不变。
+parse_int|Parse signed decimal ASCII digits. Reject whitespace and 64-bit overflow.|解析可带正负号的 ASCII 十进制整数，拒绝空白和 64 位溢出。
+
+@utf8|Strict UTF-8 decoding and scalar counts|严格 UTF-8 解码和标量计数
+decode|Decode bytes without replacement. Invalid UTF-8 or NUL returns Err.|严格解码字节，非法 UTF-8 或 NUL 返回 Err，不使用替换字符。
+count|Count Unicode scalar values, not bytes or grapheme clusters. Invalid UTF-8 returns Err.|统计 Unicode 标量值，不是字节或字素簇；非法 UTF-8 返回 Err。
+
+@bytes|Immutable byte views and big-endian integers|不可变字节视图与大端整数
+ByteView|Immutable binary data. Offsets are zero-based byte positions.|不可变二进制数据，字节偏移从零开始。
+from_str|View the bytes of a string.|取字符串的字节序列。
+from_hex|Decode hexadecimal pairs. Malformed hex gives an empty view.|按每两位十六进制数解码一个字节，格式错误返回空视图。
+random|Request n random bytes from the system.|从系统随机源获取 n 个字节。
+u8|Encode one unsigned byte.|把无符号整数编码为单字节。
+u16_be|Encode an unsigned integer as two bytes, high byte first.|把无符号整数编码为两个字节，高位在前。
+u32_be|Encode an unsigned integer as four bytes, high byte first.|把无符号整数编码为四个字节，高位在前。
+ByteView.len|Return the number of bytes in this view.|返回视图的字节数。
+ByteView.concat|Return this view followed by other.|在当前字节序列后拼接另一个视图并返回新视图。
+ByteView.read_u8|Read one byte. Prove 0 ≤ offset < len().|读取一个字节，需证明 0 ≤ offset < len()。
+ByteView.read_u16_be|Read two bytes as a big-endian integer. Prove offset ≥ 0 and offset + 2 ≤ len().|按大端读取两字节，需证明 offset ≥ 0 且 offset + 2 ≤ len()。
+ByteView.read_u32_be|Read four bytes as a big-endian integer. Prove offset ≥ 0 and offset + 4 ≤ len().|按大端读取四字节，需证明 offset ≥ 0 且 offset + 4 ≤ len()。
+ByteView.slice|Take the half-open interval [lo, hi). Prove 0 ≤ lo ≤ hi ≤ len().|截取左闭右开的 [lo, hi)，需证明 0 ≤ lo ≤ hi ≤ len()。
+ByteView.to_hex|Encode each byte as two lowercase hexadecimal digits.|把每个字节编码为两位小写十六进制数。
+ByteView.to_str|Decode as UTF-8, rejecting invalid sequences and NUL.|解码 UTF-8，拒绝非法序列和 NUL。
+
+@regex|Bounded, leftmost-longest UTF-8 regular expressions|有预算限制的 UTF-8 正则表达式，采用最左最长匹配
+fullmatch|Test the entire text. Invalid patterns and exhausted budgets return Err.|匹配整个文本；模式非法或预算耗尽返回 Err。
+is_match|Test whether a substring matches.|判断是否存在匹配的子串。
+search|Return the longest match at the earliest position, or Ok(None).|返回最早位置的最长匹配，无匹配则返回 Ok(None)。
+find_all|Return at most limit non-overlapping matches in order. After an empty match advance one code point.|按顺序返回最多 limit 个不重叠匹配；空匹配后前进一个码点。
+
+@sort|Sorted copies of lists|列表排序，不修改原列表
+ints|Sort numerically in ascending order, retaining duplicates.|按数值升序排序，保留重复项。
+strings|Sort in ascending byte order, retaining duplicates.|按字节升序排序，保留重复项。
+
+@set|String and integer sets|字符串集合与整数集合
+StringSet IntSet|A set backed by a map. Use the module functions to update it.|以映射存储的集合，通过模块函数增删元素。
+strings ints|Build a set, discarding duplicates.|从列表构造集合，自动去重。
+add add_int|Insert x in place. Return True only for a new element.|原地插入 x，仅新增元素时返回 True。
+remove remove_int|Remove x in place. Return True only if the set changed.|原地删除 x，实际删除了元素才返回 True。
+contains contains_int|Test membership without changing the set.|检查元素是否存在，不修改集合。
+items items_int|Return a sorted snapshot of the elements.|返回按升序排列的元素快照。
+union union_int|Return a new set containing elements from either input.|返回两个集合的并集，不修改输入。
+intersection intersection_int|Return a new set of elements common to both inputs.|返回两个集合的交集，不修改输入。
+difference difference_int|Return a new set of elements in a but not b.|返回在 a 中但不在 b 中的元素组成的新集合。
+
+@deque|Double-ended queues with a fixed capacity|固定容量的双端队列
+Slot|An index into the ring buffer. One slot is reserved.|环形缓冲区索引，预留一个槽位区分满和空。
+StringDeque IntDeque|A ring buffer holding at most 65,535 items.|最多容纳 65,535 个元素的环形缓冲区。
+strings ints|Create an empty deque.|创建空双端队列。
+size size_int|Return the current number of items.|返回当前元素个数。
+push_front push_front_int|Insert at the front. If full, return False without modifying the deque.|从队首插入，队满时返回 False 且不修改队列。
+push_back push_back_int|Insert at the back. If full, return False without modifying the deque.|从队尾插入，队满时返回 False 且不修改队列。
+pop_front pop_front_int|Remove and return the front item, or None if empty.|取出并移除队首元素，队空时返回 None。
+pop_back pop_back_int|Remove and return the back item, or None if empty.|取出并移除队尾元素，队空时返回 None。
+
+@decimal|Exact fixed-point amounts and explicit rounding|精确定点金额与显式舍入
+Decimal|Signed 64-bit units divided by 10 raised to scale. Valid scales are 0 through 18.|有符号 64 位整数 units 除以 10 的 scale 次方，scale 取 0 至 18。
+parse|Parse decimal text exactly. Pad missing digits and reject excess fractional digits.|精确解析十进制文本，小数位不足补零，超出则拒绝。
+format|Print exactly scale fractional digits. At scale zero omit the point.|严格按 scale 位小数格式化，零位时省略小数点。
+add|Add values of equal scale. A mismatch or overflow returns Err.|同尺度相加，尺度不同或溢出返回 Err。
+subtract|Subtract right from left. Unequal scales or overflow return Err.|左值减右值，尺度不同或溢出返回 Err。
+rescale|Change scale using exact, truncate, floor, ceiling, half_even or half_up.|调整小数位数，模式为 exact、truncate、floor、ceiling、half_even 或 half_up。
+
+@json|JSON encoding and entity validation|JSON 编码与实体校验
+encode|Sort object keys. Some(x) becomes x and None becomes null.|按键排序输出对象；Some(x) 编码为 x，None 编码为 null。
+decode|Supply an entity to check fields, ranges, multiplicities and invariants. Without a type argument the payload has no statically known type. Numbers must fit a signed 64-bit integer.|指定实体时校验字段、范围、关系重数和不变式。省略类型参数时，返回的载荷没有静态已知类型。数字须为有符号 64 位整数。
+
+@csv|Rectangular CSV tables with quoted multiline fields|支持带引号多行字段的矩形 CSV 表
+read|Parse a complete table with LF or CRLF endings. Errors count logical records from one.|解析以 LF 或 CRLF 分行的整表，错误位置按逻辑记录从 1 计数。
+write|Escape quotes and terminate each row with CRLF. Reject inconsistent widths.|转义引号，每行以 CRLF 结束；各行列数不一致则拒绝。
+
+@toml|TOML tables, scalars and flat arrays|TOML 表、标量与一维数组
+Document|Parsed configuration with original source. The internal _Value entries are accessed via get_* functions.|保留原文的配置文档。_Value 是内部表示，请通过 get_* 函数读取。
+parse|Read the entire configuration. Malformed input and duplicate keys return Err.|解析完整配置，格式错误或键重复返回 Err。
+dumps|Return the original source including whitespace and comments.|返回包含空白和注释的原文。
+has|Check whether the qualified key names a scalar or array.|检查完整键路径是否对应标量或数组。
+has_table|Check for a table, including an implicit parent.|检查表是否存在，包括隐式父表。
+get_str get_int get_bool|Read a scalar by qualified path. Missing keys and type mismatches return Err.|按完整路径读取标量，键不存在或类型不匹配返回 Err。
+get_strings get_ints get_bools|Read an array by qualified path. Missing keys and type mismatches return Err.|按完整路径读取数组，键不存在或类型不匹配返回 Err。
+
+@compress|Raw LZ4 blocks, not frames|原始 LZ4 块，不含帧格式
+lz4_compress|Compress an independent block of up to 16 MiB, without a frame or checksum.|压缩最多 16 MiB 的独立数据块，不含帧头或校验和。
+lz4_decompress|Reject malformed blocks or output exceeding max_bytes before allocating the output buffer.|分配输出缓冲区前检查块格式和解压上限，格式错误或超限返回 Err。
+
+@crypto|SHA-256, HMAC and string comparison|SHA-256、HMAC 与字符串比较
+sha256|Return the SHA-256 digest as lowercase hexadecimal text.|以小写十六进制文本返回 SHA-256 摘要。
+hmac_sha256|Return the HMAC-SHA-256 tag as lowercase hexadecimal text.|以小写十六进制文本返回 HMAC-SHA-256 标签。
+constant_time_eq|Compare equal-length strings in constant time. Different lengths are distinguishable.|对等长字符串作恒定时间比较，不隐藏长度差异。
+
+@cli|Process arguments and environment|进程参数和环境变量
+args|Return the program path followed by its arguments.|返回程序路径和随后的命令行参数。
+env_get|Read an environment variable. An unset name gives None.|读取环境变量，未设置时返回 None。
+target_os|Return the operating system name of the target.|返回目标操作系统名称。
+parse_int|Parse a signed decimal integer. Reject whitespace and 64-bit overflow.|解析有符号十进制整数，拒绝空白和 64 位溢出。
+
+@argparse|Command-line options, positional arguments and help|命令行选项、位置参数和帮助
+Spec|One argument declaration. Omit dashes from names; use an empty short alias to disable it.|单条参数声明，名字不带短横线；短别名留空表示禁用。
+Args|Parsed arguments. If help is nonempty, display it before reading values.|解析结果。help 非空时应显示帮助，不再读取其他值。
+flag|Declare a switch that is off by default.|声明默认关闭的开关。
+option|Declare a string option with a default.|声明有默认值的字符串选项。
+integer|Declare a signed decimal option with a default.|声明有默认值的有符号十进制整数选项。
+required|Declare a mandatory string option.|声明必填字符串选项。
+positional|Require a positional string in declaration order.|按声明顺序接收一个必填位置参数。
+remaining|Collect zero or more trailing arguments in args.rest.|把余下的零个或多个位置参数收集到 args.rest。
+usage|Render help without reading process arguments.|生成帮助文本，不读取进程参数。
+parse|Read the current command line, skipping the program path. Never exits or prints.|读取当前命令行并跳过程序路径，不打印也不退出进程。
+parse_args|Parse an explicit list without the program path. Use -- to end option parsing.|解析不含程序路径的参数列表，用 -- 结束选项解析。
+has|Test whether the caller supplied this argument explicitly.|判断用户是否显式提供此参数，而不是使用默认值。
+text|Read a string option or positional. An unknown key gives an empty string.|读取字符串或位置参数，键不存在时返回空字符串。
+number|Read an integer option. An unknown key gives zero.|读取整数选项，键不存在时返回零。
+
+@io|Terminal input, stdout and stderr|终端输入、标准输出和标准错误
+read_line|Read a line without the terminator. End of input returns Err.|读取一行，去掉行尾换行符；输入结束返回 Err。
+prompt|Write a prompt, then read a line with the same rules as read_line.|先输出提示，再按 read_line 的规则读取一行。
+write|Write to standard output without adding a newline.|写入标准输出，不追加换行。
+write_err|Write to standard error without adding a newline.|写入标准错误，不追加换行。
+
+@log|Structured JSON logging to stderr|向标准错误写入结构化 JSON 日志
+Record|Application fields are nested so they cannot replace the level or message.|业务字段放在独立的 fields 中，不会覆盖级别或消息。
+format|Return one JSON object without writing it.|格式化为一个 JSON 对象，不写入输出流。
+write|Write one JSON line to stderr with the supplied level.|按指定级别向标准错误写一行 JSON。
+info warn error|Write one JSON line to stderr using the function name as the level.|以函数名为日志级别，向标准错误写一行 JSON。
+
+@fs|Text files, binary streams and directories|文本文件、二进制流与目录
+File|Owned handle. Close it on every path after a successful open.|有所有权的文件句柄。打开成功后须在每条路径上关闭。
+FileError|Match the variants by name and path. Text APIs and open use str errors instead.|按变体名与路径匹配。文本接口及 open 的错误类型仍是 str。
+FileEnd|No bytes remain for the next chunk.|分块读取时已到文件末尾。
+FileMissing|The specified path was not found.|指定的路径不存在。
+FileDenied|Access to this path was denied.|访问指定路径时权限不足。
+FileLimit|The file exceeds the requested size limit.|文件超过指定大小上限。
+FileIO|Other file I/O failure.|其他文件读写错误。
+open|Open for reading by default (r), overwrite (w) or append (a).|默认以 r 读取，w 覆盖写入，a 追加写入。
+read_text|Read the complete file as text, rejecting embedded NUL.|读取整个文本文件，拒绝内嵌 NUL。
+read_bytes|Read a whole file, possibly empty. Oversized files return FileLimit, never a prefix.|读取整个文件，允许空文件；超限返回 FileLimit，不返回截断前缀。
+write_atomic write_bytes_atomic|Write a temporary file beside the target, then replace the target. Return the byte count.|在目标旁写临时文件，再替换目标，返回写入的字节数。
+mkdir|Create one directory. Success gives Ok(0).|创建单层目录，成功返回 Ok(0)。
+read_dir|Return entry names in byte order, without the parent path.|按字节顺序返回目录中的名称，不含父路径。
+File.read_text|Read the remaining text from the current position.|从当前位置读取剩余文本。
+File.read_bytes|Read one nonempty chunk of at most max_bytes. At EOF return Err(FileEnd(path)).|读取不超过 max_bytes 的非空数据块，文件末尾返回 Err(FileEnd(path))。
+File.write_text File.write_bytes|Write at the current position and return the byte count.|从当前位置写入，返回写入的字节数。
+File.sync|Request a filesystem sync. Success gives Ok(0).|请求文件系统同步，成功返回 Ok(0)。
+File.close|Close the file. The handle cannot be reused.|关闭文件，句柄不可再用。
+
+@path|Lexical slash paths, without filesystem access|斜杠路径运算，不访问文件系统
+join|Join two nonempty parts with one slash. An empty part leaves the other unchanged.|两段非空时用一个斜杠连接；一段为空时原样返回另一段。
+base|Return the last component, ignoring trailing slashes.|忽略末尾斜杠，取最后一段名称。
+dir|Return the parent path, or a dot for a bare filename.|返回父路径；只有文件名时返回单个点。
+ext|Return the final extension including the dot. A leading dot alone does not start an extension.|返回含点号的最后一个扩展名，不把文件名开头的点单独视为扩展名。
+
+@time|Wall clock, elapsed time and sleep|系统时间、单调时钟与休眠
+now_ms|Return Unix time in milliseconds. The wall clock may jump.|返回 Unix 毫秒时间戳，系统时钟可能跳变。
+monotonic_ms|Measure elapsed milliseconds by subtracting two readings. Not a Unix timestamp.|两次读数相减得到经过的毫秒数，不是 Unix 时间戳。
+sleep_ms|Pause for a bounded number of milliseconds, at most 24 hours.|按毫秒休眠，最多 24 小时。
+
+@datetime|Gregorian dates, RFC 3339 and time zones|公历日期、RFC 3339 与时区
+DateTime|Civil time with a UTC offset in minutes, positive east of UTC.|带 UTC 分钟偏移量的当地时间，东区为正。
+is_leap_year|Apply the Gregorian leap rule for years 1 through 9999. Otherwise return False.|按公历规则判断闰年，年份不在 1 至 9999 时返回 False。
+days_in_month|Return the month length, or zero for an invalid year or month.|返回当月天数，年份或月份无效时返回零。
+valid_date|Check the year, month and day together.|联合校验年月日。
+make|Check all fields, including nanoseconds (0–999999999) and offset minutes (−1439 to 1439).|校验全部字段，包括纳秒（0 至 999999999）和偏移分钟数（−1439 至 1439）。
+weekday|Return the ISO weekday, Monday 1 through Sunday 7.|返回 ISO 星期数，周一为 1，周日为 7。
+to_unix|Return whole Unix seconds, rounding down.|转换为 Unix 秒数，向下取整。
+to_unix_ms|Return whole Unix milliseconds, rounding down.|转换为 Unix 毫秒数，向下取整。
+from_unix|Convert Unix seconds to local time at the requested offset.|把 Unix 秒数转换为指定偏移量的当地时间。
+from_unix_ms|Convert Unix milliseconds to local time at the requested offset.|把 Unix 毫秒数转换为指定偏移量的当地时间。
+at_offset|Change the offset without changing the instant or its fractional second.|改变偏移量，保持同一时刻和小数秒精度。
+parse_rfc3339|Parse a timestamp with Z or an explicit offset and up to nine fractional digits.|解析带 Z 或明确偏移量的时间戳，最多九位小数秒。
+format_rfc3339|Use Z for UTC and omit trailing zeros in fractional seconds.|UTC 使用 Z，省略小数秒尾零。
+zone_offset|Return minutes east of UTC. Named regions use built-in rules for UTC years 2010–2035.|返回 UTC 以东的分钟数，命名地区使用 UTC 年份 2010 至 2035 的内置规则。
+in_zone|Represent the same instant in a supported zone, independent of the host.|在支持的时区中表示同一时刻，不依赖宿主机设置。
+
+@context|Cooperative cancellation and timeout budgets|协作式取消与超时预算
+Budget|A duration in milliseconds.|以毫秒为单位的时间预算。
+Context|Shared cancellation state and a monotonic deadline.|共享的取消状态和基于单调时钟的截止时间。
+with_timeout|Start a budget. Zero gives a context that has already expired.|启动计时，零预算产生已过期的上下文。
+cancel|Notify all holders. Repeated calls are safe and do not interrupt an in-flight operation.|通知所有持有者。可重复调用，不强行中断正在执行的操作。
+remaining_ms|Return zero after cancellation or expiry. Check before each blocking call.|已取消或过期时返回零，每次阻塞调用前应重新检查。
+done|Test whether no budget remains or cancellation was requested.|检查预算是否耗尽或已请求取消。
+
+@concurrent|Thread pools, channels, mutexes and semaphores|线程池、通道、互斥锁与信号量
+ThreadPool|Create a bounded worker pool. Call shutdown on every path.|创建工作线程数和队列容量受限的线程池，每条路径都须调用 shutdown。
+ThreadPool.submit|Queue a zero-argument task and return its future.|提交无参任务，返回表示其结果的 Future。
+ThreadPool.shutdown|Drain queued work and shut down the pool.|完成队列中的任务并关闭线程池。
+Future|A pending value returned by submit or an asynchronous HTTP request.|表示提交任务或异步 HTTP 请求尚未取回的结果。
+Future.await|Wait for and consume the result.|等待并消费结果。
+Channel|Create a typed channel with default capacity 8. Specify T explicitly to fix the element type.|创建带类型的通道，默认容量 8；可显式指定元素类型 T。
+Channel.send|Send one value. A closed channel returns False.|发送一个值，通道已关闭时返回 False。
+Channel.recv|Receive an item, or None when closed and empty.|接收一个值，通道关闭且已空时返回 None。
+Channel.close|Close the channel to further sends.|关闭通道，停止接收新的发送。
+Mutex|Protect an initial value with a mutex.|用互斥锁保护初始值。
+Mutex.get|Read the protected value under the lock.|在锁内读取受保护的值。
+Mutex.set|Replace the value under the lock.|在锁内替换受保护的值。
+Mutex.with_lock|Run f under the lock and store its return value.|在锁内执行 f，用其返回值更新受保护的值。
+Semaphore|Start a semaphore with the given permit count.|按指定许可数创建信号量。
+Semaphore.acquire|Wait for and take one permit.|等待并获取一个许可。
+Semaphore.release|Return one permit.|归还一个许可。
+parallel_map|Apply the callback in parallel and preserve input order in the output.|并行调用回调，结果保持输入顺序。
+
+@requests|HTTP and HTTPS clients, sessions and downloads|HTTP 与 HTTPS 客户端、会话与下载
+HttpResponse|A text response with status and body. Test ok for a 2xx status.|包含状态码和正文的文本响应，ok 表示状态码是否为 2xx。
+get Session.get|Issue GET with a required timeout in milliseconds. Redirects are not followed automatically.|发送 GET，必须指定毫秒超时，不自动跟随重定向。
+post Session.post|Send a text body via POST with a required timeout in milliseconds.|通过 POST 发送文本正文，必须指定毫秒超时。
+get_headers|Issue GET with custom request headers.|发送带自定义请求头的 GET。
+post_headers|Issue POST with a text body and custom headers.|发送带文本正文和自定义请求头的 POST。
+download|Stream a binary GET response to disk. Only a complete 2xx response within the limit replaces the target. Return the byte count.|流式下载二进制响应，仅完整且不超限的 2xx 响应会替换目标，返回字节数。
+Session|Create a reusable client. Default pool size is 4. Close on every path.|创建可复用的客户端，默认连接池大小为 4，每条路径都须关闭。
+Session.get_async|Start a GET. Consume its future with await or gather on every path.|启动异步 GET，每条路径都须通过 await 或 gather 消费结果。
+Session.close|Close the session after consuming its pending requests.|消费待处理请求后关闭会话。
+gather|Wait for futures and return their results in input order.|等待多个 Future，按输入顺序返回结果。
+
+@socket|Owned TCP and UDP sockets|带所有权的 TCP 和 UDP 套接字
+IoErr|Text error alias for socket operations.|套接字操作的文本错误别名。
+Datagram|UDP payload and sender. The address is given as text and as 4 or 16 bytes. Check port > 0 before replying.|UDP 载荷和发送方信息。地址同时提供文本及 4 或 16 字节表示，回复前须检查 port > 0。
+TcpListener|Listening handle. Close it on every path.|监听句柄，每条路径都须关闭。
+TcpStream|Connected stream with one owner. Do not share it between threads.|已连接的流，只有一个所有者，不可跨线程共享。
+UdpSocket|Bound datagram socket with one owner. Close it on every path.|已绑定的单所有者数据报套接字，每条路径都须关闭。
+listen_tcp|Listen on host and port. Port zero asks the system to choose a free port.|在指定地址和端口监听，端口为零时由系统分配空闲端口。
+connect_tcp|Connect to a TCP peer.|连接到 TCP 对端。
+bind_udp|Bind a UDP socket. Port zero requests a free port.|绑定 UDP 套接字，端口为零时由系统分配。
+TcpListener.port UdpSocket.port|Return the actual local port after binding.|返回绑定后的实际本地端口。
+TcpListener.accept|Wait up to timeout_ms milliseconds for a new owned stream.|在指定毫秒超时内等待新连接，成功后获得流的所有权。
+TcpListener.close TcpStream.close UdpSocket.close|Close this handle. Do not use it again.|关闭此句柄，关闭后不可再用。
+TcpStream.send_text TcpStream.send_bytes|Send data and return the byte count.|发送数据，返回发送的字节数。
+TcpStream.recv_text|Read at most max_bytes bytes as text (default 4096). Embedded NUL returns Err.|读取最多 max_bytes 字节的文本，默认 4096；包含 NUL 时返回 Err。
+TcpStream.recv_bytes|Read at most max_bytes bytes within the specified timeout.|在指定超时内读取最多 max_bytes 字节的二进制数据。
+UdpSocket.send_to|Send one datagram to a nonzero destination port and return the byte count.|向非零目标端口发送一个数据报，返回字节数。
+UdpSocket.recv_from|Receive a datagram and its sender within the specified timeout.|在指定超时内接收数据报和发送方信息。

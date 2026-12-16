@@ -493,8 +493,6 @@ func StdlibMemberSigs(prefix string) []StdMemberSig {
 				params = []string{"init: any", "f: fn(acc, x)", "xs?: list"}
 			case "take", "drop":
 				params = []string{"n: int", "xs?: list"}
-			case "zip":
-				params = []string{"other: list", "xs?: list"}
 			case "unwrap_or":
 				params = []string{"default: any", "opt?: Option|Result"}
 			case "and_then":
@@ -521,13 +519,7 @@ func StdlibMemberSigs(prefix string) []StdMemberSig {
 		if strings.Contains(name, ".") {
 			continue
 		}
-		params := make([]string, 0, len(s.params)+1)
-		for _, p := range s.params {
-			params = append(params, formatStdParam(p))
-		}
-		if s.timeout {
-			params = append(params, "timeout_ms: int[1..300000]")
-		}
+		params := s.labels()
 		out = append(out, StdMemberSig{
 			Name:   name,
 			Params: params,
@@ -536,4 +528,15 @@ func StdlibMemberSigs(prefix string) []StdMemberSig {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (s stdSig) labels() []string {
+	params := make([]string, 0, len(s.params)+1)
+	for _, p := range s.params {
+		params = append(params, formatStdParam(p))
+	}
+	if s.timeout {
+		params = append(params, "timeout_ms: int[1..300000]")
+	}
+	return params
 }

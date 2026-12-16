@@ -1,6 +1,7 @@
 # The standard library
 
-`anima stdlib` lists the modules available on both backends.
+See the [standard library API index](https://anima.anzupop.com/stdlib.html)
+for signatures, return types, bounds and examples, or run `anima stdlib` to list modules.
 
 How a standard function is called (by position, exactly the arguments it reads, `timeout_ms=` last) is in [language.md](language.md#standard-functions-and-handle-methods). The parameters below are the ones the semantic checker takes; one marked `?` may be left out.
 
@@ -46,12 +47,12 @@ one line to stderr; `log.info`, `log.warn` and `log.error` supply the level.
 
 ## `std.fp` and the prelude: pipelines
 
-`map`, `filter`, `fold`, `sum`, `zip`, `take`, `drop`, `find`, `any`, `all`, `flat_map`, `filter_ok`, `unwrap_or`, `and_then`, used as stages of `|>`.
+`map`, `filter`, `fold`, `sum`, `take`, `drop`, `find`, `any`, `all`, `flat_map`, `filter_ok`, `unwrap_or`, `and_then`, used as stages of `|>`.
 
 - They terminate without a `decreases` clause.
 - The contract kernel carries the length and the bounds of the elements through `map`, `filter`, `take`, `drop`, `sum` and an adding `fold`: see [contracts.md](contracts.md#pipelines).
 
-Built-in functions: `abs`, `min`, `max`, `str`, `len`, `assert`, `print`.
+[Built-in functions and types](https://anima.anzupop.com/stdlib-prelude.html) need no import.
 
 ## `std.concurrent`
 
@@ -347,6 +348,7 @@ The module is written in Anima, linked from bundled source and verified with the
 | `file.write_text` | `text` |
 | `cli.args` | |
 | `cli.env_get` | `name` |
+| `cli.target_os` | no arguments; returns the target operating system as `str` |
 | `cli.parse_int` | `text` → `Result[int, str]`: optional `+` or `-`, then ASCII decimal digits (leading zeros allowed); rejects whitespace and signed 64-bit overflow |
 | `time.now_ms` | |
 | `time.sleep_ms` | `ms` |

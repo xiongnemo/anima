@@ -35,11 +35,57 @@ async function run(code, stdin = '', action = 'run') {
   });
 }
 
+function checkReference(catalog, lang) {
+  const read = file => readFileSync(resolve(root, lang, file), 'utf8');
+  const index = read('stdlib.html');
+  const overview = read('reference.html');
+  const modules = [...index.matchAll(/class="api-row" id="(\w+)"/g)].map(m => m[1]);
+  assert.ok(modules.length >= 27);
+  for (const anchor of ['overview', 'cli-time', 'collections', 'data', 'nul-rules']) {
+    assert.ok(index.includes(`id="${anchor}"`), anchor);
+  }
+  const members = new Map();
+  const sidebar = page => [...page.matchAll(/href="\.\/(stdlib-\w+\.html#[\w.]+)" data-terms=/g)].map(m => m[1]);
+  const links = sidebar(index);
+  for (const module of modules) {
+    const file = `stdlib-${module}.html`;
+    const page = read(file);
+    assert.ok(overview.includes(`href="./${file}"`), file);
+    assert.ok(page.includes(`href="${lang ? '../' : './zh/'}${file}" data-lang-switch`), file);
+    assert.deepEqual(sidebar(page), links, file);
+    assert.ok(page.includes(`href="./${file}" title=`));
+    const ids = [...page.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(new Set(ids).size, ids.length, file);
+    const entries = [...page.matchAll(/<article class="api-entry" id="([^"]+)">([^]*?)<\/article>/g)];
+    assert.ok(entries.length, file);
+    for (const [, id, body] of entries) {
+      const key = `${file}#${id}`;
+      const sig = body.match(/<code class="api-signature">([^<]+)<\/code>/)[1].replaceAll('&gt;', '>');
+      assert.match(body, /<p>[^<]+<\/p>/, key);
+      if (/<small>(Function|Procedure|Method|Constructor|函数|过程|方法|构造器)<\/small>/.test(body)) {
+        for (const line of sig.split('\n')) assert.match(line, /\(.*\) -> .+$/, key);
+      }
+      members.set(key, sig);
+    }
+    const examples = [...page.matchAll(/(?:#example=|data-pg-example=")([\w-]+)/g)];
+    assert.ok(examples.length, file);
+    for (const [, id] of examples) assert.ok(catalog[id], id);
+  }
+  assert.deepEqual(links.sort(), [...members.keys()].sort());
+  assert.equal(members.get('stdlib-cli.html#target_os'), 'cli.target_os() -> str');
+  assert.equal(members.get('stdlib-fs.html#File.read_bytes'),
+    'File.read_bytes(max_bytes: int[1..1048576]) -> Result[bytes.ByteView, FileError]');
+  assert.equal(members.get('stdlib-set.html#add_int'), 'sets.add_int(mut s: IntSet, x: int) -> bool');
+  assert.ok(!members.has('stdlib-fp.html#zip'));
+  return members;
+}
+
 async function check() {
   const msg = await ready;
   assert.equal(msg.type, 'ready', msg.error);
   assert.equal(msg.schema, 'anima.diagnostics/v2');
   const catalog = JSON.parse(readFileSync(asset(controller.match(/'(\.\/examples\.json[^']*)'/)[1]), 'utf8'));
+  assert.deepEqual(checkReference(catalog, ''), checkReference(catalog, 'zh/'));
   assert.equal(catalog.orders_check.checkOnly, true);
   for (const lang of ['', 'zh/']) {
     const index = readFileSync(resolve(root, lang + 'examples.html'), 'utf8');
@@ -59,30 +105,23 @@ async function check() {
       assert.equal(result.ok, true, `${id}: ${result.stderr}`);
     }
   }
-  for (const page of ['stdlib.html', 'zh/stdlib.html']) {
-    const ref = readFileSync(resolve(root, page), 'utf8');
-    const code = ref.match(/id="argparse"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>');
-    const parsed = await run(code);
-    assert.equal(parsed.ok, true, parsed.stderr);
-    assert.equal(parsed.stdout.trim(), 'data.txt 3 True');
-    const text = await run(ref.match(/id="strings"[^]*?<code data-lang="anima">([^]*?)<\/code>/)[1].replaceAll('&gt;', '>'));
-    assert.equal(text.ok, true, text.stderr);
-    assert.equal(text.stdout.trim(), 'A//中 Ok(2)\nErr(invalid UTF-8)');
-    for (const [section, outputs] of Object.entries({
-      collections: ['Some(A) [-2, 1, 10]'],
-      context: ['True'],
-      data: ['12.84\nOk(True)\nOk([[id, amount], [ABC, 12.845]])', '2024-01-01T00:00:00Z']
+  for (const lang of ['', 'zh/']) {
+    for (const [module, output] of Object.entries({
+      argparse: 'data.txt 3 True',
+      strings: 'A//中 Ok(2)\nErr(invalid UTF-8)',
+      set: 'Some(A) [-2, 1, 10]',
+      context: 'True',
+      decimal: '12.84\nOk(True)\nOk([[id, amount], [ABC, 12.845]])',
+      datetime: '2024-01-01T00:00:00Z'
     })) {
-      const block = ref.split(`id="${section}"`)[1].split('</section>')[0];
-      const examples = [...block.matchAll(/<code data-lang="anima">([^]*?)<\/code>/g)];
-      assert.equal(examples.length, outputs.length, section);
-      for (const [i, example] of examples.entries()) {
-        const result = await run(example[1].replaceAll('&gt;', '>'));
-        assert.equal(result.ok, true, result.stderr);
-        assert.equal(result.stdout.trim(), outputs[i]);
-        if (section === 'context') {
-          assert.deepEqual(JSON.parse(result.stderr), { level: 'info', message: 'cancelled', fields: { job: 'orders' } });
-        }
+      const ref = readFileSync(resolve(root, lang, `stdlib-${module}.html`), 'utf8');
+      const [, id, code] = ref.match(/<pre data-pg-example="([^"]+)"><code[^>]*>([^]*?)<\/code>/);
+      assert.equal(catalog[id].code.trim(), code.replaceAll('&gt;', '>').trim());
+      const result = await run(catalog[id].code);
+      assert.equal(result.ok, true, result.stderr);
+      assert.equal(result.stdout.trim(), output);
+      if (module === 'context') {
+        assert.deepEqual(JSON.parse(result.stderr), { level: 'info', message: 'cancelled', fields: { job: 'orders' } });
       }
     }
   }
