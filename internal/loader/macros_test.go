@@ -7,8 +7,41 @@ import (
 	"testing"
 
 	"github.com/xiongnemo/anima/internal/sema"
+	"github.com/xiongnemo/anima/internal/verify/petri"
 	"github.com/xiongnemo/anima/internal/verify/spark"
 )
+
+func TestMacroDistinctRequests(t *testing.T) {
+	const src = `import std.requests as req
+macro both():
+    first = sess.get_async("http://localhost/a", timeout_ms=100)
+    second = sess.get_async("http://localhost/b", timeout_ms=100)
+    _ = second.await()
+def main() -> int:
+    sess = req.Session(4)
+    both!()
+    sess.close()
+    return 0
+`
+	for _, awaitBoth := range []bool{false, true} {
+		code := src
+		if awaitBoth {
+			code = strings.Replace(src, "_ = second.await()", "_ = second.await()\n    _ = first.await()", 1)
+		}
+		p, err := ParseSingle("requests.anm", code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := sema.Check(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(petri.Verify(info).Errors(), "\n")
+		if awaitBoth && got != "" || !awaitBoth && !strings.Contains(got, `first" created by async call is not awaited`) {
+			t.Errorf("awaitBoth=%v: %q", awaitBoth, got)
+		}
+	}
+}
 
 func TestMacroImportAndConfig(t *testing.T) {
 	root := t.TempDir()
