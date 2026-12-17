@@ -38,7 +38,7 @@ async function run(code, stdin = '', action = 'run') {
 function checkReference(catalog, lang) {
   const read = file => readFileSync(resolve(root, lang, file), 'utf8');
   const index = read('stdlib.html');
-  const overview = read('reference.html');
+  const overview = read('reference-stdlib.html');
   const modules = [...index.matchAll(/class="api-row" id="(\w+)"/g)].map(m => m[1]);
   assert.ok(modules.length >= 27);
   for (const anchor of ['overview', 'cli-time', 'collections', 'data', 'nul-rules']) {
@@ -84,12 +84,69 @@ function checkReference(catalog, lang) {
   return members;
 }
 
+function checkLanguage(catalog, lang) {
+  const read = file => readFileSync(resolve(root, lang, file), 'utf8');
+  const index = read('reference.html');
+  const chapters = [...index.matchAll(/class="api-row" id="([\w-]+)" href="\.\/reference-\1\.html"/g)].map(m => m[1]);
+  for (const id of ['lexical', 'modules', 'types', 'expressions', 'statements', 'functions', 'entities',
+    'ownership', 'concurrency', 'workflows', 'relational', 'protocols', 'stdlib', 'cli', 'macros',
+    'execution', 'verification', 'errors']) assert.ok(chapters.includes(id), id);
+  const sidebar = page => [...page.matchAll(/href="\.\/(reference-[\w-]+\.html#[\w-]+)" data-terms="[^"]+"/g)].map(m => m[1]);
+  const topics = sidebar(index);
+  const targets = [];
+  const examples = [];
+  const pages = ['reference.html', ...chapters.map(key => `reference-${key}.html`)];
+  const bootstrap = read('bootstrap.html');
+  assert.match(bootstrap, /href="\.\/bootstrap\.html" aria-current="page"/);
+  assert.match(bootstrap, /ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED/);
+  assert.match(bootstrap, /cmp "\$out\/stage2.c" "\$out\/stage3.c"/);
+  const commands = [...bootstrap.matchAll(/<pre><code>([^]*?)<\/code>/g)].map(m => m[1]);
+  const destinations = new Map();
+  for (const file of [...pages, 'bootstrap.html', 'examples.html', 'quickstart.html', 'index.html']) {
+    const page = read(file);
+    assert.ok(page.includes('href="./bootstrap.html"'), file);
+    for (const [, path, hash] of page.matchAll(/href="(?:\.\/([\w-]+\.html))?(?:#([^"]+))?"/g)) {
+      const target = path || file;
+      if (!destinations.has(target)) destinations.set(target, read(target));
+      if (!hash) continue;
+      if (target === 'playground.html') {
+        if (hash.startsWith('example=')) assert.ok(catalog[hash.slice(8)], hash);
+      } else {
+        assert.ok(destinations.get(target).includes(`id="${hash}"`), `${file} → ${target}#${hash}`);
+      }
+    }
+  }
+  for (const [i, file] of pages.entries()) {
+    const page = read(file);
+    assert.deepEqual(sidebar(page), topics, file);
+    assert.ok(page.includes(`href="${lang ? '../' : './zh/'}${file}" data-lang-switch`), file);
+    assert.ok(page.includes(`href="./${file}" aria-current="page"`), file);
+    const ids = [...page.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+    assert.equal(ids.length, new Set(ids).size, file);
+    if (i) {
+      assert.ok(page.includes(`rel="prev" href="./${pages[i - 1]}"`), file);
+      assert.ok(page.includes(`rel="next" href="./${pages[i + 1] || pages[0]}"`), file);
+      for (const [, id] of page.matchAll(/<section class="section-block" id="([\w-]+)">/g)) targets.push(`${file}#${id}`);
+    }
+    for (const [, id] of page.matchAll(/(?:#example=|data-pg-example=")([\w-]+)/g)) {
+      assert.ok(catalog[id], id);
+      examples.push(id.replace(/-(zh|en)$/, ''));
+    }
+  }
+  assert.deepEqual(topics, targets);
+  for (const word of ['decreases', 'bounded_pass', 'max_states', 'stringify!', 'run_workflow']) {
+    assert.match(index, new RegExp(`data-terms="[^"]*${word}`));
+  }
+  return { chapters, topics, examples, commands };
+}
+
 async function check() {
   const msg = await ready;
   assert.equal(msg.type, 'ready', msg.error);
   assert.equal(msg.schema, 'anima.diagnostics/v2');
   const catalog = JSON.parse(readFileSync(asset(controller.match(/'(\.\/examples\.json[^']*)'/)[1]), 'utf8'));
   assert.deepEqual(checkReference(catalog, ''), checkReference(catalog, 'zh/'));
+  assert.deepEqual(checkLanguage(catalog, ''), checkLanguage(catalog, 'zh/'));
   assert.equal(catalog.orders_check.checkOnly, true);
   for (const lang of ['', 'zh/']) {
     const index = readFileSync(resolve(root, lang + 'examples.html'), 'utf8');
@@ -107,7 +164,22 @@ async function check() {
       assert.match(result.stderr, /not assigned on every path/);
     } else {
       assert.equal(result.ok, true, `${id}: ${result.stderr}`);
+      const output = {
+        entry: '42', ranges: '10', lookup: 'Some(9) None', pipeline: '80',
+        statements: '3\n5\n45 0 ok:42', propagate: 'True\ninvalid'
+      }[id.match(/^reference-(\w+)-(?:en|zh)$/)?.[1]];
+      if (output) assert.equal(result.stdout.trim(), output, id);
     }
+  }
+  const invalid = await run(catalog['reference-entry-en'].code.replace('successor(41)', 'successor(100)'));
+  assert.equal(invalid.ok, false);
+  assert.ok(!invalid.stdout);
+  for (const lang of ['en', 'zh']) {
+    const protocol = catalog[`reference-protocol-${lang}`].code;
+    const limited = await run(protocol.replace('    bound: 8', '    max_states: 100\n    bound: 8'));
+    assert.equal(limited.ok, false);
+    assert.equal(limited.kernels[4].status, 'unknown');
+    assert.ok(!limited.stdout);
   }
   for (const lang of ['', 'zh/']) {
     for (const [module, output] of Object.entries({

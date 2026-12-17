@@ -20,7 +20,7 @@
         <a href="./quickstart.html">Quick Start</a>
         <a href="./playground.html">Playground</a>
         <a href="./index.html#kernels">Kernels</a>
-        <a href="./index.html#bootstrap">Bootstrap</a>
+        <a href="./bootstrap.html">Bootstrap</a>
         <a href="./examples.html" aria-current="page">Examples</a>
         <a href="./reference.html">Language Reference</a>
         <a href="./stdlib.html">Standard Library</a>
@@ -226,8 +226,8 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
       </section>
 
       <section id="selfhost" class="section-block">
-        <h2>5. 13-Module Self-Verifying Compiler</h2>
-        <p>Beyond <code>examples/</code>, Anima's own compiler and all five verification kernels live in <a href="https://github.com/xiongnemo/anima/tree/main/selfhost" target="_blank" rel="noopener"><code>selfhost/</code></a> (13 modules: lexer, arena AST, parser, loader, sema, C11 codegen, SAT/SMT, SPARK, Petri, LTS, Alloy, Protocol BMC, and driver). All 13 modules are self-verified by SPARK (<strong>12,922 proved, 0 failed, 0 unknown</strong>) and compile themselves to a byte-identical Stage 2 == Stage 3 fixed point in CI. See <a href="./index.html#bootstrap">Self-Verifying Bootstrap</a> for exact reproduction steps.</p>
+        <h2>5. Self-hosted compiler</h2>
+        <p>The <a href="https://github.com/xiongnemo/anima/tree/main/selfhost">compiler and five verification kernels</a> are themselves Anima programs. Follow the <a href="./bootstrap.html">bootstrap guide</a> to reproduce the fixed point, then try the <a href="./bootstrap.html#verify">filesystem model and its counterexample</a> with Stage 2.</p>
       </section>
 
       <section id="catalog" class="section-block" data-filter-items>
@@ -243,7 +243,7 @@ anima check --explain examples/alloy_rbac.anm</code></pre>
               </tr>
             </thead>
             <tbody>
-              <tr><td><code>examples/macros/orders.anm</code></td><td><a href="./reference.html#macros">Macros · Order transitions</a></td><td>SPARK, LTS, Petri, Rel, Dist</td><td><a href="./playground.html#example=macros-orders">Playground</a></td></tr>
+              <tr><td><code>examples/macros/orders.anm</code></td><td><a href="./reference-macros.html">Macros · Order transitions</a></td><td>SPARK, LTS, Petri, Rel, Dist</td><td><a href="./playground.html#example=macros-orders">Playground</a></td></tr>
               <tr><td><code>examples/elevator.anm</code></td><td>Interactive</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=elevator">Playground</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/elevator.md" target="_blank" rel="noopener">Spec</a></td></tr>
               <tr><td><code>examples/txn_kv.anm</code></td><td>Interactive</td><td>SPARK, LTS, Petri</td><td><a href="./playground.html#example=txn_kv">Playground</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/txn_kv.md" target="_blank" rel="noopener">Spec</a></td></tr>
               <tr><td><code>examples/orders_check.anm</code></td><td>CLI · <a href="./stdlib-argparse.html">std.argparse</a></td><td>SPARK</td><td><a href="./playground.html#example=orders_check">Playground</a> · <a href="https://github.com/xiongnemo/anima/blob/main/docs/example/orders_check.md" target="_blank" rel="noopener">Spec</a></td></tr>

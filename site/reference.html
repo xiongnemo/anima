@@ -20,7 +20,7 @@
         <a href="./quickstart.html">Quick Start</a>
         <a href="./playground.html">Playground</a>
         <a href="./index.html#kernels">Kernels</a>
-        <a href="./index.html#bootstrap">Bootstrap</a>
+        <a href="./bootstrap.html">Bootstrap</a>
         <a href="./examples.html">Examples</a>
         <a href="./reference.html" aria-current="page">Language Reference</a>
         <a href="./stdlib.html">Standard Library</a>
@@ -33,47 +33,51 @@
   </header>
 
   <div class="docs-shell">
-    <aside class="sidebar">
-      <input class="search-box" type="search" placeholder="Filter sections (press /)" aria-label="Filter reference sections" data-ref-search />
-      <ul class="toc-list">
-        <li><a href="#lexical">1. Lexical structure</a></li>
-        <li><a href="#modules">2. Modules &amp; imports</a></li>
-        <li><a href="#types">3. Types &amp; refinement ranges</a></li>
-        <li><a href="#expressions">4. Expressions &amp; operators</a></li>
-        <li><a href="#statements">5. Statements &amp; control flow</a></li>
-        <li><a href="#functions">6. Functions &amp; SPARK contracts</a></li>
-        <li><a href="#entities">7. Entities, relations &amp; ADTs</a></li>
-        <li><a href="#ownership">8. Ownership &amp; ports</a></li>
-        <li><a href="#concurrency">9. Concurrency (FSP / LTS)</a></li>
-        <li><a href="#workflows">10. Workflows (Petri / WF-nets)</a></li>
-        <li><a href="#relational">11. Relational models (Alloy)</a></li>
-        <li><a href="#protocols">12. Distributed protocols (BMC)</a></li>
-        <li><a href="#stdlib">13. Standard library</a></li>
-        <li><a href="#cli">14. CLI, LSP &amp; diagnostics</a></li>
-        <li><a href="#macros">15. Macros</a></li>
-      </ul>
-    </aside>
+    <!-- Language sidebar -->
 
     <main class="docs-content">
-      <h1>Anima Language Reference</h1>
-      <p class="section-sub">
-        Authoritative guide to Anima (<code>.anm</code>): syntax, type system, five built-in verification kernels, standard library, and toolchain CLI. Markdown source: <a href="https://github.com/xiongnemo/anima/blob/main/docs/reference.md" target="_blank" rel="noopener">docs/reference.md</a>.
-      </p>
+      <h1>The Anima language reference</h1>
+        <p>Anima is a statically typed systems language. The same <code>.anm</code> file can describe a payment, specify which balances must be conserved and model what happens if a message arrives twice. This manual describes the syntax, meaning and verification limits of each construct.</p>
+        <p><a href="./quickstart.html">Learn Anima</a> · <a href="./reference-types.html#ranges">Look up int[lo..hi]</a> · <a href="./reference-errors.html#propagation">Look up ?</a> · <a href="./reference-verification.html#status">Read verification results</a> · <a href="./stdlib.html">Find a library function</a></p>
+        <p>Press <code>/</code> to search across chapters. Each example opens in the Playground with any missing declarations and sample inputs supplied.</p>
+      <section id="execution" class="section-block">
+        <h2>Programs and execution</h2>
+        <p>A source file is a sequence of declarations. Ordinary statements belong inside a body, not at the top level.</p>
+        <h3 id="entry">Entry point and output</h3>
+        <p>Use a parameterless <code>main</code> as the entry point. Here <code>41</code> satisfies the argument range. The body computes <code>42</code>, which lies inside the return range. <code>print</code> writes that value; <code>return 0</code> ends <code>main</code>.</p>
+<pre data-pg-example="reference-entry-en"><code class="language-anima">def successor(n: int[0..99]) -&gt; int[1..100]:
+    ensures: result == n + 1
+    return n + 1
 
-      <div class="search-empty" data-search-empty>
-        No sections matched your filter. Clear the search box to show all 14 sections.
-      </div>
+def main() -&gt; int:
+    print(successor(41))
+    return 0</code></pre>
+        <p>Replace <code>41</code> with <code>100</code>. Verification stops the program before it prints anything. Without <code>main</code>, the ordinary VM runner tries the first parameterless workflow; a model-only file can be checked without an entry point.</p>
+        <h3 id="phases">From source to execution</h3>
+        <p>Macro expansion selects the configured source. The compiler parses declarations, resolves imports, checks types and sends obligations to the applicable verification kernels. Only then can <code>anima run</code> execute bytecode or <code>anima build</code> produce a native program via C11. The Playground runs the WebAssembly build in a worker.</p>
+        <p><a href="./reference-verification.html">Verification outcomes</a> · <a href="./bootstrap.html">How Anima compiles itself</a></p>
+        <h3 id="notation">Reading syntax rules</h3>
+        <p>Syntax boxes describe individual forms, not complete programs. Quoted text is literal. An unquoted name stands for a syntactic category, <code>|</code> separates choices, <code>[ … ]</code> is optional and <code>{ … }</code> repeats zero or more times. A block starts on an indented line after <code>:</code>.</p>
+        <pre data-no-code-actions><code>module = { declaration }
+return_statement = "return" [ expression ]</code></pre>
+      </section>
 
       <section id="lexical" class="section-block">
-        <h2>1. Lexical structure</h2>
-        <ul>
-          <li><strong>Encoding &amp; layout:</strong> UTF-8 source files with Python-style indentation (<code>INDENT</code> / <code>DEDENT</code>, 4 spaces recommended; tabs and mixed indentation are rejected).</li>
-          <li><strong>Comments &amp; doc comments:</strong> <code>#</code> starts an ordinary line comment; <code>##</code> attaches Markdown documentation to the immediately following declaration or member; <code>##!</code> documents the enclosing module. Surfaced by LSP hover/completion/signature help and <code>anima doc</code>.</li>
-          <li><strong>Identifiers:</strong> ASCII letter or <code>_</code> followed by letters, digits, or <code>_</code>.</li>
-          <li><strong>Integer literals:</strong> Signed 64-bit integers supporting decimal (<code>42</code>, <code>1_000_000</code>), hex (<code>0xFF</code>), binary (<code>0b1010</code>), and octal (<code>0o755</code>).</li>
-          <li><strong>Strings &amp; f-strings:</strong> Single-line (<code>"hi\n"</code>, <code>'hi'</code>) and triple-quoted multiline literals (<code>"""..."""</code>, <code>'''...'''</code>, with common leading indentation stripped). Escapes: <code>\n \r \t \\ \" \' \xNN</code> (no NUL bytes). Format strings: <code>f"balance={acc.balance}"</code> and <code>f"""..."""</code> (escape braces via <code>{{</code> / <code>}}</code>).</li>
-          <li><strong>Booleans &amp; none:</strong> <code>True</code>, <code>False</code>, <code>None</code>.</li>
-        </ul>
+        <h2>Lexical structure</h2>
+        <p>The lexer turns UTF-8 source into names, keywords, literals, operators and layout tokens.</p>
+        <h3 id="layout">Lines, indentation and comments</h3>
+        <p>Use four spaces per block. The host lexer counts a tab as four spaces and rejects mixing spaces and tabs in the same indentation. Dedent to a previous level. Blank lines and comment-only lines do not start a block. Delimiters permit continuation, as does an indented pipeline stage beginning with <code>|&gt;</code>.</p>
+        <p><code>#</code> starts a line comment. <code>##</code> documents the next declaration or member; <code>##!</code> documents the module. The language server and <code>anima doc</code> use these comments.</p>
+        <h3 id="names">Identifiers and keywords</h3>
+        <pre data-no-code-actions><code>name = ( letter | "_" ) { letter | digit | "_" }</code></pre>
+        <p>Names are case-sensitive. The host lexer accepts Unicode letters and decimal digits. Use ASCII for portable names. The following keywords cannot be used as ordinary names:</p>
+        <pre data-no-code-actions><code>import  as  def  mut  if  elif  else  match  for  in  while  return
+run_workflow  and  or  not  implies  True  False  None  with</code></pre>
+        <p>Words such as <code>entity</code>, <code>requires</code>, <code>own</code>, <code>state</code> and <code>model</code> have special meanings in specific positions. The macro engine reserves the prefix <code>__anm_macro_</code>.</p>
+        <h3 id="numbers">Numbers, booleans and None</h3>
+        <p>Use decimal <code>1_000</code>, hexadecimal <code>0xFF</code> or binary <code>0b1010</code>. The host reads a leading zero as octal (<code>010</code> is 8); <code>0o755</code> is not accepted. A minus sign is a unary operator. <code>True</code> and <code>False</code> are booleans; <code>None</code> is the empty option, not a universal null.</p>
+        <h3 id="strings">Strings and interpolation</h3>
+        <p>Single and double quotes delimit strings. Escapes include <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\\</code>, <code>\"</code> and <code>\'</code>. Do not rely on <code>\xNN</code> for byte escapes. Triple quotes remove common indentation. Prefix with <code>f</code> to interpolate expressions; double the braces <code>{{</code> and <code>}}</code> for literal braces.</p>
 <pre data-pg-example="reference-banner-en"><code class="language-anima">##! Module documentation comment (describes the current file).
 
 ## Declaration documentation comment with inline `code`.
@@ -83,30 +87,38 @@ def banner(name: str, count: int) -&gt; str:
     Hello, {name}!
     Items: {count}
     """</code></pre>
-        <h3>Hard keywords</h3>
-        <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
-run_workflow  and  or  not  implies  True  False  None  with</code></pre>
       </section>
 
       <section id="modules" class="section-block">
-        <h2>2. Modules &amp; imports</h2>
-        <p>Standard modules and local <code>.anm</code> files are imported at the top of a file. Circular local imports are rejected, and all imported modules are verified together before execution.</p>
+        <h2>Modules and imports</h2>
+        <p>An import gives a module a local name. Use a dot to select one of its declarations.</p>
+        <h3 id="alias">Module names and aliases</h3>
+        <pre data-no-code-actions><code>import_decl = "import" ( name { "." name } | string ) [ "as" name ]</code></pre>
+        <p>Place imports at file scope. <code>import std.json</code> binds <code>json</code>; <code>import std.socket as sock</code> binds <code>sock</code>. For a local path the default name is the filename without <code>.anm</code>. Paths are relative to the importing file. Cycles are rejected.</p>
 <pre data-pg-example="reference-imports-en"><code class="language-anima">import std.socket as sock  # standard library module, used as `sock.`
 import std.json as json  # JSON encode/decode, used as `json.`
 import std.concurrent as conc  # verified concurrency primitives, used as `conc.`
 import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`</code></pre>
+        <p>The Playground uses one source file, so it comments out the local import. Locally, the imported declarations are checked with the caller.</p>
+        <h3 id="packages">Packages and lock files</h3>
+        <p>Declare dependencies in <code>anima.toml</code>. <code>anima pkg sync</code> resolves dependencies and writes <code>anima.lock</code>; commit it. Imports use local sources and reject missing pins or checksum mismatches. In CI, <code>anima pkg sync --locked</code> restores fixed versions without rewriting the lock. <code>--offline</code> requires an existing cache.</p>
+        <h3 id="macro-imports">Macro modules</h3>
+        <p><code>import macro "./choices.anm" as c</code> loads a local module containing only macro definitions. Invoke a rule with <code>c.choose!(second)</code> during expansion.</p>
+        <p><a href="./reference-macros.html">Macro expansion</a> · <a href="./stdlib.html">Standard modules</a></p>
       </section>
 
       <section id="types" class="section-block">
-        <h2>3. Types &amp; refinement ranges</h2>
+        <h2>Types and refinements</h2>
+        <p>An annotation states the required type. Omitting a local annotation asks the compiler to infer a type, not to defer checking until runtime.</p>
+        <h3 id="values">Values and type names</h3>
         <table>
           <thead><tr><th>Type</th><th>Description</th></tr></thead>
           <tbody>
             <tr><td><code>int</code></td><td>Signed 64-bit integer; arithmetic overflow is statically rejected.</td></tr>
             <tr><td><code>int[lo..hi]</code></td><td>Refinement integer range (<code>lo &lt;= x &lt;= hi</code>), proved at every declaration, assignment, and call.</td></tr>
             <tr><td><code>bool</code></td><td>Boolean (<code>True</code> / <code>False</code>).</td></tr>
-            <tr><td><code>str</code></td><td>Immutable UTF-8 string (never contains NUL).</td></tr>
-            <tr><td><code>unit</code></td><td>Empty return type <code>()</code> (optional on procedures).</td></tr>
+            <tr><td><code>str</code></td><td>Immutable string. Length counts bytes.</td></tr>
+            <tr><td><code>void</code></td><td>No result. A procedure may omit the return annotation. <code>unit</code> is not a built-in type.</td></tr>
             <tr><td><code>list[T]</code></td><td>Growable homogeneous list.</td></tr>
             <tr><td><code>map[K, V]</code></td><td>Key-value map (<code>K</code> is <code>int</code>, <code>str</code>, or <code>bool</code>).</td></tr>
             <tr><td><code>Option[T]</code></td><td><code>Some(T)</code> or <code>None</code>.</td></tr>
@@ -114,6 +126,12 @@ import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`</
             <tr><td><code>ByteView</code></td><td>Immutable zero-copy byte slice (<code>std.bytes</code>).</td></tr>
           </tbody>
         </table>
+        <p><code>"42"</code> is not an <code>int</code>. Parse text explicitly and handle failure. <code>len("中文")</code> is 6; use <code>std.utf8</code> for scalar counts and strict decoding.</p>
+        <p><a href="./stdlib-prelude.html">Built-in types</a> · <a href="./stdlib-utf8.html">UTF-8</a> · <a href="./reference-errors.html">Handling parse errors</a></p>
+        <h3 id="ranges">Aliases and inclusive ranges</h3>
+        <pre data-no-code-actions><code>alias = "type" name "=" type
+refinement = "int" "[" integer ".." integer "]"</code></pre>
+        <p>Both bounds of <code>int[0..10]</code> are included. <code>type</code> gives the range a name, not a conversion. Each assignment, argument and return must stay within the required range. The loop below ends with <code>i == 10</code>; changing <code>&lt;</code> to <code>&lt;=</code> would permit an assignment of 11.</p>
 <pre data-pg-example="reference-ranges-en"><code class="language-anima">type Money = int[0..1_000_000]  # type alias with a range refinement
 type Port  = int[1..65535]  # a TCP/UDP port number
 
@@ -121,31 +139,95 @@ i: int[0..10] = 0  # annotated variable: SPARK tracks its range
 while i &lt; 10:  # loop while i is below 10
     decreases: 10 - i  # termination measure: must shrink each iteration
     i = i + 1  # advance the counter</code></pre>
+        <h3 id="containers">Lists, maps and access</h3>
+        <p>List indices start at zero. An access <code>xs[i]</code> needs <code>0 &lt;= i and i &lt; len(xs)</code>. Before reading <code>m[k]</code>, establish <code>k in m</code>. Use a type annotation when an empty collection does not determine its element types.</p>
+<pre data-pg-example="reference-lookup-en"><code class="language-anima">def lookup(scores: map[str, int], name: str) -&gt; Option[int]:
+    if name in scores:
+        return Some(scores[name])
+    return None
+
+def main() -&gt; int:
+    scores: map[str, int] = {"Ada": 9}
+    print(lookup(scores, "Ada"), lookup(scores, "Bo"))
+    return 0</code></pre>
+      </section>
+
+      <section id="entities" class="section-block">
+        <h2>Entities and algebraic types</h2>
+        <p>An entity groups fields that coexist. A sum type selects one of several variants.</p>
+        <h3 id="fields">Fields and invariants</h3>
+        <p>Declare fields under <code>entity</code>. Construct an instance with <code>Customer(1)</code> and read <code>customer.id</code>. An <code>invariant</code> relates fields of a valid instance. A <code>mut</code> operation must restore it before returning. <code>e with { amount: 50 }</code> creates an updated copy instead of assigning to <code>e.amount</code>.</p>
+        <h3 id="relations">Relations and multiplicity</h3>
+        <pre data-no-code-actions><code>relation = "rel" name "-&gt;" multiplicity name</code></pre>
+        <ul>
+          <li><strong>Multiplicities:</strong> <code>1 T</code> is <code>T</code>; <code>0..1 T</code> is <code>Option[T]</code>; <code>*</code>, <code>0..*</code>, <code>1..*</code>, <code>n</code>, <code>n..m</code>, <code>n..*</code> are <code>list[T]</code> with length bounds enforced at construction, update (<code>with</code> / assignment), and <code>json.decode</code>.</li>
+        </ul>
+        <p><a href="./reference-relational.html">Checking graphs of entities</a></p>
+        <h3 id="variants">Variants and constructors</h3>
+        <p>Each alternative of <code>Shape</code> has its own payload. <code>Circle(2)</code> carries one radius, <code>Rect(3, 4)</code> carries two dimensions and <code>Empty</code> carries nothing. A <code>match</code> can recover fields without reading a field from the wrong variant.</p>
+<pre data-pg-example="reference-entities-en"><code class="language-anima">entity Customer:  # UML entity (class)
+    id: int[1..100_000]  # attribute with a refined type
+
+entity Order:  # another entity
+    amount: int[1..1_000_000]  # order total, never zero or negative
+    rel buyer  -&gt; 1 Customer  # association: exactly one buyer
+    rel backup -&gt; 0..1 Customer  # association: optional backup contact
+    rel items  -&gt; 1..* LineItem  # association: one or more line items
+    invariant: amount &gt; 0  # class invariant checked by SPARK
+
+type Shape =  # algebraic data type (sum type)
+    | Circle(radius: int[1..1000])  # variant with one field
+    | Rect(w: int[1..1000], h: int[1..1000])  # variant with two fields
+    | Empty  # variant with no payload</code></pre>
+        <p><a href="./reference-errors.html#patterns">Patterns</a> · <a href="./playground.html#example=doc-adt">Construct a circle</a></p>
       </section>
 
       <section id="expressions" class="section-block">
-        <h2>4. Expressions &amp; operators</h2>
+        <h2>Expressions and operators</h2>
+        <p>An expression produces a value. Parentheses override the grouping determined by precedence.</p>
+        <h3 id="precedence">Precedence and associativity</h3>
+        <p>Read from weakest to strongest. Arithmetic at the same level groups left; <code>implies</code> groups right. <code>a &lt; b &lt; c</code> would compare a boolean with <code>c</code>. Write <code>a &lt; b and b &lt; c</code>.</p>
         <table>
-          <thead><tr><th>Level</th><th>Operators</th><th>Meaning</th></tr></thead>
-          <tbody>
-            <tr><td>1</td><td><code>|&gt;</code></td><td>Pipeline (<code>x |&gt; f(a)</code> desugars to <code>f(x, a)</code>)</td></tr>
-            <tr><td>2</td><td><code>implies</code></td><td>Boolean implication</td></tr>
-            <tr><td>3–5</td><td><code>or</code>, <code>and</code>, <code>not</code></td><td>Short-circuit logical operators</td></tr>
-            <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>Comparison and membership</td></tr>
-            <tr><td>7</td><td><code>with</code></td><td>Functional entity copy (<code>e with { f: v }</code>)</td></tr>
-            <tr><td>8–11</td><td><code>|</code>, <code>^</code>, <code>&amp;</code>, <code>&lt;&lt; &gt;&gt;</code></td><td>Bitwise ops (shift count proved in <code>0..63</code>)</td></tr>
-            <tr><td>12–13</td><td><code>+ -</code>, <code>* / %</code></td><td>Arithmetic (overflow &amp; divisor <code>!= 0</code> proved)</td></tr>
-            <tr><td>14–15</td><td><code>-x ~x</code>, <code>e? e[i] e.f e(...)</code></td><td>Unary ops, error propagation, indexing, calls</td></tr>
-          </tbody>
+          <tr><th>Level</th><th>Operators</th><th>Meaning</th></tr>
+          <tr><td>1</td><td><code>|&gt;</code></td><td>Pipeline</td></tr>
+          <tr><td>2</td><td><code>implies</code></td><td>Implication</td></tr>
+          <tr><td>3</td><td><code>or</code></td><td>Logical OR</td></tr>
+          <tr><td>4</td><td><code>and</code></td><td>Logical AND</td></tr>
+          <tr><td>5</td><td><code>not</code></td><td>Logical NOT</td></tr>
+          <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>Comparison and membership</td></tr>
+          <tr><td>7</td><td><code>..</code></td><td>Loop range</td></tr>
+          <tr><td>8</td><td><code>with</code></td><td>Entity copy with updates</td></tr>
+          <tr><td>9</td><td><code>|</code></td><td>Bitwise OR</td></tr>
+          <tr><td>10</td><td><code>^</code></td><td>Bitwise XOR</td></tr>
+          <tr><td>11</td><td><code>&amp;</code></td><td>Bitwise AND</td></tr>
+          <tr><td>12</td><td><code>&lt;&lt; &gt;&gt;</code></td><td>Shifts</td></tr>
+          <tr><td>13</td><td><code>+ -</code></td><td>Addition, subtraction</td></tr>
+          <tr><td>14</td><td><code>* / %</code></td><td>Product, quotient, remainder</td></tr>
+          <tr><td>15</td><td><code>-x ~x</code></td><td>Negation, bitwise complement</td></tr>
+          <tr><td>16</td><td><code>e? e[i] e.f e(...)</code></td><td>Propagation, indexing, selection, call</td></tr>
         </table>
+        <h3 id="arithmetic">Arithmetic and bounds</h3>
+        <p><code>1 + 2 * 3</code> gives 7. Integer arithmetic must not overflow, divisors of <code>/</code> and <code>%</code> must be nonzero, and shift counts must be in <code>0..63</code>. Guard an operation or restrict its inputs with a refinement.</p>
+        <h3 id="pipeline">Calls, lambdas and pipelines</h3>
+        <p><code>x |&gt; f(a)</code> passes <code>x</code> as the first argument, like <code>f(x, a)</code>. A lambda such as <code>(acc, x) =&gt; acc + x</code> is an expression with parameters. Here <code>filter</code> keeps 1, 3 and 4, <code>map</code> scales each by ten and <code>fold</code> adds them to an initial zero. The result is 80.</p>
 <pre data-pg-example="reference-pipeline-en"><code class="language-anima">total = [1, -2, 3, 4]  # start the pipeline with a list literal
     |&gt; filter((x) =&gt; x &gt; 0)  # keep only positive values
     |&gt; map((x) =&gt; x * 10)  # multiply each by 10
     |&gt; fold(0, (acc, x) =&gt; acc + x)  # add them up, starting from 0</code></pre>
+        <p><a href="./stdlib-fp.html">Pipeline functions</a> · <a href="./reference-errors.html#propagation">The ? operator</a></p>
       </section>
 
       <section id="statements" class="section-block">
-        <h2>5. Statements &amp; control flow</h2>
+        <h2>Statements and control flow</h2>
+        <p>Statements bind names, change state or choose which block executes next.</p>
+        <h3 id="assignment">Assignment and return</h3>
+        <pre data-no-code-actions><code>binding = name [ ":" type ] "=" expression
+update = target ( "+=" | "-=" | "*=" ) expression</code></pre>
+        <p><code>n = 4</code> introduces an inferred local; <code>n: int[0..9] = 4</code> adds a range requirement. An assignment can also target a writable field or element. <code>return expr</code> ends the function with a value. Use bare <code>return</code> to exit a procedure early.</p>
+        <h3 id="branches">if, elif and else</h3>
+        <p>Conditions must be boolean. The first true condition selects its block. An optional <code>else</code> handles the remaining case. Each branch contributes facts to the proof: inside <code>if n &gt; 0:</code> the divisor <code>n</code> cannot be zero.</p>
+        <h3 id="loops">for, while and termination</h3>
+        <p><code>for i in 0..10</code> visits 0 through 9. The upper endpoint is excluded, unlike the refinement <code>int[0..10]</code>. Iterating over a list binds each element in turn. A <code>while</code> loop tests before each iteration. Its <code>invariant</code> must hold initially and be preserved; <code>decreases</code> gives a nonnegative measure that strictly shrinks.</p>
 <pre data-pg-example="reference-statements-en"><code class="language-anima"># Bounded for loops
 for i in 0..10:  # iterate over the half-open range 0..10
     if total &lt;= 100:
@@ -163,11 +245,53 @@ while n &gt; 0:  # loop while n is positive
 label = match res:  # match used as an expression
     Ok(v)  -&gt; f"ok:{v}"  # success: bind the payload to v
     Err(e) -&gt; f"err:{e}"  # failure: bind the error to e</code></pre>
+        <p>The Playground starts <code>total</code> at zero. The first loop adds 0 through 9, the countdown ends at zero and the match formats the success value. The last line is <code>45 0 ok:42</code>.</p>
+        <p><a href="./reference-errors.html#patterns">match statements and expressions</a></p>
+      </section>
+
+      <section id="errors" class="section-block">
+        <h2>Patterns and error handling</h2>
+        <p>Failure can be an ordinary typed value. A rejected proof is not a value the program can catch.</p>
+        <h3 id="options">Option and Result</h3>
+        <p>Use <code>Option[T]</code> when absence is enough: <code>Some(v)</code> carries a <code>T</code>, <code>None</code> carries nothing. Use <code>Result[T, E]</code> to distinguish <code>Ok(v)</code> from <code>Err(e)</code> with an error of type <code>E</code>. The error need not be a string.</p>
+        <p><a href="./stdlib-fs.html#FileError">FileError variants</a></p>
+        <h3 id="patterns">match and patterns</h3>
+        <p><code>match</code> tests arms in order. A variant pattern such as <code>Ok(n)</code> binds the payload inside that arm. Literals match their values; <code>_</code> ignores any value. Cover every possibility. In an expression, arms yield compatible values; in a statement, arms execute code.</p>
+        <h3 id="propagation">Early return with ?</h3>
+        <p><code>expr?</code> evaluates its operand once. <code>Ok</code> or <code>Some</code> yields its payload. <code>Err</code> or <code>None</code> returns immediately from the enclosing function, whose return type must accept that failure. In this example only the first call reaches <code>return Ok(n &gt; 0)</code>.</p>
+<pre data-pg-example="reference-propagate-en"><code class="language-anima">import std.strings as text
+
+def positive(s: str) -&gt; Result[bool, str]:
+    n = text.parse_int(s)?
+    return Ok(n &gt; 0)
+
+def main() -&gt; int:
+    for s in ["42", "oops"]:
+        match positive(s):
+            Ok(value) -&gt; print(value)
+            Err(_) -&gt; print("invalid")
+    return 0</code></pre>
+        <p>Expected lines: <code>True</code>, then <code>invalid</code>. A <code>?</code> does not release resources. Use <code>match</code> when you need to close a handle on failure.</p>
+        <p><a href="./reference-ownership.html#handles">Handle ownership</a></p>
       </section>
 
       <section id="functions" class="section-block">
-        <h2>6. Functions &amp; SPARK contracts</h2>
-        <p>Functions support <code>requires</code>, <code>ensures</code>, <code>decreases</code>, <code>old(...)</code>, and <code>result</code>. Every arithmetic operation, index, map lookup, and byte slice is proved safe; vacuous contracts are rejected.</p>
+        <h2>Functions and contracts</h2>
+        <p>A signature defines the interface. Contracts state what callers must establish and what the implementation must deliver.</p>
+        <h3 id="declarations">Functions and procedures</h3>
+        <pre data-no-code-actions><code>function = "def" name "(" [ parameters ] ")" [ "-&gt;" type ] ":" block
+parameters = parameter { "," parameter } [ "," ]
+parameter = [ "mut" | "own" ] name ":" type</code></pre>
+        <p>Parameter types are explicit. Omit the return annotation or write <code>-&gt; void</code> for a procedure. A value-returning function must return a compatible value. For instance, <code>def report(n: int):</code> can print <code>n</code> but cannot return it.</p>
+        <h3 id="modes">Parameter modes: mut and own</h3>
+        <table>
+          <tr><th>Parameter</th><th>Argument</th><th>Effect</th></tr>
+          <tr><td><code>x: T</code></td><td><code>x</code></td><td>Read access; handles are borrowed.</td></tr>
+          <tr><td><code>mut x: T</code></td><td><code>mut x</code></td><td>May update the caller’s data. Do not read x elsewhere in that statement.</td></tr>
+          <tr><td><code>own h: H</code></td><td><code>own h</code></td><td>Moves a handle to the callee. The caller must stop using it.</td></tr>
+        </table>
+        <h3 id="contracts">requires, ensures, old and result</h3>
+        <p><code>requires</code> is an obligation at each call and an assumption inside the function. <code>ensures</code> must hold on each return. In a postcondition <code>old(expr)</code> refers to the entry value, and <code>result</code> to the returned value. A <code>decreases</code> clause can supply a measure for recursive calls.</p>
 <pre data-pg-example="reference-contracts-en"><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # move amt into escrow; mut = may modify acc
     requires: acc.balance + acc.escrow &lt;= 1_000_000  # precondition the caller must establish
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # postcondition: old(...) is the value on entry
@@ -176,40 +300,26 @@ label = match res:  # match used as an expression
         acc.escrow = acc.escrow + amt  # put it into escrow
         return True  # report success
     return False  # not enough balance: change nothing</code></pre>
-        <ul>
-          <li><strong><code>mut</code> parameters:</strong> caller writes <code>mut arg</code>; the variable cannot be read elsewhere in the same statement to prevent aliasing bugs.</li>
-          <li><strong><code>own</code> parameters:</strong> transfers linear ownership of a handle into the callee.</li>
-        </ul>
-      </section>
-
-      <section id="entities" class="section-block">
-        <h2>7. Entities, relations &amp; algebraic types</h2>
-<pre data-pg-example="reference-entities-en"><code class="language-anima">entity Customer:  # UML entity (class)
-    id: int[1..100_000]  # attribute with a refined type
-
-entity Order:  # another entity
-    amount: int[1..1_000_000]  # order total, never zero or negative
-    rel buyer  -&gt; 1 Customer  # association: exactly one buyer
-    rel backup -&gt; 0..1 Customer  # association: optional backup contact
-    rel items  -&gt; 1..* LineItem  # association: one or more line items
-    invariant: amount &gt; 0  # class invariant checked by SPARK
-
-type Shape =  # algebraic data type (sum type)
-    | Circle(radius: int[1..1000])  # variant with one field
-    | Rect(w: int[1..1000], h: int[1..1000])  # variant with two fields
-    | Empty  # variant with no payload</code></pre>
-        <ul>
-          <li><strong>Multiplicities:</strong> <code>1 T</code> is <code>T</code>; <code>0..1 T</code> is <code>Option[T]</code>; <code>*</code>, <code>0..*</code>, <code>1..*</code>, <code>n</code>, <code>n..m</code>, <code>n..*</code> are <code>list[T]</code> with length bounds enforced at construction, update (<code>with</code> / assignment), and <code>json.decode</code>.</li>
-        </ul>
+        <p>Here the postcondition conserves the sum on both paths. It does not require the function to transfer the requested amount: returning <code>False</code> without changing anything also preserves the sum. To specify more, relate <code>result</code> to the entry balance and constrain both new balances.</p>
+        <p><a href="./reference-verification.html#obligations">Proof obligations</a></p>
       </section>
 
       <section id="ownership" class="section-block">
-        <h2>8. Ownership &amp; ports</h2>
-        <p>System handles (<code>TcpListener</code>, <code>TcpStream</code>, <code>UdpSocket</code>, <code>File</code>, <code>ThreadPool</code>, <code>Future[T]</code>, <code>Mutex[T]</code>) have a single linear owner and must be closed or transferred on every path, including early returns via <code>?</code>.</p>
+        <h2>Ownership and ports</h2>
+        <p>A handle tracks who may use a resource. A port protocol tracks which operation may occur next.</p>
+        <h3 id="handles">Borrowing, moving and closing</h3>
+        <p>A file, socket or thread pool has one owner. A borrowed handle cannot be closed or moved. Assignment to another name, returning it or passing <code>own h</code> transfers ownership. Close or transfer it on every path; a function cannot use <code>?</code> while it owns an open handle. A pool ends with <code>shutdown()</code>.</p>
+        <p><a href="./stdlib-fs.html#File.close">File.close</a> · <a href="./stdlib-socket.html">Sockets</a></p>
+        <h3 id="futures">Tasks and futures</h3>
+        <p>Shutting down a pool waits for its tasks. Discard an unwanted task result explicitly with <code>_ = pool.submit(...)</code>. A request started by <code>get_async</code> is different: await or gather its future on every path before returning or overwriting its last name. An await in a skipped branch does not count.</p>
+        <p><a href="./stdlib-concurrent.html">Concurrency APIs</a> · <a href="./stdlib-requests.html">HTTP requests</a></p>
+        <h3 id="ports">Port protocols and typestate</h3>
+        <p>The first <code>state</code> is initial. An <code>on</code> transition permits a call and names the next state. Here a write before opening is illegal. Return the port to its initial state when leaving the operation that opened it.</p>
+        <p><code>extern def</code> here declares a model event, not an automatic foreign binding. The VM logs port calls internally; native code does not write an audit record. Use an actual I/O API for a persistent effect.</p>
 <pre data-pg-example="reference-port-en"><code class="language-anima">port AuditLog:  # boundary to the outside world (UML port)
-    extern def open_log() -&gt; unit  # foreign function, implemented outside Anima
-    extern def write_entry(amt: int, ok: bool) -&gt; unit  # another foreign function
-    extern def close_log() -&gt; unit  # another foreign function
+    extern def open_log()
+    extern def write_entry(amt: int, ok: bool)
+    extern def close_log()
     protocol:  # typestate: the legal call order
         state Closed:  # initial state: log not open
             on open_log -&gt; Open  # calling open_log moves to Open
@@ -218,9 +328,68 @@ type Shape =  # algebraic data type (sum type)
             on close_log -&gt; Closed  # closing returns to Closed</code></pre>
       </section>
 
+      <section id="macros" class="section-block">
+        <h2>Macros</h2>
+        <p>Macros expand syntax before the resulting module is parsed. Expansion never grants a proof.</p>
+        <h3 id="templates">Templates and evaluation</h3>
+        <p><code>$x</code> substitutes syntax. Repeating it can repeat a computation. In a statement macro <code>$x:value</code> evaluates once. <code>stringify!</code> renders normalized syntax; <code>ident!</code> builds an identifier. The private <code>tmp</code> in this example does not overwrite the caller’s <code>tmp</code>, so the last line is 3.</p>
+<pre data-pg-example="reference-macros-en"><code class="language-anima">macro trace($x):
+    tmp = $x
+    print(stringify!($x), "=", tmp)
+
+def main() -&gt; int:
+    tmp = 3
+    trace!(tmp + 4)
+    print(tmp)
+    return 0</code></pre>
+        <h3 id="rules">Rules, tables and configuration</h3>
+        <p>Rules match in declaration order. <code>=</code> emits inline syntax, <code>:</code> a whole-line expansion. A final <code>*$rows</code> captures remaining arguments; <code>each</code> iterates over them. Inspect the result with <code>anima expand --cfg debug file.anm</code>. <code>cfg!</code> selects a branch. Use identical flags for <code>check</code>, <code>run</code> and <code>build</code>; other configurations need separate verification.</p>
+        <p><a href="./playground.html#example=doc-macro-table">Generate functions from rows</a> · <a href="./playground.html#example=doc-macro-trace">Compare syntax and value</a></p>
+        <h3 id="attributes">Blocks, attributes and derive</h3>
+        <p>A block macro receives the body last. Insert it exactly once on its own outer line. Function attributes wrap the body while preserving signature and contracts. <code>@derive</code> passes the entity name and field pairs to each selected macro.</p>
+        <p><a href="./playground.html#example=doc-macro-block">Wrap a function</a></p>
+        <h3 id="procedures">Bounded procedures and models</h3>
+        <p><code>macro def</code> inspects <code>Syntax</code> and returns <code>quote!(...)</code> or emits declarations with <code>emit:</code>. It cannot access files, processes or the network. Even untaken branches are checked. A procedure has at most 32 instructions; expansion must stabilize within 32 passes. Exceeding a budget stops compilation.</p>
+        <p>In the order table, change <code>return $2</code> to <code>return $1</code>. The generated function now violates its contract. Generating a monitor and code from one table does not, by itself, prove they agree.</p>
+        <p><a href="./playground.html#example=doc-macro-procedure">Procedure</a> · <a href="./playground.html#example=macros-orders">Five-kernel order table</a></p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">Rules, attributes and limits</a>.</p>
+      </section>
+
+      <section id="verification" class="section-block">
+        <h2>Verification and its limits</h2>
+        <p>Verification checks stated properties of the selected program. A bounded result applies only to the scope or trace depth checked.</p>
+        <h3 id="obligations">What each kernel checks</h3>
+        <table>
+          <tr><th>Kernel</th><th>Question about a payment</th></tr>
+          <tr><td>SPARK / AnimaSMT</td><td>Can the balance overflow? Is money conserved?</td></tr>
+          <tr><td>FSP / LTS</td><td>Can posting occur before reservation?</td></tr>
+          <tr><td>Petri / WF-Net</td><td>Can the workflow finish and return its audit slot?</td></tr>
+          <tr><td>Alloy / Relational</td><td>Within scope, can an order have two owners?</td></tr>
+          <tr><td>Protocol BMC</td><td>Within the step bound, can redelivery credit twice?</td></tr>
+        </table>
+        <h3 id="status">Reading a verification report</h3>
+        <table>
+          <tr><th>Status</th><th>Meaning</th></tr>
+          <tr><td><code>proved</code></td><td>The stated obligations were proved.</td></tr>
+          <tr><td><code>bounded_pass</code></td><td>Checks passed within the model bounds, not for arbitrary sizes.</td></tr>
+          <tr><td><code>not_applicable</code></td><td>No applicable check. This is not a proof or a failure.</td></tr>
+          <tr><td><code>failed</code></td><td>A check failed. Execution and native generation stop.</td></tr>
+          <tr><td><code>unknown</code></td><td>The verifier could not decide, for example after exhausting a budget. Execution and native generation also stop.</td></tr>
+        </table>
+        <h3 id="witness">Reproduce a counterexample</h3>
+        <p>Run the settlement preset. The first three kernels report <code>proved</code>, the last two <code>bounded_pass</code>. Change <code>when self.credits == 0</code> to <code>when self.credits &lt; 2</code>. Now a duplicate message can credit the account twice. Read the protocol trace: the program is rejected before <code>main</code> produces output.</p>
+        <p><a href="./playground.html#preset=settlement">Try settlement</a> · <a href="./reference-cli.html#diagnostics">Diagnostics and replay</a></p>
+      </section>
+
       <section id="concurrency" class="section-block">
-        <h2>9. Concurrency models (FSP / LTS)</h2>
-        <p>Processes (<code>machine</code>, <code>monitor</code>, <code>property</code>, <code>progress</code>) are composed in a <code>system</code> and model-checked for <code>deadlock_free</code>, safety, fair progress (Tarjan SCC), and bounded FLTL (<code>ltl: always ...</code>, <code>ltl: always (a -&gt; eventually b)</code>). Export to LTSA via <code>anima export --fsp</code>.</p>
+        <h2>Concurrent systems (FSP/LTS)</h2>
+        <p>A system composes finite-state participants. Verification explores their joint transitions, not an arbitrary OS thread schedule.</p>
+        <h3 id="machines">Machines, monitors and states</h3>
+        <p>A <code>machine</code> or <code>monitor</code> declares states and bounded <code>control</code> variables. An <code>on</code> action is enabled only when its <code>when</code> guard holds. Its body updates the variables; the target state’s invariant must hold. On the bridge, a red car can enter only when there are no blue cars and fewer than two red cars.</p>
+        <h3 id="composition">Composition and synchronization</h3>
+        <p><code>system</code> lists participants under <code>compose</code>. Participants sharing an action synchronize on it. Relabel with <code>/ {a -&gt; b}</code>, hide actions with <code>hide</code> and assign lower priority with <code>priority_low</code>.</p>
+        <h3 id="checks">Deadlock, safety and progress</h3>
+        <p><code>deadlock_free</code> checks for reachable deadlock. <code>satisfies</code> checks a safety <code>property</code> or a <code>progress</code> set under fair choice. The supported <code>ltl</code> forms include <code>always a</code> and <code>always (a -&gt; eventually b)</code>. The latter asks for a later exit after an entry; it does not identify individual cars.</p>
 <pre data-pg-example="reference-bridge-en"><code class="language-anima">monitor BridgeController:  # FSP/LTS monitor guarding the bridge
     red:  control int[0..2] = 0  # red cars currently on the bridge
     blue: control int[0..2] = 0  # blue cars currently on the bridge
@@ -244,14 +413,22 @@ system SingleLaneBridge:  # compose processes and model-check them
         deadlock_free  # no reachable deadlock
         satisfies OneWaySafety  # safety property: one direction at a time
         satisfies RedProgress  # progress property for red cars
-        ltl: always (red_enter -&gt; eventually red_exit)  # LTL: every red car that enters eventually exits</code></pre>
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+        <p><a href="./playground.html#example=single_lane_bridge">Complete bridge model</a></p>
       </section>
 
       <section id="workflows" class="section-block">
-        <h2>10. Workflows (Petri / WF-nets)</h2>
-        <p>A <code>workflow</code> is checked as a Workflow Net for boundedness, 1-safety, and van der Aalst soundness, plus per-path SPARK contracts and handle ownership. Invoke with <code>run_workflow Name(args...)</code>; export ISO PNML with <code>anima export --pnml</code>.</p>
+        <h2>Workflows (Petri/WF-Net)</h2>
+        <p>A workflow is an executable graph. Use <code>run_workflow</code> to invoke it with positional arguments.</p>
+        <h3 id="paths">Steps, choice and merge</h3>
+        <p>Start at <code>start</code>. A <code>step</code> can lead to another step or <code>done</code>. A <code>choice</code> selects one guarded route; <code>merge</code> reunites alternatives. A later read is legal only if every incoming path has assigned that name.</p>
+        <p><a href="./playground.html#example=doc-unassigned">Rejected: missing assignment on one path</a></p>
+        <h3 id="branches">fork, join and pools</h3>
+        <p><code>fork</code> starts every <code>branch</code>; <code>join</code> waits for all of them. A branch must not assign a name another branch uses, mutate a field or element in place, or return from the workflow. Use <code>acquire</code> and <code>release</code> in pairs for a <code>pool</code>. <code>sync</code> synchronizes with a monitor and <code>call</code> follows a port protocol.</p>
+        <h3 id="soundness">Soundness and 1-safety</h3>
+        <p><code>sound</code> requires a way to finish from every reachable marking, proper completion and no dead transitions. This is not a guarantee that every schedule terminates. <code>1_safe</code> limits ordinary control places to one token; counting pools have their own capacities. Remove <code>release slot</code> to see a resource leak.</p>
 <pre data-pg-example="reference-payment-en"><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # Petri/WF-Net workflow for one payment
-    verify: sound, 1_safe  # prove: always completes, at most one token per place
+    verify: sound, 1_safe
     pool slot: int[0..2] = 2  # resource pool with 2 slots that must be returned
 
     start -&gt; validate:  # entry step
@@ -280,8 +457,18 @@ system SingleLaneBridge:  # compose processes and model-check them
       </section>
 
       <section id="relational" class="section-block">
-        <h2>11. Bounded relational models (Alloy)</h2>
-        <p>A <code>model</code> compiles Alloy-style relational constraints over <code>entity</code> / <code>rel</code> graphs (<code>scope 1..8</code>, default 4) directly to CNF and solves them with Anima's built-in CDCL SAT solver.</p>
+        <h2>Bounded relational models</h2>
+        <p>A <code>model</code> describes possible graphs of entities and relations. The relational kernel searches finite instances using SAT.</p>
+        <h3 id="scope">Scope, facts and assertions</h3>
+        <p><code>scope</code> bounds each entity population (1 to 8, default 4). A <code>fact</code> restricts admissible graphs. An <code>assert</code> asks whether any admissible graph violates a property. A <code>run</code> instead asks for a witness. Request a nontrivial witness so that a missing edge cannot make a requirement vacuously true.</p>
+        <h3 id="navigation">Navigation, closure and quantifiers</h3>
+        <ul>
+          <li><strong>Built-in predicates:</strong> <code>acyclic</code>, <code>irreflexive</code>, <code>reflexive</code>, <code>symmetric</code>, <code>antisymmetric</code>, <code>transitive</code>, <code>injective</code>, <code>surjective</code>, <code>functional</code>, <code>total</code>.</li>
+          <li><strong>Navigation &amp; closure:</strong> <code>.r</code>, <code>.~r</code> (transpose), <code>.^r</code> (transitive closure), <code>.*r</code> (reflexive-transitive closure).</li>
+          <li><strong>Quantifiers &amp; cardinality:</strong> <code>forall</code>/<code>all</code>, <code>exists</code>/<code>some</code>, <code>no</code>, <code>one</code>, <code>lone</code> (including multi-variable <code>forall a, b: E =&gt; ...</code>); <code>one(S)</code>, <code>lone(S)</code>, <code>some(S)</code>, <code>no(S)</code>, <code>empty(S)</code>, <code>nonempty(S)</code>.</li>
+        </ul>
+        <h3 id="filesystem">Example: a directory tree</h3>
+        <p><code>f.~files</code> navigates from a file to its owners. <code>one</code> requires exactly one. <code>d.^subdirs</code> follows at least one edge, while <code>d.*subdirs</code> includes <code>d</code> itself. A successful check here says nothing about a tree with five directories.</p>
 <pre data-pg-example="reference-filesystem-en"><code class="language-anima">entity File:  # UML entity: a file
     name: str  # file name
 
@@ -303,16 +490,23 @@ model FileSystem:  # Alloy-style bounded relational model
     assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # assertion: different Dirs never share a child
 
     run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files  # run: the facts allow a nested file (not vacuous)</code></pre>
-        <ul>
-          <li><strong>Built-in predicates:</strong> <code>acyclic</code>, <code>irreflexive</code>, <code>reflexive</code>, <code>symmetric</code>, <code>antisymmetric</code>, <code>transitive</code>, <code>injective</code>, <code>surjective</code>, <code>functional</code>, <code>total</code>.</li>
-          <li><strong>Navigation &amp; closure:</strong> <code>.r</code>, <code>.~r</code> (transpose), <code>.^r</code> (transitive closure), <code>.*r</code> (reflexive-transitive closure).</li>
-          <li><strong>Quantifiers &amp; cardinality:</strong> <code>forall</code>/<code>all</code>, <code>exists</code>/<code>some</code>, <code>no</code>, <code>one</code>, <code>lone</code> (including multi-variable <code>forall a, b: E =&gt; ...</code>); <code>one(S)</code>, <code>lone(S)</code>, <code>some(S)</code>, <code>no(S)</code>, <code>empty(S)</code>, <code>nonempty(S)</code>.</li>
-        </ul>
       </section>
 
       <section id="protocols" class="section-block">
-        <h2>12. Distributed protocols (BMC)</h2>
-        <p>A <code>protocol</code> runs deterministic explicit-state BFS over finite-state roles and typed messages under configurable network faults (<code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code>, <code>partition</code>). Exhausting <code>max_states</code> fails verification as <code>UNKNOWN</code>.</p>
+        <h2>Distributed protocols (BMC)</h2>
+        <p>A <code>protocol</code> describes roles, messages and network faults. The checker explores bounded traces breadth first.</p>
+        <h3 id="roles">Roles, messages and actions</h3>
+        <p>A <code>role</code> has 1 to 6 instances, with at most 8 nodes in total. <code>state</code> fields and <code>message</code> payloads use booleans or bounded integers. An <code>action</code> can require <code>on recv</code> and a <code>when</code> guard. <code>send</code> targets one node; <code>broadcast</code> targets a role.</p>
+        <h3 id="bounds">Network, bounds and budgets</h3>
+        <p><code>network</code> flags include <code>async</code>, <code>fifo</code>, <code>drop</code>, <code>duplicate</code>, <code>reorder</code>, <code>crash</code> and <code>partition</code>. Do not combine <code>fifo</code> with <code>reorder</code>. <code>max_crashes</code> cannot exceed the number of nodes. Exhausting <code>max_states</code> before finishing gives <code>unknown</code>, not <code>bounded_pass</code>.</p>
+        <table>
+          <tr><th>Limit</th><th>Range</th><th>Default</th></tr>
+          <tr><td><code>max_inflight</code></td><td>0..16</td><td>4</td></tr>
+          <tr><td><code>bound</code></td><td>1..64</td><td>12</td></tr>
+          <tr><td><code>max_states</code></td><td>100..500000</td><td>100000</td></tr>
+        </table>
+        <h3 id="reachable">Invariants and reachability</h3>
+        <p><code>invariant</code> must hold in every explored state. <code>reachable</code> asks for at least one state. This example models a commit path: it declares <code>Abort</code> but has no action entering phase 3. It tests commit reachability, not the correctness of a complete two-phase commit implementation.</p>
 <pre data-pg-example="reference-protocol-en"><code class="language-anima">protocol TwoPhaseCommit:  # distributed protocol for the bounded model checker
     role Coordinator(1):  # exactly one coordinator node
         state phase: int[0..2] = 0  # 0 collecting votes, 1 committed, 2 aborted
@@ -359,7 +553,9 @@ model FileSystem:  # Alloy-style bounded relational model
       </section>
 
       <section id="stdlib" class="section-block">
-        <h2>13. Standard library</h2>
+        <h2>Library index</h2>
+        <p>Language constructs and library functions have separate references. The links below lead to signatures and runnable examples.</p>
+        <h3 id="modules">Built-ins and standard modules</h3>
         <p>Full module-by-module signatures, bounds obligations, and ownership rules live in the <a href="./stdlib.html">Standard Library Reference</a>.</p>
         <table>
           <thead><tr><th>Category</th><th>Modules</th></tr></thead>
@@ -370,15 +566,19 @@ model FileSystem:  # Alloy-style bounded relational model
       </section>
 
       <section id="cli" class="section-block">
-        <h2>14. CLI, LSP &amp; diagnostics</h2>
-<pre><code>anima init    [dir]
-anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
-anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
-anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
-anima fmt     [--check | -w] [path...]
+        <h2>Tools and diagnostics</h2>
+        <p>These commands belong to the Go host CLI. The standalone compiler has different commands.</p>
+        <h3 id="commands">Command synopsis</h3>
+        <pre><code>anima init    [--name pkg] [--force] [dir]
+anima pkg     &lt;sync|update|list|add&gt; [options]
+anima expand  [--cfg feature,...] &lt;file.anm&gt;
+anima fmt     [--check] [--stdout] [path...]
 anima lint    [--json] [--deny-warnings] [path...]
 anima doc     [--format md|json] [-o out_path] [path...]
-anima test    [--verbose] [path...]
+anima test    [-v] [--filter substr] [--seed N] [path...]
+anima check   [--cfg features] [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
+anima run     [--cfg features] [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
+anima build   [--cfg features] [-o out_bin] [--emit-c out.c] [file.anm]
 anima disasm  &lt;file.anm&gt;
 anima uml     [--format mermaid|dot] &lt;file.anm&gt;
 anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;
@@ -386,27 +586,14 @@ anima studio  [--addr 127.0.0.1:7788] &lt;file.anm&gt;
 anima lsp
 anima stdlib
 anima version</code></pre>
+        <p><a href="./bootstrap.html">Standalone compiler commands</a></p>
+        <h3 id="diagnostics">Diagnostics and replay</h3>
+        <p><code>anima check --json</code> reports <code>summary.&lt;kernel&gt;.status</code> after front-end checks. Lines and UTF-8 byte columns start at 1; trace indices start at 0. <code>anima check --save-cex trace.json model.anm</code> saves an LTS counterexample trace if available. <code>anima run --replay trace.json model.anm</code> displays a saved trace without executing the rejected program.</p>
         <ul>
           <li><strong>Structured JSON diagnostics:</strong> <code>anima check --json</code> emits <code>anima.diagnostics/v2</code> JSON for CI and AI repair loops.</li>
           <li><strong>Native compilation:</strong> <code>anima build</code> auto-detects <code>gcc</code>, <code>clang</code>, or MSVC <code>cl.exe</code> (override with <code>ANIMA_CC</code>).</li>
           <li><strong>Editor integration:</strong> <code>anima lsp</code> powers the universal VS Code / VS Code Insiders / Cursor <code>.vsix</code> extension published with every GitHub Release.</li>
         </ul>
-      </section>
-      <section id="macros" class="section-block">
-        <h2>15. Macros</h2>
-        <p>A template takes syntax, not a precomputed value. Here <code>stringify!</code> prints the expression and a private temporary evaluates it once. The caller's <code>tmp</code> stays 3.</p>
-<pre data-pg-example="reference-macros-en"><code class="language-anima">macro trace($x):
-    tmp = $x
-    print(stringify!($x), "=", tmp)
-
-def main() -&gt; int:
-    tmp = 3
-    trace!(tmp + 4)
-    print(tmp)
-    return 0</code></pre>
-        <p>Inspect the result with <code>anima expand file.anm</code>. Use the same <code>--cfg debug</code> before the file with expand, check, run and build. Each configuration is checked independently.</p>
-        <p><a href="./playground.html#example=macros-orders">Try the five-kernel order table</a>. A rule generates both a monitor and checked transitions. A bounded procedure selects integer fields for <code>@derive</code>. Change <code>return $2</code> to <code>return $1</code>: the generated contract fails and execution stops.</p>
-        <p>Procedures only inspect syntax and emit trees, without file, process or network access. <a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">Rules, attributes and limits</a>.</p>
       </section>
     </main>
   </div>

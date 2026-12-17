@@ -624,7 +624,7 @@ td strong { color: var(--text); }
   margin-top: 18px;
 }
 
-/* Shared standard library navigation and signature reference */
+/* Shared language and standard library navigation */
 .api-sidebar summary {
   cursor: pointer;
   margin-bottom: 12px;
@@ -698,6 +698,31 @@ td strong { color: var(--text); }
   color: var(--text);
 }
 .api-entry p { margin: 8px 0 2px; }
+.language-sidebar a:not([hidden]), .chapter-entry .api-row b {
+  font-family: var(--font-sans);
+}
+.chapter-entry { padding: 8px 0; }
+.chapter-entry .api-row {
+  display: flex;
+  justify-content: space-between;
+  border: 0;
+  padding: 5px 8px;
+}
+.chapter-links { padding: 2px 8px; font-size: 0.9rem; line-height: 1.9; }
+.chapter-links, .chapter-links a { color: var(--text-muted); }
+.chapter-links a:hover { color: var(--accent); }
+.language-content h2 a { color: inherit; }
+.language-content section:target h2 a { color: var(--accent); }
+.language-content p { max-width: 76ch; }
+.chapter-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  margin-top: 36px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.chapter-nav a:last-child { text-align: right; }
 @media (max-width: 900px) {
   .api-sidebar { padding: 0; }
   .api-sidebar summary { margin-bottom: 0; }
