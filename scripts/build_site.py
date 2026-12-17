@@ -6,6 +6,7 @@ import subprocess
 import sys
 from playground_examples import write_catalog
 from stdlib_reference import write_reference
+from language_reference import write_language_reference
 
 
 def version_urls(root, page, urls):
@@ -31,6 +32,8 @@ def build(wasm, out):
     shutil.copyfile(runtime, out / "wasm_exec.js")
     write_catalog(out)
     write_reference(out)
+    write_language_reference(out, False)
+    write_language_reference(out / "zh", True)
 
     # Hash dependencies first so a new WASM binary changes the worker and page URLs.
     version_urls(out, out / "playground-worker.js", ["./wasm_exec.js", "./anima.wasm"])

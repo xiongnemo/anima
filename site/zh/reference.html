@@ -20,7 +20,7 @@
         <a href="./quickstart.html">快速开始</a>
         <a href="./playground.html">在线试玩</a>
         <a href="./index.html#kernels">验证核</a>
-        <a href="./index.html#bootstrap">自举</a>
+        <a href="./bootstrap.html">自举</a>
         <a href="./examples.html">示例</a>
         <a href="./reference.html" aria-current="page">语言参考</a>
         <a href="./stdlib.html">标准库</a>
@@ -33,47 +33,51 @@
   </header>
 
   <div class="docs-shell">
-    <aside class="sidebar">
-      <input class="search-box" type="search" placeholder="筛选章节（按 /）" aria-label="筛选语言参考章节" data-ref-search />
-      <ul class="toc-list">
-        <li><a href="#lexical">1. 词法结构</a></li>
-        <li><a href="#modules">2. 模块与导入</a></li>
-        <li><a href="#types">3. 类型与精化范围</a></li>
-        <li><a href="#expressions">4. 表达式与运算符</a></li>
-        <li><a href="#statements">5. 语句与控制流</a></li>
-        <li><a href="#functions">6. 函数与 SPARK 契约</a></li>
-        <li><a href="#entities">7. 实体、关系与代数类型</a></li>
-        <li><a href="#ownership">8. 所有权与 Port 协议</a></li>
-        <li><a href="#concurrency">9. 并发模型（FSP / LTS）</a></li>
-        <li><a href="#workflows">10. 工作流（Petri / WF-Net）</a></li>
-        <li><a href="#relational">11. 有界关系模型（Alloy）</a></li>
-        <li><a href="#protocols">12. 分布式协议（BMC）</a></li>
-        <li><a href="#stdlib">13. 标准库速览</a></li>
-        <li><a href="#cli">14. CLI、LSP 与诊断</a></li>
-        <li><a href="#macros">15. 宏</a></li>
-      </ul>
-    </aside>
+    <!-- Language sidebar -->
 
     <main class="docs-content">
       <h1>Anima 语言参考</h1>
-      <p class="section-sub">
-        Anima（<code>.anm</code>）权威参考手册：语法、类型系统、五大内置验证核、标准库与工具链 CLI。Markdown 原文：<a href="https://github.com/xiongnemo/anima/blob/main/docs/reference.md" target="_blank" rel="noopener">docs/reference.md</a>。
-      </p>
+        <p>Anima 是一门静态类型的系统编程语言。在同一个 <code>.anm</code> 文件里，你可以写支付逻辑，规定哪些余额之和必须保持不变，再检查一条消息收到两次会怎样。本手册说明各个语言结构的写法、含义和验证边界。</p>
+        <p><a href="./quickstart.html">第一次写 Anima</a> · <a href="./reference-types.html#ranges">查 int[lo..hi]</a> · <a href="./reference-errors.html#propagation">查 ?</a> · <a href="./reference-verification.html#status">读懂验证结果</a> · <a href="./stdlib.html">查标准库函数</a></p>
+        <p>按 <code>/</code> 跨章搜索。点击示例的「在线运行」，即可在试玩页打开补齐了上下文和示例输入的代码。</p>
+      <section id="execution" class="section-block">
+        <h2>程序与执行</h2>
+        <p>源文件由一组声明组成。普通语句写在函数等结构的主体里，不直接写在文件顶层。</p>
+        <h3 id="entry">入口与输出</h3>
+        <p>程序入口通常是无参数的 <code>main</code>。这里实参 <code>41</code> 在参数范围内，加一得到的 <code>42</code> 也在返回范围内。<code>print</code> 输出这个值，<code>return 0</code> 结束 <code>main</code>。</p>
+<pre data-pg-example="reference-entry-zh"><code class="language-anima">def successor(n: int[0..99]) -&gt; int[1..100]:
+    ensures: result == n + 1
+    return n + 1
 
-      <div class="search-empty" data-search-empty>
-        没有匹配的章节。清空搜索框即可显示全部 14 个章节。
-      </div>
+def main() -&gt; int:
+    print(successor(41))
+    return 0</code></pre>
+        <p>把 <code>41</code> 改为 <code>100</code>，程序在打印前就会被验证器拒绝。没有 <code>main</code> 时，普通 VM 运行模式会尝试第一个无参数工作流；纯模型文件不需要入口就能验证。</p>
+        <h3 id="phases">从源码到执行</h3>
+        <p>宏展开得到当前配置的源码。编译器解析声明、解析导入、检查类型，再把证明义务交给适用的验证核。通过后，<code>anima run</code> 才能执行字节码，<code>anima build</code> 才能经 C11 生成原生程序。在线试玩在 Worker 中运行 WebAssembly 版本。</p>
+        <p><a href="./reference-verification.html">验证结果</a> · <a href="./bootstrap.html">Anima 如何编译自身</a></p>
+        <h3 id="notation">语法记号</h3>
+        <p>语法框描述一种写法，不是可运行的程序。引号内是原样写出的符号，未加引号的名字表示语法类别，<code>|</code> 分隔备选项，<code>[ … ]</code> 表示可省略，<code>{ … }</code> 表示可重复零次或多次。代码块在 <code>:</code> 后另起一行并缩进。</p>
+        <pre data-no-code-actions><code>module = { declaration }
+return_statement = "return" [ expression ]</code></pre>
+      </section>
 
       <section id="lexical" class="section-block">
-        <h2>1. 词法结构</h2>
-        <ul>
-          <li><strong>编码与缩进：</strong>UTF-8 源文件，采用 Python 风格缩进（<code>INDENT</code> / <code>DEDENT</code>，推荐 4 空格；禁止 Tab 与混用缩进）。</li>
-          <li><strong>注释与文档注释：</strong><code>#</code> 为普通行注释；<code>##</code> 修饰紧跟其后的声明或成员（支持 Markdown）；<code>##!</code> 修饰当前整个模块。LSP 悬停/补全/参数提示与 <code>anima doc</code> 会自动提取渲染。</li>
-          <li><strong>标识符：</strong>ASCII 字母或 <code>_</code> 开头，后接字母、数字或 <code>_</code>。</li>
-          <li><strong>整数字面量：</strong>有符号 64 位整数，支持十进制（<code>42</code>、<code>1_000_000</code>）、十六进制（<code>0xFF</code>）、二进制（<code>0b1010</code>）与八进制（<code>0o755</code>）。</li>
-          <li><strong>字符串与 f-string：</strong>支持单行（<code>"hi\n"</code>、<code>'hi'</code>）与三引号多行字面量（<code>"""..."""</code>、<code>'''...'''</code>，自动剥离公共前导缩进），支持 <code>\n \r \t \\ \" \' \xNN</code>（禁止 NUL 字节）。格式化字符串：<code>f"balance={acc.balance}"</code> 与 <code>f"""..."""</code>（花括号用 <code>{{</code> / <code>}}</code> 转义）。</li>
-          <li><strong>布尔与空值：</strong><code>True</code>、<code>False</code>、<code>None</code>。</li>
-        </ul>
+        <h2>词法结构</h2>
+        <p>词法器把 UTF-8 源码分解为名称、关键字、字面量、运算符和表示行与缩进的标记。</p>
+        <h3 id="layout">行、缩进与注释</h3>
+        <p>每级缩进推荐四个空格。宿主词法器把一个制表符计作四个空格，同一行的前导缩进不能混用两者。退格时要回到已有层级。空行和纯注释行不开始新块。括号内可以换行，管道也可以缩进后以 <code>|&gt;</code> 续行。</p>
+        <p><code>#</code> 开始行注释，<code>##</code> 说明紧随其后的声明或成员，<code>##!</code> 说明整个模块。语言服务器和 <code>anima doc</code> 会读取文档注释。</p>
+        <h3 id="names">标识符与关键字</h3>
+        <pre data-no-code-actions><code>name = ( letter | "_" ) { letter | digit | "_" }</code></pre>
+        <p>名称区分大小写。宿主词法器接受 Unicode 字母和十进制数字。为兼顾不同工具，建议使用 ASCII 名称。以下保留字不能用作普通名称：</p>
+        <pre data-no-code-actions><code>import  as  def  mut  if  elif  else  match  for  in  while  return
+run_workflow  and  or  not  implies  True  False  None  with</code></pre>
+        <p><code>entity</code>、<code>requires</code>、<code>own</code>、<code>state</code> 和 <code>model</code> 等只在特定位置有特殊含义。宏引擎保留前缀 <code>__anm_macro_</code>。</p>
+        <h3 id="numbers">整数、布尔值与 None</h3>
+        <p>可写十进制 <code>1_000</code>、十六进制 <code>0xFF</code> 或二进制 <code>0b1010</code>。宿主按八进制解释前导零（<code>010</code> 是 8），不接受 <code>0o755</code>。负号是一元运算符。<code>True</code> 和 <code>False</code> 是布尔值；<code>None</code> 表示可选值缺失，不是通用空指针。</p>
+        <h3 id="strings">字符串与插值</h3>
+        <p>单引号和双引号都可以包围字符串。转义包括 <code>\n</code>、<code>\r</code>、<code>\t</code>、<code>\\</code>、<code>\"</code> 和 <code>\'</code>。不要用 <code>\xNN</code> 表示字节。三引号会去除公共缩进。前缀 <code>f</code> 启用表达式插值，<code>{{</code>、<code>}}</code> 表示花括号本身。</p>
 <pre data-pg-example="reference-banner-zh"><code class="language-anima">##! 模块文档注释（描述当前整个文件）。
 
 ## 声明文档注释，支持行内 `code` 高亮。
@@ -83,30 +87,38 @@ def banner(name: str, count: int) -&gt; str:
     Hello, {name}!
     Items: {count}
     """</code></pre>
-        <h3>硬关键字</h3>
-        <pre><code>import  as  def  mut  if  elif  else  match  for  in  while  return
-run_workflow  and  or  not  implies  True  False  None  with</code></pre>
       </section>
 
       <section id="modules" class="section-block">
-        <h2>2. 模块与导入</h2>
-        <p>标准库模块与本地 <code>.anm</code> 文件均在文件顶部导入。循环本地导入会被拒绝；所有导入模块在执行前联合完成全部验证。</p>
+        <h2>模块与导入</h2>
+        <p>导入为模块指定当前文件中的名称。用点号访问模块声明。</p>
+        <h3 id="alias">模块名与别名</h3>
+        <pre data-no-code-actions><code>import_decl = "import" ( name { "." name } | string ) [ "as" name ]</code></pre>
+        <p>在文件顶层导入。<code>import std.json</code> 绑定 <code>json</code>，<code>import std.socket as sock</code> 绑定 <code>sock</code>。本地模块默认使用去掉 <code>.anm</code> 的文件名，路径相对导入它的文件解析。循环导入会被拒绝。</p>
 <pre data-pg-example="reference-imports-zh"><code class="language-anima">import std.socket as sock  # 标准库模块，以 sock. 访问
 import std.json as json  # JSON 编解码，以 json. 访问
 import std.concurrent as conc  # 经过验证的并发原语，以 conc. 访问
 import "./lexer.anm" as lex  # 相对当前文件的本地模块，以 lex. 访问</code></pre>
+        <p>在线试玩使用单个源文件，因此会注释掉本地导入。在本地，导入的声明与调用方一起检查。</p>
+        <h3 id="packages">包与锁文件</h3>
+        <p>在 <code>anima.toml</code> 声明依赖。运行 <code>anima pkg sync</code> 解析依赖，并提交生成的 <code>anima.lock</code>。导入只读取本地源码，缺少固定版本或校验和不符都会失败。CI 用 <code>anima pkg sync --locked</code> 恢复固定版本，不改锁文件。<code>--offline</code> 要求已有缓存。</p>
+        <h3 id="macro-imports">宏模块</h3>
+        <p><code>import macro "./choices.anm" as c</code> 加载只含宏定义的本地模块。在展开阶段用 <code>c.choose!(second)</code> 调用规则。</p>
+        <p><a href="./reference-macros.html">宏展开</a> · <a href="./stdlib.html">标准库模块</a></p>
       </section>
 
       <section id="types" class="section-block">
-        <h2>3. 类型与精化范围</h2>
+        <h2>类型与精化范围</h2>
+        <p>类型标注说明需要的类型。省略局部变量的标注意味着由编译器推断，并非等到运行时再检查。</p>
+        <h3 id="values">值与类型名称</h3>
         <table>
           <thead><tr><th>类型</th><th>说明</th></tr></thead>
           <tbody>
             <tr><td><code>int</code></td><td>有符号 64 位整数；算术溢出在编译期静态拒绝。</td></tr>
             <tr><td><code>int[lo..hi]</code></td><td>精化整数范围（<code>lo &lt;= x &lt;= hi</code>），在每次声明、赋值与传参处静态证明。</td></tr>
             <tr><td><code>bool</code></td><td>布尔类型（<code>True</code> / <code>False</code>）。</td></tr>
-            <tr><td><code>str</code></td><td>不可变 UTF-8 字符串（永不含 NUL 字节）。</td></tr>
-            <tr><td><code>unit</code></td><td>空返回类型 <code>()</code>（过程函数可省略）。</td></tr>
+            <tr><td><code>str</code></td><td>不可变字符串，长度按字节计算。</td></tr>
+            <tr><td><code>void</code></td><td>无返回值，过程可以省略返回标注。<code>unit</code> 不是内置类型。</td></tr>
             <tr><td><code>list[T]</code></td><td>可变长同构列表。</td></tr>
             <tr><td><code>map[K, V]</code></td><td>键值映射（<code>K</code> 为 <code>int</code>、<code>str</code> 或 <code>bool</code>）。</td></tr>
             <tr><td><code>Option[T]</code></td><td><code>Some(T)</code> 或 <code>None</code>。</td></tr>
@@ -114,6 +126,12 @@ import "./lexer.anm" as lex  # 相对当前文件的本地模块，以 lex. 访�
             <tr><td><code>ByteView</code></td><td>不可变零拷贝字节视图（<code>std.bytes</code>）。</td></tr>
           </tbody>
         </table>
+        <p><code>"42"</code> 不是 <code>int</code>。字符串需要显式解析并处理失败。<code>len("中文")</code> 是 6；要统计 Unicode 标量值或严格解码，请用 <code>std.utf8</code>。</p>
+        <p><a href="./stdlib-prelude.html">内置类型</a> · <a href="./stdlib-utf8.html">UTF-8</a> · <a href="./reference-errors.html">处理解析错误</a></p>
+        <h3 id="ranges">类型别名与闭区间</h3>
+        <pre data-no-code-actions><code>alias = "type" name "=" type
+refinement = "int" "[" integer ".." integer "]"</code></pre>
+        <p><code>int[0..10]</code> 包含两个端点。<code>type</code> 为范围命名，不会自动转换数值。每次赋值、传参和返回都要满足对应范围。下例结束时 <code>i == 10</code>；把 <code>&lt;</code> 改成 <code>&lt;=</code> 会允许把 11 赋给 <code>i</code>。</p>
 <pre data-pg-example="reference-ranges-zh"><code class="language-anima">type Money = int[0..1_000_000]  # 带区间细化的类型别名
 type Port  = int[1..65535]  # TCP/UDP 端口号
 
@@ -121,31 +139,95 @@ i: int[0..10] = 0  # 带类型标注的变量：SPARK 会追踪其范围
 while i &lt; 10:  # i 小于 10 时继续循环
     decreases: 10 - i  # 终止度量：每次迭代必须减小
     i = i + 1  # 计数器加一</code></pre>
+        <h3 id="containers">列表、映射与访问</h3>
+        <p>列表下标从零开始。读取 <code>xs[i]</code> 需要证明 <code>0 &lt;= i and i &lt; len(xs)</code>。读取 <code>m[k]</code> 前要确定 <code>k in m</code>。空容器无法确定元素类型时，应显式标注。</p>
+<pre data-pg-example="reference-lookup-zh"><code class="language-anima">def lookup(scores: map[str, int], name: str) -&gt; Option[int]:
+    if name in scores:
+        return Some(scores[name])
+    return None
+
+def main() -&gt; int:
+    scores: map[str, int] = {"Ada": 9}
+    print(lookup(scores, "Ada"), lookup(scores, "Bo"))
+    return 0</code></pre>
+      </section>
+
+      <section id="entities" class="section-block">
+        <h2>实体与代数类型</h2>
+        <p>实体把同时存在的字段组合起来，和类型则表示多个变体中的一个。</p>
+        <h3 id="fields">字段与不变式</h3>
+        <p>在 <code>entity</code> 下声明字段。用 <code>Customer(1)</code> 构造实例，用 <code>customer.id</code> 读取字段。<code>invariant</code> 约束合法实例的字段关系。<code>mut</code> 操作返回前要恢复不变式。<code>e with { amount: 50 }</code> 生成更新后的副本，不给 <code>e.amount</code> 赋值。</p>
+        <h3 id="relations">关联与多重性</h3>
+        <pre data-no-code-actions><code>relation = "rel" name "-&gt;" multiplicity name</code></pre>
+        <ul>
+          <li><strong>多重性：</strong><code>1 T</code> 对应 <code>T</code>；<code>0..1 T</code> 对应 <code>Option[T]</code>；<code>*</code>、<code>0..*</code>、<code>1..*</code>、<code>n</code>、<code>n..m</code>、<code>n..*</code> 对应 <code>list[T]</code>，其长度上下界在构造、更新（<code>with</code> / 赋值）与 <code>json.decode</code> 处作为实体不变式强制检查。</li>
+        </ul>
+        <p><a href="./reference-relational.html">检查实体关系图</a></p>
+        <h3 id="variants">变体与构造器</h3>
+        <p><code>Shape</code> 的每个变体有自己的数据。<code>Circle(2)</code> 携带半径，<code>Rect(3, 4)</code> 携带两个尺寸，<code>Empty</code> 不携带数据。用 <code>match</code> 取出字段，避免访问其他变体才有的字段。</p>
+<pre data-pg-example="reference-entities-zh"><code class="language-anima">entity Customer:  # UML 实体（类）
+    id: int[1..100_000]  # 带细化类型的属性
+
+entity Order:  # 另一个实体
+    amount: int[1..1_000_000]  # 订单金额，不可能为零或负数
+    rel buyer  -&gt; 1 Customer  # 关联：恰好一个买家
+    rel backup -&gt; 0..1 Customer  # 关联：可选的备用联系人
+    rel items  -&gt; 1..* LineItem  # 关联：一个或多个订单项
+    invariant: amount &gt; 0  # 由 SPARK 检查的类不变式
+
+type Shape =  # 代数数据类型（和类型）
+    | Circle(radius: int[1..1000])  # 带一个字段的变体
+    | Rect(w: int[1..1000], h: int[1..1000])  # 带两个字段的变体
+    | Empty  # 不带载荷的变体</code></pre>
+        <p><a href="./reference-errors.html#patterns">模式匹配</a> · <a href="./playground.html#example=doc-adt">构造圆形</a></p>
       </section>
 
       <section id="expressions" class="section-block">
-        <h2>4. 表达式与运算符</h2>
+        <h2>表达式与运算符</h2>
+        <p>表达式产生值。括号可以改变运算符优先级决定的分组方式。</p>
+        <h3 id="precedence">优先级与结合性</h3>
+        <p>表格从弱到强排列。同级算术运算左结合，<code>implies</code> 右结合。<code>a &lt; b &lt; c</code> 会拿布尔值和 <code>c</code> 比较，请写 <code>a &lt; b and b &lt; c</code>。</p>
         <table>
-          <thead><tr><th>优先级</th><th>运算符</th><th>含义</th></tr></thead>
-          <tbody>
-            <tr><td>1</td><td><code>|&gt;</code></td><td>管道（<code>x |&gt; f(a)</code> 等价于 <code>f(x, a)</code>）</td></tr>
-            <tr><td>2</td><td><code>implies</code></td><td>布尔蕴涵</td></tr>
-            <tr><td>3–5</td><td><code>or</code>、<code>and</code>、<code>not</code></td><td>短路逻辑运算</td></tr>
-            <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>比较与成员测试</td></tr>
-            <tr><td>7</td><td><code>with</code></td><td>实体函数式拷贝更新（<code>e with { f: v }</code>）</td></tr>
-            <tr><td>8–11</td><td><code>|</code>、<code>^</code>、<code>&amp;</code>、<code>&lt;&lt; &gt;&gt;</code></td><td>位运算（移位数静态证明在 <code>0..63</code>）</td></tr>
-            <tr><td>12–13</td><td><code>+ -</code>、<code>* / %</code></td><td>算术运算（静态证明无溢出且除数 <code>!= 0</code>）</td></tr>
-            <tr><td>14–15</td><td><code>-x ~x</code>、<code>e? e[i] e.f e(...)</code></td><td>一元运算、错误传播、下标索引、成员与调用</td></tr>
-          </tbody>
+          <tr><th>级别</th><th>运算符</th><th>含义</th></tr>
+          <tr><td>1</td><td><code>|&gt;</code></td><td>管道</td></tr>
+          <tr><td>2</td><td><code>implies</code></td><td>蕴涵</td></tr>
+          <tr><td>3</td><td><code>or</code></td><td>逻辑或</td></tr>
+          <tr><td>4</td><td><code>and</code></td><td>逻辑与</td></tr>
+          <tr><td>5</td><td><code>not</code></td><td>逻辑非</td></tr>
+          <tr><td>6</td><td><code>== != &lt; &lt;= &gt; &gt;= in</code></td><td>比较与成员测试</td></tr>
+          <tr><td>7</td><td><code>..</code></td><td>循环区间</td></tr>
+          <tr><td>8</td><td><code>with</code></td><td>更新实体副本</td></tr>
+          <tr><td>9</td><td><code>|</code></td><td>按位或</td></tr>
+          <tr><td>10</td><td><code>^</code></td><td>按位异或</td></tr>
+          <tr><td>11</td><td><code>&amp;</code></td><td>按位与</td></tr>
+          <tr><td>12</td><td><code>&lt;&lt; &gt;&gt;</code></td><td>移位</td></tr>
+          <tr><td>13</td><td><code>+ -</code></td><td>加、减</td></tr>
+          <tr><td>14</td><td><code>* / %</code></td><td>乘、除、取余</td></tr>
+          <tr><td>15</td><td><code>-x ~x</code></td><td>取负、按位取反</td></tr>
+          <tr><td>16</td><td><code>e? e[i] e.f e(...)</code></td><td>传播、下标、成员、调用</td></tr>
         </table>
+        <h3 id="arithmetic">算术与边界</h3>
+        <p><code>1 + 2 * 3</code> 得到 7。整数算术不得溢出，<code>/</code> 和 <code>%</code> 的除数不能为零，移位数必须在 <code>0..63</code> 内。可用分支保护运算，或以精化类型限制输入。</p>
+        <h3 id="pipeline">调用、匿名函数与管道</h3>
+        <p><code>x |&gt; f(a)</code> 把 <code>x</code> 放在第一个参数的位置，等价于 <code>f(x, a)</code>。<code>(acc, x) =&gt; acc + x</code> 是带参数的匿名函数。下例先用 <code>filter</code> 留下 1、3、4，再用 <code>map</code> 各乘十，最后以 0 为初值用 <code>fold</code> 累加，得到 80。</p>
 <pre data-pg-example="reference-pipeline-zh"><code class="language-anima">total = [1, -2, 3, 4]  # 用列表字面量开始管道
     |&gt; filter((x) =&gt; x &gt; 0)  # 只保留正数
     |&gt; map((x) =&gt; x * 10)  # 每个乘以 10
     |&gt; fold(0, (acc, x) =&gt; acc + x)  # 从 0 开始累加</code></pre>
+        <p><a href="./stdlib-fp.html">管道函数</a> · <a href="./reference-errors.html#propagation">? 运算符</a></p>
       </section>
 
       <section id="statements" class="section-block">
-        <h2>5. 语句与控制流</h2>
+        <h2>语句与控制流</h2>
+        <p>语句用于绑定名称、改变状态或选择下一步执行的代码块。</p>
+        <h3 id="assignment">赋值与返回</h3>
+        <pre data-no-code-actions><code>binding = name [ ":" type ] "=" expression
+update = target ( "+=" | "-=" | "*=" ) expression</code></pre>
+        <p><code>n = 4</code> 引入类型由编译器推断的局部变量；<code>n: int[0..9] = 4</code> 还规定了取值范围。赋值目标也可以是可写字段或元素。<code>return expr</code> 返回值并结束函数，单独的 <code>return</code> 可让过程提前结束。</p>
+        <h3 id="branches">if、elif 与 else</h3>
+        <p>条件必须是布尔值。执行第一个条件为真的分支，其余情况可由 <code>else</code> 处理。分支条件也能用于证明：进入 <code>if n &gt; 0:</code> 后，除数 <code>n</code> 必不为零。</p>
+        <h3 id="loops">for、while 与终止性</h3>
+        <p><code>for i in 0..10</code> 依次取 0 到 9，不包含右端点，这与精化类型 <code>int[0..10]</code> 不同。遍历列表时依次绑定元素。<code>while</code> 在每次迭代前检查条件。<code>invariant</code> 要在首次进入前成立并在每轮后保持，<code>decreases</code> 给出严格减小的非负度量。</p>
 <pre data-pg-example="reference-statements-zh"><code class="language-anima"># 有界 for 循环
 for i in 0..10:  # 遍历半开区间 0..10
     if total &lt;= 100:
@@ -163,11 +245,53 @@ while n &gt; 0:  # n 为正时循环
 label = match res:  # 作为表达式使用的 match
     Ok(v)  -&gt; f"ok:{v}"  # 成功：把载荷绑定到 v
     Err(e) -&gt; f"err:{e}"  # 失败：把错误绑定到 e</code></pre>
+        <p>试玩页从 <code>total = 0</code> 开始。第一段累加 0 到 9，倒计数到 0 后，模式匹配将成功值格式化。最后一行是 <code>45 0 ok:42</code>。</p>
+        <p><a href="./reference-errors.html#patterns">match 语句与表达式</a></p>
+      </section>
+
+      <section id="errors" class="section-block">
+        <h2>模式匹配与错误处理</h2>
+        <p>操作失败可以表示为普通的带类型的值。验证不通过则不是程序能捕获的值。</p>
+        <h3 id="options">Option 与 Result</h3>
+        <p>只需表示有无时用 <code>Option[T]</code>：<code>Some(v)</code> 携带 <code>T</code>，<code>None</code> 不带数据。需要失败原因时用 <code>Result[T, E]</code>：成功为 <code>Ok(v)</code>，失败为 <code>Err(e)</code>，类型 <code>E</code> 不必是字符串。</p>
+        <p><a href="./stdlib-fs.html#FileError">FileError 变体</a></p>
+        <h3 id="patterns">match 与模式</h3>
+        <p><code>match</code> 按顺序检查各分支。<code>Ok(n)</code> 等变体模式在分支内绑定数据。字面量匹配对应值，<code>_</code> 匹配任意值且不绑定。分支要覆盖所有情况。作为表达式时各分支产生类型相容的值；作为语句时各分支执行代码。</p>
+        <h3 id="propagation">用 ? 提前返回</h3>
+        <p><code>expr?</code> 对操作数求值一次。<code>Ok</code> 或 <code>Some</code> 给出内部值，<code>Err</code> 或 <code>None</code> 让所在函数立即返回，函数返回类型必须能接收这种失败。下例只有第一次调用能执行到 <code>return Ok(n &gt; 0)</code>。</p>
+<pre data-pg-example="reference-propagate-zh"><code class="language-anima">import std.strings as text
+
+def positive(s: str) -&gt; Result[bool, str]:
+    n = text.parse_int(s)?
+    return Ok(n &gt; 0)
+
+def main() -&gt; int:
+    for s in ["42", "oops"]:
+        match positive(s):
+            Ok(value) -&gt; print(value)
+            Err(_) -&gt; print("invalid")
+    return 0</code></pre>
+        <p>依次输出 <code>True</code> 和 <code>invalid</code>。<code>?</code> 不释放资源；失败时需要关闭句柄就用 <code>match</code>。</p>
+        <p><a href="./reference-ownership.html#handles">句柄所有权</a></p>
       </section>
 
       <section id="functions" class="section-block">
-        <h2>6. 函数与 SPARK 契约</h2>
-        <p>函数支持 <code>requires</code>、<code>ensures</code>、<code>decreases</code>、<code>old(...)</code> 与 <code>result</code>。所有算术运算、数组下标、Map 查找与字节切片均静态证明安全；空洞（不可满足）契约会被自动拒收。</p>
+        <h2>函数与契约</h2>
+        <p>签名定义接口。契约说明调用方要保证什么，以及实现必须兑现什么。</p>
+        <h3 id="declarations">函数与过程</h3>
+        <pre data-no-code-actions><code>function = "def" name "(" [ parameters ] ")" [ "-&gt;" type ] ":" block
+parameters = parameter { "," parameter } [ "," ]
+parameter = [ "mut" | "own" ] name ":" type</code></pre>
+        <p>参数要写明类型。过程可以省略返回标注，也可写 <code>-&gt; void</code>。有返回值的函数必须返回类型相容的值。例如 <code>def report(n: int):</code> 可以打印 <code>n</code>，但不能返回它。</p>
+        <h3 id="modes">参数模式：mut 与 own</h3>
+        <table>
+          <tr><th>形参</th><th>实参</th><th>含义</th></tr>
+          <tr><td><code>x: T</code></td><td><code>x</code></td><td>只读访问；句柄按借用传入。</td></tr>
+          <tr><td><code>mut x: T</code></td><td><code>mut x</code></td><td>可修改调用方的数据，同一语句其他位置不能再读取 x。</td></tr>
+          <tr><td><code>own h: H</code></td><td><code>own h</code></td><td>句柄转移给被调用方，调用方不得再使用它。</td></tr>
+        </table>
+        <h3 id="contracts">requires、ensures、old 与 result</h3>
+        <p>调用方要证明 <code>requires</code>，函数体内则可使用这一假设。每条返回路径都要满足 <code>ensures</code>。后置条件中的 <code>old(expr)</code> 指进入函数时的值，<code>result</code> 指返回值。递归调用可用 <code>decreases</code> 给出递减度量。</p>
 <pre data-pg-example="reference-contracts-zh"><code class="language-anima">def lock_funds(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 把 amt 转入托管；mut 表示可以修改 acc
     requires: acc.balance + acc.escrow &lt;= 1_000_000  # 调用方必须满足的前置条件
     ensures: acc.balance + acc.escrow == old(acc.balance) + old(acc.escrow)  # 后置条件：old(...) 表示进入函数时的值
@@ -176,40 +300,26 @@ label = match res:  # 作为表达式使用的 match
         acc.escrow = acc.escrow + amt  # 存入托管
         return True  # 返回成功
     return False  # 余额不足：不做任何修改</code></pre>
-        <ul>
-          <li><strong><code>mut</code> 参数：</strong>调用处须显式写 <code>mut arg</code>；同一语句中禁止别处再读取该变量，杜绝别名错误。</li>
-          <li><strong><code>own</code> 参数：</strong>将句柄的线性所有权转移给被调函数。</li>
-        </ul>
-      </section>
-
-      <section id="entities" class="section-block">
-        <h2>7. 实体、关系与代数类型</h2>
-<pre data-pg-example="reference-entities-zh"><code class="language-anima">entity Customer:  # UML 实体（类）
-    id: int[1..100_000]  # 带细化类型的属性
-
-entity Order:  # 另一个实体
-    amount: int[1..1_000_000]  # 订单金额，不可能为零或负数
-    rel buyer  -&gt; 1 Customer  # 关联：恰好一个买家
-    rel backup -&gt; 0..1 Customer  # 关联：可选的备用联系人
-    rel items  -&gt; 1..* LineItem  # 关联：一个或多个订单项
-    invariant: amount &gt; 0  # 由 SPARK 检查的类不变式
-
-type Shape =  # 代数数据类型（和类型）
-    | Circle(radius: int[1..1000])  # 带一个字段的变体
-    | Rect(w: int[1..1000], h: int[1..1000])  # 带两个字段的变体
-    | Empty  # 不带载荷的变体</code></pre>
-        <ul>
-          <li><strong>多重性：</strong><code>1 T</code> 对应 <code>T</code>；<code>0..1 T</code> 对应 <code>Option[T]</code>；<code>*</code>、<code>0..*</code>、<code>1..*</code>、<code>n</code>、<code>n..m</code>、<code>n..*</code> 对应 <code>list[T]</code>，其长度上下界在构造、更新（<code>with</code> / 赋值）与 <code>json.decode</code> 处作为实体不变式强制检查。</li>
-        </ul>
+        <p>这里的后置条件要求两条路径都保持总额不变。它并没有要求必须按请求转账：不修改余额并直接返回 <code>False</code> 也符合守恒。要规定更多行为，应把 <code>result</code> 与初始余额关联，并分别约束两个新余额。</p>
+        <p><a href="./reference-verification.html#obligations">证明义务</a></p>
       </section>
 
       <section id="ownership" class="section-block">
-        <h2>8. 所有权与 Port 协议</h2>
-        <p>系统句柄（<code>TcpListener</code>、<code>TcpStream</code>、<code>UdpSocket</code>、<code>File</code>、<code>ThreadPool</code>、<code>Future[T]</code>、<code>Mutex[T]</code>）具有唯一线性所有者，必须在所有执行路径（含 <code>?</code> 提前返回路径）上关闭或转移。</p>
+        <h2>所有权与端口</h2>
+        <p>句柄所有权规定谁能使用资源，端口协议规定下一步可以发生什么操作。</p>
+        <h3 id="handles">借用、转移与关闭</h3>
+        <p>文件、套接字或线程池只有一个所有者。借来的句柄不能关闭或转移。赋给另一个名字、返回句柄或传入 <code>own h</code> 都会转移所有权。每条路径都要关闭或转移句柄；仍持有打开的句柄时不能用 <code>?</code>。线程池用 <code>shutdown()</code> 结束。</p>
+        <p><a href="./stdlib-fs.html#File.close">File.close</a> · <a href="./stdlib-socket.html">套接字</a></p>
+        <h3 id="futures">任务与 Future</h3>
+        <p>关闭线程池会等待池内任务。不需要的任务结果用 <code>_ = pool.submit(...)</code> 显式丢弃。<code>get_async</code> 启动的请求不同：返回或覆盖最后一个名字前，每条路径都要用 <code>await</code> 或 <code>gather</code> 等待它。可能跳过的分支中的等待不算。</p>
+        <p><a href="./stdlib-concurrent.html">并发接口</a> · <a href="./stdlib-requests.html">HTTP 请求</a></p>
+        <h3 id="ports">端口协议与类型状态</h3>
+        <p>第一个 <code>state</code> 是初始状态。<code>on</code> 指定允许的调用和下一状态。下面的端口不能先写后开；离开打开它的操作时，要恢复初始状态。</p>
+        <p>这里的 <code>extern def</code> 声明模型事件，不会自动绑定外部函数。VM 在内部记录端口调用，原生代码不会写出审计记录。需要持久化时应使用实际的 I/O 接口。</p>
 <pre data-pg-example="reference-port-zh"><code class="language-anima">port AuditLog:  # 与外部世界交互的边界（UML 端口）
-    extern def open_log() -&gt; unit  # 外部函数，在 Anima 之外实现
-    extern def write_entry(amt: int, ok: bool) -&gt; unit  # 另一个外部函数
-    extern def close_log() -&gt; unit  # 另一个外部函数
+    extern def open_log()
+    extern def write_entry(amt: int, ok: bool)
+    extern def close_log()
     protocol:  # 类型状态：合法的调用顺序
         state Closed:  # 初始状态：日志未打开
             on open_log -&gt; Open  # 调用 open_log 进入 Open
@@ -218,9 +328,68 @@ type Shape =  # 代数数据类型（和类型）
             on close_log -&gt; Closed  # 关闭后回到 Closed</code></pre>
       </section>
 
+      <section id="macros" class="section-block">
+        <h2>宏</h2>
+        <p>宏在最终模块解析前展开语法。展开成功不代表验证通过。</p>
+        <h3 id="templates">模板与求值</h3>
+        <p><code>$x</code> 代入语法，多次使用可能多次求值。语句宏中的 <code>$x:value</code> 只求值一次。<code>stringify!</code> 产生规范化的语法文本，<code>ident!</code> 拼接标识符。下面的私有 <code>tmp</code> 不会覆盖调用方的同名变量，因此最后一行是 3。</p>
+<pre data-pg-example="reference-macros-zh"><code class="language-anima">macro trace($x):
+    tmp = $x
+    print(stringify!($x), "=", tmp)
+
+def main() -&gt; int:
+    tmp = 3
+    trace!(tmp + 4)
+    print(tmp)
+    return 0</code></pre>
+        <h3 id="rules">规则、表格与配置</h3>
+        <p>规则按声明顺序匹配。<code>=</code> 生成行内语法，<code>:</code> 展开整行。末尾的 <code>*$rows</code> 接收剩余参数，<code>each</code> 遍历它们。用 <code>anima expand --cfg debug file.anm</code> 查看结果。<code>cfg!</code> 选择分支，<code>check</code>、<code>run</code> 和 <code>build</code> 应使用相同参数，其他配置需要单独验证。</p>
+        <p><a href="./playground.html#example=doc-macro-table">按行生成函数</a> · <a href="./playground.html#example=doc-macro-trace">比较语法与值</a></p>
+        <h3 id="attributes">块、属性与派生</h3>
+        <p>块宏的最后一个参数接收代码块，在模板最外层独占一行且只能出现一次。函数属性包装函数体并保留签名和契约。<code>@derive</code> 把实体名及字段名与类型对交给每个派生宏。</p>
+        <p><a href="./playground.html#example=doc-macro-block">包装函数</a></p>
+        <h3 id="procedures">受限过程宏与模型</h3>
+        <p><code>macro def</code> 检查 <code>Syntax</code>，返回 <code>quote!(...)</code> 或用 <code>emit:</code> 生成声明。编译时不能访问文件、进程或网络，未选中的分支也要检查。单个过程最多 32 条指令，宏展开必须在 32 轮内稳定，超限会停止编译。</p>
+        <p>在订单流转表中把 <code>return $2</code> 改成 <code>return $1</code>，生成的函数就违反了契约。从同一张表生成监视器和代码，本身不能证明二者一致。</p>
+        <p><a href="./playground.html#example=doc-macro-procedure">过程宏</a> · <a href="./playground.html#example=macros-orders">五核订单流转表</a></p>
+        <p><a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">规则、属性和资源限制</a>。</p>
+      </section>
+
+      <section id="verification" class="section-block">
+        <h2>验证与边界</h2>
+        <p>验证针对当前配置的程序和写明的性质。有界结果只适用于实际检查的规模或轨迹深度。</p>
+        <h3 id="obligations">五个核分别检查什么</h3>
+        <table>
+          <tr><th>验证核</th><th>用一笔支付来理解</th></tr>
+          <tr><td>SPARK / AnimaSMT</td><td>余额会溢出吗？资金总额守恒吗？</td></tr>
+          <tr><td>FSP / LTS</td><td>预留资金前就可能入账吗？</td></tr>
+          <tr><td>Petri / WF-Net</td><td>流程能否完成并归还审计槽位？</td></tr>
+          <tr><td>Alloy / Relational</td><td>给定规模内，订单能有两个所有者吗？</td></tr>
+          <tr><td>Protocol BMC</td><td>给定步数内，重复投递能导致重复入账吗？</td></tr>
+        </table>
+        <h3 id="status">如何解读验证结果</h3>
+        <table>
+          <tr><th>状态</th><th>含义</th></tr>
+          <tr><td><code>proved</code></td><td>已证明列出的义务。</td></tr>
+          <tr><td><code>bounded_pass</code></td><td>指定范围内检查通过，不外推到任意规模。</td></tr>
+          <tr><td><code>not_applicable</code></td><td>没有适用的检查，既非证明也非失败。</td></tr>
+          <tr><td><code>failed</code></td><td>检查失败，拒绝运行和生成原生代码。</td></tr>
+          <tr><td><code>unknown</code></td><td>无法得出结论，例如耗尽搜索预算。同样拒绝运行和生成原生代码。</td></tr>
+        </table>
+        <h3 id="witness">复现反例</h3>
+        <p>运行订单结算预设。前三核显示 <code>proved</code>，后两核显示 <code>bounded_pass</code>。把 <code>when self.credits == 0</code> 改为 <code>when self.credits &lt; 2</code>，重复消息就可能导致重复入账。查看协议轨迹：程序在 <code>main</code> 输出前就被拒绝。</p>
+        <p><a href="./playground.html#preset=settlement">试用订单结算</a> · <a href="./reference-cli.html#diagnostics">诊断与回放</a></p>
+      </section>
+
       <section id="concurrency" class="section-block">
-        <h2>9. 并发模型（FSP / LTS）</h2>
-        <p>将 <code>machine</code>、<code>monitor</code>、<code>property</code> 与 <code>progress</code> 组合在 <code>system</code> 中，自动检查 <code>deadlock_free</code>、安全性、公平进展性（Tarjan SCC）与有界 FLTL（<code>ltl: always ...</code>、<code>ltl: always (a -&gt; eventually b)</code>）。可用 <code>anima export --fsp</code> 导出到 LTSA。</p>
+        <h2>并发系统（FSP/LTS）</h2>
+        <p>系统由有限状态的参与者组成。验证器探索它们的联合迁移，而不是任意操作系统线程的调度。</p>
+        <h3 id="machines">状态机、监视器与状态</h3>
+        <p><code>machine</code> 或 <code>monitor</code> 声明状态和有界 <code>control</code> 变量。<code>on</code> 动作只有在 <code>when</code> 守卫为真时才能执行。动作体更新变量，目标状态的不变式必须成立。单车道桥上，只有没有蓝车且红车少于两辆时，红车才能进入。</p>
+        <h3 id="composition">组合与同步</h3>
+        <p><code>system</code> 的 <code>compose</code> 列出参与者。共享动作的参与者要同步执行该动作。用 <code>/ {a -&gt; b}</code> 重命名动作，用 <code>hide</code> 隐藏动作，用 <code>priority_low</code> 降低优先级。</p>
+        <h3 id="checks">死锁、安全性与进展</h3>
+        <p><code>deadlock_free</code> 检查可达死锁。<code>satisfies</code> 检查安全属性 <code>property</code>，或公平选择下的 <code>progress</code> 进展集合。<code>ltl</code> 支持 <code>always a</code>、<code>always (a -&gt; eventually b)</code> 等形式。后者要求进入之后最终有退出动作，并不追踪每辆车的身份。</p>
 <pre data-pg-example="reference-bridge-zh"><code class="language-anima">monitor BridgeController:  # 守护桥的 FSP/LTS 监视器
     red:  control int[0..2] = 0  # 桥上的红车数量
     blue: control int[0..2] = 0  # 桥上的蓝车数量
@@ -244,14 +413,22 @@ system SingleLaneBridge:  # 组合进程并进行模型检查
         deadlock_free  # 不存在可达的死锁
         satisfies OneWaySafety  # 安全属性：同一时间只允许一个方向
         satisfies RedProgress  # 红车的进展属性
-        ltl: always (red_enter -&gt; eventually red_exit)  # LTL：每辆进入的红车最终都会离开</code></pre>
+        ltl: always (red_enter -&gt; eventually red_exit)</code></pre>
+        <p><a href="./playground.html#example=single_lane_bridge">完整桥梁模型</a></p>
       </section>
 
       <section id="workflows" class="section-block">
-        <h2>10. 工作流（Petri / WF-Net）</h2>
-        <p><code>workflow</code> 编译为 Workflow Net，静态检查有界性、1-安全性与 van der Aalst 健全性，并对每条分支验证 SPARK 契约与句柄所有权。通过 <code>run_workflow Name(args...)</code> 调用，可用 <code>anima export --pnml</code> 导出 ISO PNML。</p>
+        <h2>工作流（Petri/WF-Net）</h2>
+        <p>工作流是一张可执行的图，用 <code>run_workflow</code> 按位置传参调用。</p>
+        <h3 id="paths">步骤、选择与合并</h3>
+        <p>从 <code>start</code> 开始，<code>step</code> 可以指向下一步或 <code>done</code>。<code>choice</code> 按守卫选择一条路径，<code>merge</code> 汇合备选路径。读取变量前，所有能到达这里的路径都必须已经给它赋值。</p>
+        <p><a href="./playground.html#example=doc-unassigned">反例：一条路径漏了赋值</a></p>
+        <h3 id="branches">fork、join 与资源池</h3>
+        <p><code>fork</code> 启动所有 <code>branch</code>，<code>join</code> 等待全部分支。分支不能给其他分支用到的名字赋值，不能原地修改字段或元素，也不能直接从工作流返回。用 <code>acquire</code> 和 <code>release</code> 成对借还 <code>pool</code> 中的资源。<code>sync</code> 与监视器同步，<code>call</code> 遵循端口协议。</p>
+        <h3 id="soundness">健全性与 1-安全性</h3>
+        <p><code>sound</code> 要求从每个可达标识都有完成路径、完成时不留多余令牌，并且没有死变迁。这不保证所有调度都会终止。<code>1_safe</code> 约束普通控制库所至多一个令牌，计数资源池另有容量。删去 <code>release slot</code> 可观察资源泄漏。</p>
 <pre data-pg-example="reference-payment-zh"><code class="language-anima">workflow ProcessPayment(mut acc: Account, amt: int[1..10_000]) -&gt; bool:  # 处理一次支付的 Petri/WF-Net 工作流
-    verify: sound, 1_safe  # 证明：必定能完成，且每个库所最多一个令牌
+    verify: sound, 1_safe
     pool slot: int[0..2] = 2  # 有 2 个槽位的资源池，用完必须归还
 
     start -&gt; validate:  # 入口步骤
@@ -280,8 +457,18 @@ system SingleLaneBridge:  # 组合进程并进行模型检查
       </section>
 
       <section id="relational" class="section-block">
-        <h2>11. 有界关系模型（Alloy）</h2>
-        <p><code>model</code> 将 <code>entity</code> / <code>rel</code> 图上的 Alloy 风格关系约束（<code>scope 1..8</code>，默认 4）直接编码为 CNF，并由内置 CDCL SAT 求解器求解。</p>
+        <h2>有界关系模型</h2>
+        <p><code>model</code> 描述实体与关联可能组成的图。关系核通过 SAT 求解搜索有限实例。</p>
+        <h3 id="scope">规模、事实与断言</h3>
+        <p><code>scope</code> 限制每种实体的数量上界（1 到 8，默认 4）。<code>fact</code> 限定允许的图，<code>assert</code> 查找违反性质的合法图，<code>run</code> 则要求找到满足条件的见证。可以要求一个非平凡见证，避免因根本没有边而让性质空洞成立。</p>
+        <h3 id="navigation">导航、闭包与量词</h3>
+        <ul>
+          <li><strong>内置关系谓词：</strong><code>acyclic</code>、<code>irreflexive</code>、<code>reflexive</code>、<code>symmetric</code>、<code>antisymmetric</code>、<code>transitive</code>、<code>injective</code>、<code>surjective</code>、<code>functional</code>、<code>total</code>。</li>
+          <li><strong>导航与闭包：</strong><code>.r</code>、<code>.~r</code>（转置）、<code>.^r</code>（传递闭包）、<code>.*r</code>（自反传递闭包）。</li>
+          <li><strong>量词与基数：</strong><code>forall</code>/<code>all</code>、<code>exists</code>/<code>some</code>、<code>no</code>、<code>one</code>、<code>lone</code>（支持多变量 <code>forall a, b: E =&gt; ...</code>）；<code>one(S)</code>、<code>lone(S)</code>、<code>some(S)</code>、<code>no(S)</code>、<code>empty(S)</code>、<code>nonempty(S)</code>。</li>
+        </ul>
+        <h3 id="filesystem">示例：目录树</h3>
+        <p><code>f.~files</code> 从文件反向找到所属目录，<code>one</code> 要求恰好一个。<code>d.^subdirs</code> 至少走一条边，<code>d.*subdirs</code> 还包含 <code>d</code> 自身。这里通过检查不能说明含五个目录的树也满足要求。</p>
 <pre data-pg-example="reference-filesystem-zh"><code class="language-anima">entity File:  # UML 实体：文件
     name: str  # 文件名
 
@@ -303,16 +490,23 @@ model FileSystem:  # Alloy 风格的有界关系模型
     assert DisjointSubtrees: forall a, b: Dir =&gt; (a != b =&gt; no(a.subdirs &amp; b.subdirs))  # 断言：不同目录不会共享子目录
 
     run NonTrivialTree: exists r: Dir =&gt; exists c: Dir =&gt; exists f: File =&gt; c in r.^subdirs and f in c.files  # run：事实允许出现嵌套文件（规格不空洞）</code></pre>
-        <ul>
-          <li><strong>内置关系谓词：</strong><code>acyclic</code>、<code>irreflexive</code>、<code>reflexive</code>、<code>symmetric</code>、<code>antisymmetric</code>、<code>transitive</code>、<code>injective</code>、<code>surjective</code>、<code>functional</code>、<code>total</code>。</li>
-          <li><strong>导航与闭包：</strong><code>.r</code>、<code>.~r</code>（转置）、<code>.^r</code>（传递闭包）、<code>.*r</code>（自反传递闭包）。</li>
-          <li><strong>量词与基数：</strong><code>forall</code>/<code>all</code>、<code>exists</code>/<code>some</code>、<code>no</code>、<code>one</code>、<code>lone</code>（支持多变量 <code>forall a, b: E =&gt; ...</code>）；<code>one(S)</code>、<code>lone(S)</code>、<code>some(S)</code>、<code>no(S)</code>、<code>empty(S)</code>、<code>nonempty(S)</code>。</li>
-        </ul>
       </section>
 
       <section id="protocols" class="section-block">
-        <h2>12. 分布式协议（BMC）</h2>
-        <p><code>protocol</code> 在可配置网络故障模型（<code>async</code>、<code>fifo</code>、<code>drop</code>、<code>duplicate</code>、<code>reorder</code>、<code>crash</code>、<code>partition</code>）下对有限状态角色与类型化消息做确定性显式状态 BFS。状态预算 <code>max_states</code> 耗尽时会诚实报 <code>UNKNOWN</code> 失败。</p>
+        <h2>分布式协议（BMC）</h2>
+        <p><code>protocol</code> 描述角色、消息和网络故障。检查器按广度优先顺序探索有界轨迹。</p>
+        <h3 id="roles">角色、消息与动作</h3>
+        <p>每种 <code>role</code> 有 1 至 6 个实例，节点总数最多 8 个。<code>state</code> 字段和 <code>message</code> 载荷使用布尔值或有界整数。<code>action</code> 可要求 <code>on recv</code> 收到消息并满足 <code>when</code> 守卫。<code>send</code> 发送到一个节点，<code>broadcast</code> 发送给整个角色。</p>
+        <h3 id="bounds">网络、边界与预算</h3>
+        <p><code>network</code> 可选 <code>async</code>、<code>fifo</code>、<code>drop</code>、<code>duplicate</code>、<code>reorder</code>、<code>crash</code>、<code>partition</code>。<code>fifo</code> 与 <code>reorder</code> 不能并用，<code>max_crashes</code> 不得超过节点总数。搜索完成前耗尽 <code>max_states</code> 得到的是 <code>unknown</code>，不是 <code>bounded_pass</code>。</p>
+        <table>
+          <tr><th>限制</th><th>范围</th><th>默认值</th></tr>
+          <tr><td><code>max_inflight</code></td><td>0..16</td><td>4</td></tr>
+          <tr><td><code>bound</code></td><td>1..64</td><td>12</td></tr>
+          <tr><td><code>max_states</code></td><td>100..500000</td><td>100000</td></tr>
+        </table>
+        <h3 id="reachable">不变式与可达性</h3>
+        <p><code>invariant</code> 要在探索到的每个状态成立，<code>reachable</code> 则要求至少找到一个满足条件的状态。下例只模拟提交路径：虽然声明了 <code>Abort</code>，但没有进入阶段 3 的动作。它检查能否到达提交状态，不能证明完整的两阶段提交实现正确。</p>
 <pre data-pg-example="reference-protocol-zh"><code class="language-anima">protocol TwoPhaseCommit:  # 交给有界模型检查器的分布式协议
     role Coordinator(1):  # 恰好一个协调者节点
         state phase: int[0..2] = 0  # 0 收集投票、1 已提交、2 已中止
@@ -359,7 +553,9 @@ model FileSystem:  # Alloy 风格的有界关系模型
       </section>
 
       <section id="stdlib" class="section-block">
-        <h2>13. 标准库速览</h2>
+        <h2>标准库索引</h2>
+        <p>语言结构与库函数分开说明。以下链接可查看完整签名和试玩示例。</p>
+        <h3 id="modules">内置接口与标准模块</h3>
         <p>完整的逐模块函数签名、范围证明义务与所有权规则请查阅 <a href="./stdlib.html">标准库参考</a>。</p>
         <table>
           <thead><tr><th>分类</th><th>模块</th></tr></thead>
@@ -370,15 +566,19 @@ model FileSystem:  # Alloy 风格的有界关系模型
       </section>
 
       <section id="cli" class="section-block">
-        <h2>14. CLI、LSP 与诊断</h2>
-<pre><code>anima init    [dir]
-anima check   [--explain] [--json | --json-model] [--save-cex trace.json] &lt;file.anm&gt;
-anima run     [--seed N] [--animate] [--replay trace.json] &lt;file.anm&gt; [-- args...]
-anima build   [-o out_bin] [--emit-c out.c] &lt;file.anm&gt;
-anima fmt     [--check | -w] [path...]
+        <h2>工具与诊断</h2>
+        <p>以下是 Go 宿主命令行工具的用法。独立自举编译器的命令与其不同。</p>
+        <h3 id="commands">命令速查</h3>
+        <pre><code>anima init    [--name pkg] [--force] [dir]
+anima pkg     &lt;sync|update|list|add&gt; [options]
+anima expand  [--cfg feature,...] &lt;file.anm&gt;
+anima fmt     [--check] [--stdout] [path...]
 anima lint    [--json] [--deny-warnings] [path...]
 anima doc     [--format md|json] [-o out_path] [path...]
-anima test    [--verbose] [path...]
+anima test    [-v] [--filter substr] [--seed N] [path...]
+anima check   [--cfg features] [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
+anima run     [--cfg features] [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
+anima build   [--cfg features] [-o out_bin] [--emit-c out.c] [file.anm]
 anima disasm  &lt;file.anm&gt;
 anima uml     [--format mermaid|dot] &lt;file.anm&gt;
 anima export  [--fsp out.fsp] [--pnml out.pnml] &lt;file.anm&gt;
@@ -386,27 +586,14 @@ anima studio  [--addr 127.0.0.1:7788] &lt;file.anm&gt;
 anima lsp
 anima stdlib
 anima version</code></pre>
+        <p><a href="./bootstrap.html">独立编译器命令</a></p>
+        <h3 id="diagnostics">诊断与回放</h3>
+        <p>前端检查通过后，<code>anima check --json</code> 会给出 <code>summary.&lt;kernel&gt;.status</code>。行号和 UTF-8 字节列号从 1 开始，轨迹下标从 0 开始。有 LTS 反例轨迹时，<code>anima check --save-cex trace.json model.anm</code> 可将其保存。<code>anima run --replay trace.json model.anm</code> 展示已保存的轨迹，不执行被拒绝的程序。</p>
         <ul>
           <li><strong>结构化 JSON 诊断：</strong><code>anima check --json</code> 输出 <code>anima.diagnostics/v2</code> JSON，便于 CI 与 AI 修复闭环集成。</li>
           <li><strong>原生编译：</strong><code>anima build</code> 自动探测 <code>gcc</code>、<code>clang</code> 或 MSVC <code>cl.exe</code>（可用 <code>ANIMA_CC</code> 指定）。</li>
           <li><strong>编辑器集成：</strong><code>anima lsp</code> 驱动通用 VS Code / VS Code Insiders / Cursor <code>.vsix</code> 插件，随每次 GitHub Release 自动发布。</li>
         </ul>
-      </section>
-      <section id="macros" class="section-block">
-        <h2>15. 宏</h2>
-        <p>模板参数拿到的是语法，不是已经求出的值。这里 <code>stringify!</code> 显示表达式，宏内的临时变量只求值一次，不会覆盖调用方的 <code>tmp</code>。最后一行仍输出 3。</p>
-<pre data-pg-example="reference-macros-zh"><code class="language-anima">macro trace($x):
-    tmp = $x
-    print(stringify!($x), "=", tmp)
-
-def main() -&gt; int:
-    tmp = 3
-    trace!(tmp + 4)
-    print(tmp)
-    return 0</code></pre>
-        <p>用 <code>anima expand file.anm</code> 查看展开结果。要启用调试配置，在 expand、check、run、build 的文件名前加上相同的 <code>--cfg debug</code>，每种配置独立验证。</p>
-        <p><a href="./playground.html#example=macros-orders">试用五核订单流转表</a>：一张表生成监视器和带合约的状态转换函数，<code>@derive</code> 用受限过程宏筛出整数字段。把 <code>return $2</code> 改为 <code>return $1</code>，生成的合约就会失败，程序拒绝执行。</p>
-        <p>编译期过程只能检查语法和生成语法树，不能访问文件、进程和网络。<a href="https://github.com/xiongnemo/anima/blob/main/docs/macros.md">规则、属性和资源限制</a>。</p>
       </section>
     </main>
   </div>

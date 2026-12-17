@@ -106,7 +106,7 @@
     'macro', 'each', 'derive', 'emit', 'quote'
   ]);
   const TYPES = new Set([
-    'int', 'bool', 'str', 'unit', 'list', 'map', 'Option', 'Result', 'ByteView',
+    'int', 'bool', 'str', 'unit', 'void', 'list', 'map', 'Option', 'Result', 'ByteView',
     'Some', 'Ok', 'Err'
   ]);
 
@@ -415,7 +415,7 @@
     wrap.appendChild(actions);
   });
 
-  // Static module links remain usable without JavaScript.
+  // Static chapter and module links remain usable without JavaScript.
   const apiSearch = document.querySelector('[data-api-search]');
   if (apiSearch) {
     const panel = apiSearch.closest('details');
@@ -429,7 +429,7 @@
     const modules = Array.from(nav.querySelectorAll('.api-module'), el => {
       const link = el.firstElementChild;
       const name = link.textContent;
-      const path = link.getAttribute('href').slice('./stdlib-'.length, -'.html'.length);
+      const path = link.getAttribute('href').replace(/^\.\/(?:stdlib|reference)-|\.html$/g, '');
       return {
         el,
         text: `${name} ${path} ${link.title}`.toLowerCase(),

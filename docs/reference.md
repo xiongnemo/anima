@@ -1,22 +1,29 @@
 # Anima Language Reference
 
-Anima (`.anm`) is a statically typed, indentation-delimited systems and modeling language in which executable code and formal models live in the same source file. Before `anima run` or `anima build` executes anything, five built-in verification kernels (pure Go, zero external solvers) check data contracts, concurrency & ownership, workflows, relational models, and distributed protocols.
+Anima (`.anm`) is a statically typed, indentation-delimited systems and modeling language. Executable code and formal models can live in the same source file. See the [searchable language manual](https://anima.anzupop.com/reference.html), [tutorial](https://anima.anzupop.com/quickstart.html) or [standard library](https://anima.anzupop.com/stdlib.html).
+
+**Execution.** A module contains declarations. Use a parameterless `main` for an executable. Without one, the ordinary VM runner tries the first parameterless workflow; a pure model can be checked without an entry point. [Try the entry point](https://anima.anzupop.com/playground.html#example=reference-entry-en): `successor(41)` prints 42; `successor(100)` violates the parameter range before anything is printed.
+
+**Verification.** After macro expansion, loading and type checking, the applicable kernels check contracts, concurrency and ownership, workflows, relational models and distributed protocols. A [bounded pass](https://anima.anzupop.com/reference-verification.html#status) applies only within the selected limits. Both failure and uncertainty block execution and native builds. See also [how the compiler bootstraps](https://anima.anzupop.com/bootstrap.html).
 
 **Contents:**
+
 [1. Lexical structure](#1-lexical-structure) · [2. Modules & imports](#2-modules--imports) · [3. Types & refinement ranges](#3-types--refinement-ranges) · [4. Expressions & operators](#4-expressions--operators) · [5. Statements & control flow](#5-statements--control-flow) · [6. Functions & SPARK contracts](#6-functions--spark-contracts) · [7. Entities, relations & algebraic types](#7-entities-relations--algebraic-types) · [8. Ownership & ports](#8-ownership--ports) · [9. Concurrency models (FSP / LTS)](#9-concurrency-models-fsp--lts) · [10. Workflows (Petri / WF-nets)](#10-workflows-petri--wf-nets) · [11. Bounded relational models (Alloy)](#11-bounded-relational-models-alloy) · [12. Distributed protocols (BMC)](#12-distributed-protocols-bmc) · [13. Standard library](#13-standard-library) · [14. CLI, LSP & diagnostics](#14-cli-lsp--diagnostics)
+
+[15. Macros](#15-macros)
 
 ---
 
 ## 1. Lexical structure
 
-- **Encoding & layout**: UTF-8 source files with Python-style indentation (`INDENT` / `DEDENT`, 4 spaces recommended; tabs and mixed indentation are rejected).
+- **Encoding & layout**: UTF-8 with `INDENT` / `DEDENT`. Prefer four spaces. The host counts a tab as four spaces and rejects mixing tabs and spaces in one indentation.
 - **Comments & doc comments**:
   - `# ...` — ordinary line comment, ignored by documentation tools.
   - `## ...` — declaration documentation comment (outer doc, like Rust `///`), attached to the immediately following declaration or member (`def`, `entity`, field, `type`, `workflow`, `machine`, `state`, etc.). Supports Markdown and is rendered by LSP Hover, Completion, Signature Help, and `anima doc`.
   - `##! ...` — module documentation comment (inner doc, like Rust `//!`) at the top of a file, describing the entire module.
-- **Identifiers**: ASCII letter or `_` followed by letters, digits, or `_`.
-- **Integer literals**: Signed 64-bit integers (`int`). Supports decimal (`42`, `1_000_000`), hexadecimal (`0xFF`), binary (`0b1010`), and octal (`0o755`). Underscore separators are allowed between digits.
-- **String literals**: Double-quoted `"hello\n"` or single-quoted `'hello'`, plus triple-quoted multiline strings `"""..."""` and `'''...'''` (which automatically strip common leading indentation across physical lines). Supports escapes `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\xNN`. Strings cannot contain NUL (`\x00`).
+- **Identifiers**: The host accepts a Unicode letter or `_` followed by letters, decimal digits or `_`. Prefer ASCII names for portability.
+- **Integer literals**: Signed 64-bit integers (`int`). Use decimal (`42`, `1_000_000`), hexadecimal (`0xFF`) or binary (`0b1010`). The host reads `010` as octal 8; it rejects `0o755`.
+- **String literals**: Double-quoted `"hello\n"` or single-quoted `'hello'`, plus triple-quoted multiline strings `"""..."""` and `'''...'''` (which strip common indentation). Escapes include `\n`, `\r`, `\t`, `\\`, `\"`, `\'`. Do not rely on `\xNN` for byte escapes.
 - **Format strings**: `f"balance={acc.balance}, ok={ok}"` and multiline `f"""..."""` / `f'''...'''` interpolate expressions inside `{...}` (escape literal braces with `{{` and `}}`).
 - **Booleans & none**: `True`, `False`, `None`.
 
@@ -60,8 +67,8 @@ import "./lexer.anm" as lex  # local file relative to this one, used as `lex.`
 | `int` | Signed 64-bit integer (`-2^63` to `2^63 - 1`); arithmetic overflow is statically rejected |
 | `int[lo..hi]` | Refinement integer range (`lo <= x <= hi`), proved at every declaration, assignment, and call |
 | `bool` | Boolean (`True` / `False`) |
-| `str` | Immutable UTF-8 string (no NUL bytes) |
-| `unit` | Empty return type `()` (may be omitted on procedures) |
+| `str` | Immutable string; `len` counts bytes. Use `std.utf8` for strict decoding and scalar counts. |
+| `void` | No result (return annotation may be omitted on procedures) |
 | `list[T]` | Growable homogeneous list |
 | `map[K, V]` | Key-value map (`K` is `int`, `str`, or `bool`) |
 | `Option[T]` | `Some(T)` or `None` |
@@ -107,15 +114,18 @@ SPARK proves `i + 1` stays within `0..10` and cannot overflow `int64`.
 | 4 | `and` | Short-circuit logical AND |
 | 5 | `not` | Logical NOT |
 | 6 | `==` `!=` `<` `<=` `>` `>=` `in` | Comparison and membership |
-| 7 | `with` | Functional entity copy (`e with { field: val }`) |
-| 8 | `\|` | Bitwise OR (`int`) |
-| 9 | `^` | Bitwise XOR (`int`) |
-| 10 | `&` | Bitwise AND (`int`) |
-| 11 | `<<` `>>` | Bit shifts (`int`; shift count proved in `0..63`) |
-| 12 | `+` `-` | Addition, subtraction (overflow checked) |
-| 13 | `*` `/` `%` | Multiplication, division, remainder (divisor `!= 0` and overflow checked) |
-| 14 | `-x` `~x` | Unary negation, bitwise NOT |
-| 15 | `e?` `e[i]` `e.f` `e(...)` | Error propagation, indexing, field/method access, call |
+| 7 | `..` | Range in a `for` loop (exclusive upper bound) |
+| 8 | `with` | Functional entity copy (`e with { field: val }`) |
+| 9 | `\|` | Bitwise OR (`int`) |
+| 10 | `^` | Bitwise XOR (`int`) |
+| 11 | `&` | Bitwise AND (`int`) |
+| 12 | `<<` `>>` | Bit shifts (`int`; shift count proved in `0..63`) |
+| 13 | `+` `-` | Addition, subtraction (overflow checked) |
+| 14 | `*` `/` `%` | Multiplication, division, remainder (divisor `!= 0` and overflow checked) |
+| 15 | `-x` `~x` | Unary negation, bitwise NOT |
+| 16 | `e?` `e[i]` `e.f` `e(...)` | Error propagation, indexing, field/method access, call |
+
+Arithmetic at a given level groups left. `implies` groups right. Use `a < b and b < c`, not `a < b < c`.
 
 ### Lambdas & pipelines
 
@@ -132,7 +142,7 @@ Pipeline stages include `map`, `filter`, `fold`, `take`, `drop`, `any`, `all`, `
 
 ### Error propagation (`?`)
 
-On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns `Err(e)` / `None` immediately from the enclosing function. Owned handles must still be released before an early return via `?` (checked by the ownership kernel).
+On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns `Err(e)` / `None` immediately from the enclosing function. It does not close handles. [Try propagation and matching](https://anima.anzupop.com/playground.html#example=reference-propagate-en).
 
 ---
 
@@ -260,21 +270,21 @@ Construct with `Circle(radius=10)` or `Circle(10)`, and deconstruct exhaustively
 
 ### Linear handles
 
-System handles (`TcpListener`, `TcpStream`, `UdpSocket`, `File`, `ThreadPool`, `Future[T]`, `Mutex[T]`) are linearly tracked by the ownership checker:
+System handles (`TcpListener`, `TcpStream`, `UdpSocket`, `File`, `ThreadPool`) are linearly tracked by the ownership checker:
 
 - Every handle has a single owner at any point in time.
 - Passing a handle to an `own` parameter or moving it into a worker closure transfers ownership; using it afterward is a compile-time error.
-- Every handle must be closed (`.close()`, `.join()`, `.shutdown()`) or transferred on every control-flow path, including early returns and `?`.
+- Close or transfer every handle on every path. `?` is rejected while an owned handle remains open. [Futures](ownership.md#futures) have separate rules for pool tasks and requests.
 
 ### External protocol ports (`port`)
 
-A `port` declares external operations along with a typestate finite-state protocol checked by the LTS kernel:
+A `port` declares model events along with a typestate protocol checked by the LTS kernel. It does not bind foreign functions. Port calls are logged internally in the VM and do not perform external I/O in native code.
 
 ```anima
 port AuditLog:  # boundary to the outside world (UML port)
-    extern def open_log() -> unit  # foreign function, implemented outside Anima
-    extern def write_entry(amt: int, ok: bool) -> unit  # another foreign function
-    extern def close_log() -> unit  # another foreign function
+    extern def open_log()
+    extern def write_entry(amt: int, ok: bool)
+    extern def close_log()
     protocol:  # typestate: the legal call order
         state Closed:  # initial state: log not open
             on open_log -> Open  # calling open_log moves to Open
@@ -518,9 +528,10 @@ Diagnostics use one-based lines and UTF-8 byte columns. `counterexample` include
 ```text
 anima init    [dir]
 anima pkg     sync [--locked] [--offline] | update | list | add [options] <name>
-anima check   [--explain] [--json | --json-model] [--save-cex trace.json] <file.anm>
-anima run     [--seed N] [--animate] [--replay trace.json] <file.anm> [-- args...]
-anima build   [-o out_bin] [--emit-c out.c] <file.anm>
+anima expand  [--cfg features] <file.anm>
+anima check   [--cfg features] [--explain] [--json | --json-model] [--save-cex trace.json] [file.anm]
+anima run     [--cfg features] [--seed N] [--animate] [--replay trace.json] [file.anm] [-- args...]
+anima build   [--cfg features] [-o out_bin] [--emit-c out.c] [file.anm]
 anima disasm  <file.anm>
 anima uml     [--format mermaid|dot] <file.anm>
 anima export  [--fsp out.fsp] [--pnml out.pnml] <file.anm>
