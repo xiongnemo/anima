@@ -1237,6 +1237,14 @@ def check_pipe_expr(
     if rid >= 0 and rid < len(a.exprs):
         re = a.exprs[rid]
         name = re.op
+        stage = re
+        if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
+            stage = a.exprs[re.left]
+        if stage.kind == "ident" and not (stage.op in env) and not (stage.op in info.funcs):
+            ctor = stage.op
+            if ctor in info.variants or ctor in info.entities or ctor == "Some" or ctor == "Ok" or ctor == "Err":
+                _ = add_err(mut info, ex.line, f"{ctor} makes a value and is not a pipeline stage")
+                return "any"
         if re.kind == "ident" and name in env:
             slot = env[name]
             ret = local_result(a, mut info, slot, [lt], ex.line, fuel - 1)
@@ -1255,7 +1263,7 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
-            if ce.kind == "ident" and (ce.op in env or ce.op in info.variants or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
+            if ce.kind == "ident" and (ce.op in env or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
                 result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
                 _ = set_expr_type(mut info, eid, result_ty)
                 return result_ty
