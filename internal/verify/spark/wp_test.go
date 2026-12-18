@@ -35,6 +35,27 @@ func verifySrc(t *testing.T, src string) *Report {
 	return Verify(info)
 }
 
+func TestListCapacityBoundaries(t *testing.T) {
+	const prefix = `def size(xs: list[int, cap=1]) -> int[0..1]:
+    return len(xs)
+`
+	for _, tc := range []struct {
+		body string
+		pass bool
+	}{
+		{"return size([1])", true},
+		{"return size([1, 2])", false},
+		{"xs = [1]\n    return size(xs.append(2))", false},
+		{"xs: list[int, cap=1] = [1]\n    xs = [1, 2]\n    return 0", false},
+		{"xs: list[int, cap=1] = [1, 2]\n    return 0", false},
+	} {
+		report := verifySrc(t, prefix+"def main() -> int:\n    "+tc.body+"\n")
+		if report.OK() != tc.pass {
+			t.Errorf("%s: pass=%v, errors=%v", tc.body, report.OK(), report.Errors())
+		}
+	}
+}
+
 func TestCallbackArgumentBounds(t *testing.T) {
 	for _, clause := range []string{"requires", "ensures"} {
 		src := `def use(f: fn(int[0..10]) -> int[1..1]) -> int:

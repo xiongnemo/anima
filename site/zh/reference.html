@@ -279,6 +279,7 @@ def main() -&gt; int:
         <h2>函数与契约</h2>
         <p>签名定义接口。契约说明调用方要保证什么，以及实现必须兑现什么。</p>
         <h3 id="declarations">函数与过程</h3>
+        <p>函数声明暂不支持类型参数。<code>def identity[T](x: T) -&gt; T:</code> 会被拒绝。参数和返回值仍可使用 <code>list[int]</code>、<code>Result[int, str]</code> 等具体类型。</p>
         <pre data-no-code-actions><code>function = "def" name "(" [ parameters ] ")" [ "-&gt;" type ] ":" block
 parameters = parameter { "," parameter } [ "," ]
 parameter = [ "mut" | "own" ] name ":" type</code></pre>

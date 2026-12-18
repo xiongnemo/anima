@@ -30,8 +30,8 @@ def cmd_check(path: str) -> Result[int, str]:
     print(f"OK decls={len(a.decls)} funcs={len(info.funcs)} entities={len(info.entities)} exprs={len(a.exprs)}")
     return Ok(0)
 
-def verify_loaded(path: str, loaded: loader.Loaded) -> Result[int, str]:
-    sr = spark.verify_program(loaded.prog)
+def verify_loaded(path: str, loaded: loader.Loaded, info: sema.SemaInfo) -> Result[int, str]:
+    sr = spark.verify_typed(loaded.prog, info)
     lts_ok = True
     lts_sys = 0
     petri_ok = True
@@ -118,9 +118,9 @@ def cmd_verify(path: str) -> Result[int, str]:
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    return verify_loaded(path, loaded)
+    return verify_loaded(path, loaded, info)
 
-def cmd_emit_c(in_path: str, out_path: str, runtime_path: str, verify: bool) -> Result[int, str]:
+def cmd_emit_c(in_path: str, out_path: str, runtime_path: str) -> Result[int, str]:
     entry_src = fs.read_text(in_path)?
     loaded = loader.load_units(in_path, entry_src)?
     info = sema.check_program(loaded.prog)
@@ -128,12 +128,7 @@ def cmd_emit_c(in_path: str, out_path: str, runtime_path: str, verify: bool) -> 
         for e in info.errors:
             print(f"error: {e.msg}")
         return Err(f"semantic check failed with {len(info.errors)} error(s)")
-    check_required = verify
-    for unit in loaded.units:
-        if unit.expanded:
-            check_required = True
-    if check_required:
-        _v = verify_loaded(in_path, loaded)?
+    _v = verify_loaded(in_path, loaded, info)?
     rt_hdr = fs.read_text(runtime_path)?
     c_src = cgen.emit_c(loaded.prog, info, rt_hdr)?
     _w = fs.write_atomic(out_path, c_src)?
@@ -141,10 +136,8 @@ def cmd_emit_c(in_path: str, out_path: str, runtime_path: str, verify: bool) -> 
 
 def main() -> Result[int, str]:
     args = cli.args()
-    if len(args) >= 5 and args[1] == "emit-c":
-        return cmd_emit_c(args[2], args[3], args[4], False)
-    if len(args) >= 5 and args[1] == "verify-and-emit-c":
-        return cmd_emit_c(args[2], args[3], args[4], True)
+    if len(args) >= 5 and (args[1] == "emit-c" or args[1] == "verify-and-emit-c"):
+        return cmd_emit_c(args[2], args[3], args[4])
     if len(args) >= 3 and args[1] == "check":
         return cmd_check(args[2])
     if len(args) >= 3 and args[1] == "verify":

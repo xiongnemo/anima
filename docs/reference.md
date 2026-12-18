@@ -192,6 +192,8 @@ On `Result[T, E]` or `Option[T]`, `expr?` unwraps `Ok(v)` / `Some(v)` or returns
 
 ## 6. Functions & SPARK contracts
 
+Both compilers reject type parameters on function declarations. Use concrete parameter and return types such as `list[int]` or `Result[int, str]`.
+
 Functions carry optional preconditions (`requires`), postconditions (`ensures`), and termination measures (`decreases` for recursion):
 
 ```anima

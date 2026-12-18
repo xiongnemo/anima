@@ -91,6 +91,10 @@ func goSMTSuiteExpected() map[string]string {
 			smt.Ge(x, smt.Const(9223372036854775807)),
 			smt.Not(smt.Ge(x, smt.Const(9223372036854775807))),
 		)),
+		"min_int64_sat": goSMTStatus(smt.And(
+			smt.FitsInt64(x),
+			smt.Not(smt.Ge(x, smt.Const(-9223372036854775807))),
+		)),
 	}
 }
 
@@ -108,6 +112,33 @@ func goSparkPassed(t *testing.T, path string) (bool, *spark.Report) {
 	return rep.Failed == 0 && rep.Unknown == 0, rep
 }
 
+func selfSparkPassed(t *testing.T, cli, path string) bool {
+	t.Helper()
+	out, err := exec.Command(cli, "--spark", path).CombinedOutput()
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(string(out)), "\r\n", "\n"), "\n")
+	counts := map[string]int{"PROVED": 0, "FAILED": 0, "UNKNOWN": 0}
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] != "VC" {
+			t.Fatalf("invalid VC: %s", line)
+		}
+		if _, ok := counts[fields[1]]; !ok {
+			t.Fatalf("unknown status: %s", line)
+		}
+		counts[fields[1]]++
+	}
+	want := fmt.Sprintf("SUMMARY proved=%d failed=%d unknown=%d", counts["PROVED"], counts["FAILED"], counts["UNKNOWN"])
+	pass := counts["FAILED"] == 0 && counts["UNKNOWN"] == 0
+	exit, rejected := err.(*exec.ExitError)
+	if lines[0] != want || (pass && err != nil) || (!pass && (!rejected || exit.ExitCode() != 1)) {
+		t.Fatalf("inconsistent verifier output: %v\n%s", err, out)
+	}
+	if !pass {
+		t.Logf("%s", out)
+	}
+	return pass
+}
+
 func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 	tmp := t.TempDir()
 	animaBin := filepath.Join(tmp, "anima")
@@ -119,7 +150,7 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 		t.Fatalf("go build anima failed: %v\n%s", err, string(out))
 	}
 
-	// 1. Formally verify selfhost/smt.anm and selfhost/spark.anm with all 3 Anima kernels (0 failed, 0 unknown).
+	// 1. Verify both modules with all applicable kernels.
 	runAnimaCheck(t, animaBin, "selfhost/smt.anm")
 	runAnimaCheck(t, animaBin, "selfhost/spark.anm")
 
@@ -141,7 +172,7 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 		t.Fatalf("BuildNative spark_cli.anm: %v", err)
 	}
 
-	// 3. Differential SMT parity: compare all 12 SMT cases against Go internal/verify/smt.
+	// 3. Compare each SMT verdict against Go internal/verify/smt.
 	smtOut, err := exec.Command(cliBin, "--smt-test").CombinedOutput()
 	if err != nil {
 		t.Fatalf("spark_cli --smt-test failed: %v\n%s", err, string(smtOut))
@@ -150,8 +181,13 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 	seenSMT := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(smtOut)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 3 && fields[0] == "SMT_CASE" {
+		if len(fields) != 3 || fields[0] != "SMT_CASE" {
+			t.Fatalf("invalid SMT result: %q", line)
+		} else {
 			name, got := fields[1], fields[2]
+			if seenSMT[name] {
+				t.Fatalf("duplicate SMT case %q", name)
+			}
 			want, ok := expectedSMT[name]
 			if !ok {
 				t.Errorf("unexpected SMT case %q", name)
@@ -167,12 +203,587 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 		t.Fatalf("expected %d SMT cases, got %d\n%s", len(expectedSMT), len(seenSMT), string(smtOut))
 	}
 
-	// 4. Differential SPARK parity across 20 positive & negative Anima programs.
+	// 4. Differential SPARK parity across positive & negative Anima programs.
 	cases := []struct {
 		name     string
 		wantPass bool
 		src      string
 	}{
+		{
+			name: "neg_extrema_other_branch",
+			src: `def test(x: int) -> int:
+    if x < 9223372036854775807:
+        return max(x + 1, 0)
+    return 1 / (x - 9223372036854775807)
+`,
+		},
+		{
+			name: "neg_user_map_capacity",
+			src: `def map(xs: list[int]) -> list[int]:
+    return [1, 2]
+def test() -> int:
+    xs: list[int, cap=1] = [1] |> map()
+    return 0
+`,
+		},
+		{
+			name:     "pos_nested_variant_returns",
+			wantPass: true,
+			src: `type Choice = Pair(a: int, b: int) | Empty
+type Outer = Wrapped(v: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(v) ->
+            match v:
+                Pair(a, b) -> return a
+                Empty -> return 0
+        Other -> return 1
+`,
+		},
+		{
+			name:     "pos_exhaustive_patterns",
+			wantPass: true,
+			src: `type Choice = A | B
+type Outer = Wrapped(v: Choice, flag: bool) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(A, _) -> return 0
+        Wrapped(B, True) -> return 1
+        Wrapped(B, False) -> return 2
+        Other -> return 3
+def boolean(x: bool) -> int:
+    match x:
+        True -> return 1
+        False -> return 0
+def ranged(x: int[0..10]) -> int:
+    match x:
+        0..5 -> return 0
+        6..10 -> return 1
+def nested(x: Option[Choice]) -> int:
+    match x:
+        Some(A) -> return 1
+        Some(B) -> return 2
+        None -> return 0
+`,
+		},
+		{
+			name: "neg_correlated_patterns",
+			src: `type Choice = A | B
+type Outer = Wrapped(x: Choice, y: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(A, A) -> return 0
+        Wrapped(B, B) -> return 1
+        Other -> return 2
+`,
+		},
+		{
+			name:     "pos_match_expr_guard_division",
+			wantPass: true,
+			src: `def pick(x: int) -> int:
+    return match x:
+        n if n != 0 -> 4 / n
+        _ -> 0
+def outer(x: int, b: bool) -> int:
+    return match b:
+        _ if x != 0 -> 4 / x
+        _ -> 0
+`,
+		},
+		{
+			name: "neg_match_guard_on_saved_value",
+			src: `def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / x
+        _ -> 0
+`,
+		},
+		{
+			name:     "pos_match_guard_on_saved_value",
+			wantPass: true,
+			src: `def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / n
+        _ -> 0
+`,
+		},
+		{
+			name: "neg_match_expr_guard_division",
+			src: `def pick(x: int) -> int:
+    return match x:
+        n if n == 0 -> 4 / n
+        _ -> 0
+`,
+		},
+		{
+			name: "neg_guarded_bool",
+			src: `def pick(x: bool, y: bool) -> int:
+    match x:
+        True if y -> return 0
+        False -> return 1
+`,
+		},
+		{
+			name:     "pos_match_expr_int_coverage",
+			wantPass: true,
+			src: `def pick(x: int[0..10]) -> int:
+    return match x:
+        0 -> 0
+        1..10 -> 4 / x
+def guarded(x: int) -> int:
+    return match x:
+        0 -> 0
+        n if n != 0 -> 4 / n
+`,
+		},
+		{
+			name: "neg_match_expr_range_gap",
+			src: `def pick(x: int[0..10]) -> int:
+    return match x:
+        0 -> 0
+        2..10 -> 1
+`,
+		},
+		{
+			name: "neg_range_gap",
+			src: `def pick(x: int[0..10]) -> int:
+    match x:
+        0..4 -> return 0
+        6..10 -> return 1
+`,
+		},
+		{
+			name: "neg_partial_variant_return",
+			src: `type Choice = Pair(a: int, b: int) | Empty
+def pick(x: Choice) -> int:
+    match x:
+        Pair(0, b) -> return b
+        Empty -> return 0
+`,
+		},
+		{
+			name: "neg_subject_reads_before_mutation",
+			src: `entity Box:
+    n: int[0..1]
+def clear(mut b: Box) -> int[0..0]:
+    b.n = 0
+    return 0
+def sample(mut b: Box) -> int:
+    match b.n + clear(mut b):
+        0 -> return 0
+    return 1 / b.n
+`,
+		},
+		{
+			name:     "pos_direct_mutating_subject",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+def clear(mut b: Box) -> bool:
+    b.n = 0
+    return True
+def sample(mut b: Box) -> int:
+    match clear(mut b):
+        True -> return 1
+        False -> return 0
+`,
+		},
+		{
+			name: "neg_false_guard_mutates_divisor",
+			src: `entity Box:
+    n: int
+def clear(mut b: Box) -> bool:
+    b.n = 0
+    return False
+def sample(mut b: Box) -> int:
+    match b.n:
+        0 -> return 0
+        _ if clear(mut b) -> return 2
+    return 1 / b.n
+`,
+		},
+		{
+			name: "neg_guard_return_gap",
+			src: `def guard(x: int[0..10]) -> int:
+    match x:
+        0 -> return 0
+        n if n >= 2 -> return 1
+`,
+		},
+		{
+			name:     "pos_guard_return_coverage",
+			wantPass: true,
+			src: `def guard(xs: list[int]) -> int:
+    match len(xs):
+        0 -> return 0
+        n if n >= 1 -> return 1
+`,
+		},
+		{
+			name:     "pos_verified_entity_factory_argument",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def make_box() -> Box:
+    return Box(n=1)
+def use(b: Box) -> int:
+    return 1 / b.n
+def sample() -> int:
+    return use(make_box())
+`,
+		},
+		{
+			name: "neg_broken_entity_factory_result",
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def make_box() -> Box:
+    b = Box(n=1)
+    b.n = 0
+    return b
+`,
+		},
+		{
+			name: "neg_invalid_entity_argument",
+			src: `entity Box:
+    d: int
+    invariant: d > 0
+def use(b: Box) -> int:
+    return 1 / b.d
+def test(mut b: Box) -> int:
+    b.d = 0
+    x = use(b)
+    b.d = 1
+    return x
+`,
+		},
+		{
+			name: "neg_early_return_entity_invariant",
+			src: `entity Box:
+    d: int
+    invariant: d > 0
+def fail() -> Result[int, str]:
+    return Err("bad")
+def test(mut b: Box) -> Result[int, str]:
+    b.d = 0
+    x = fail()?
+    b.d = 1
+    return Ok(x)
+`,
+		},
+		{
+			name: "neg_copy_stale_after_mutation",
+			src: `entity Source:
+    n: int
+entity Box:
+    n: int
+    other: int
+    invariant: n > 0
+def reset(mut s: Source) -> int:
+    s.n = 0
+    return 2
+def sample(mut s: Source, b: Box) -> Box:
+    s.n = 1
+    updated = b with {other: reset(mut s), n: s.n}
+    return updated
+`,
+		},
+		{
+			name:     "pos_inline_constructor_copy",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+    other: int
+    invariant: n > 0
+def sample() -> Box:
+    updated = Box(n=1, other=0) with {other: 2}
+    return updated
+`,
+		},
+		{
+			name: "neg_inline_constructor_copy",
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def sample() -> Box:
+    return Box(n=1) with {n: 0}
+`,
+		},
+		{
+			name:     "pos_take_copy_capacity",
+			wantPass: true,
+			src: `entity Box:
+    xs: list[int, cap=1]
+def sample(b: Box) -> Box:
+    updated = b with {xs: [1, 2] |> take(1)}
+    return updated
+`,
+		},
+		{
+			name: "neg_take_copy_capacity",
+			src: `entity Box:
+    xs: list[int, cap=1]
+def sample(b: Box) -> Box:
+    return b with {xs: [1, 2] |> take(2)}
+`,
+		},
+		{
+			name: "neg_copy_capacity",
+			src: `entity Box:
+    xs: list[int, cap=1]
+def test(b: Box) -> int:
+    y = b with {xs: [1, 2]}
+    return 0
+`,
+		},
+		{
+			name:     "pos_copy_capacity",
+			wantPass: true,
+			src: `entity Box:
+    xs: list[int, cap=1]
+def test(b: Box) -> int:
+    y = b with {xs: [1]}
+    return 0
+`,
+		},
+		{
+			name:     "pos_masked_shift_count",
+			wantPass: true,
+			src: `def sample(n: int) -> int:
+    return 1 << (n & 31)
+`,
+		},
+		{
+			name: "neg_masked_shift_overflow",
+			src: `def sample(n: int) -> int:
+    return 1 << (n & 63)
+`,
+		},
+		{
+			name: "neg_shift_count",
+			src: `def sample(n: int) -> int:
+    return 1 >> n
+`,
+		},
+		{
+			name: "neg_shift_overflow",
+			src: `def sample(n: int[0..63]) -> int:
+    return 1 << n
+`,
+		},
+		{
+			name: "neg_division_overflow",
+			src: `def sample(n: int) -> int:
+    return n / -1
+`,
+		},
+		{
+			name: "neg_field_index",
+			src: `entity Item:
+    n: int[1..9]
+def sample(xs: list[Item]) -> int[1..9]:
+    return xs[0].n
+`,
+		},
+		{
+			name:     "pos_field_index",
+			wantPass: true,
+			src: `entity Item:
+    n: int[1..9]
+def sample(xs: list[Item]) -> int[1..9]:
+    requires: len(xs) > 0
+    return xs[0].n
+`,
+		},
+		{
+			name:     "neg_capacity_pipe",
+			wantPass: false,
+			src: `def size(xs: list[int, cap=1]) -> int[0..1]:
+    return len(xs)
+def sample() -> int:
+    return [1, 2] |> size()
+`,
+		},
+		{
+			name:     "neg_capacity_field",
+			wantPass: false,
+			src: `entity Box:
+    xs: list[int, cap=1]
+def sample() -> Box:
+    return Box(xs=[1, 2])
+`,
+		},
+		{
+			name:     "neg_try_payload",
+			wantPass: false,
+			src: `def zero() -> Result[int, str]:
+    return Ok(0)
+def port(x: int[1..9]) -> int:
+    return x
+def sample() -> Result[int, str]:
+    return Ok(port(zero()?))
+`,
+		},
+		{
+			name:     "pos_try_payload",
+			wantPass: true,
+			src: `def read() -> Result[int[1..9], str]:
+    return Ok(3)
+def port(x: int[1..9]) -> int:
+    return x
+def sample() -> Result[int, str]:
+    n = read()?
+    return Ok(port(n))
+`,
+		},
+		{
+			name:     "pos_capacity_return",
+			wantPass: true,
+			src: `def make() -> list[int, cap=2]:
+    return [1, 2]
+def size(xs: list[int, cap=2]) -> int:
+    return len(xs)
+def sample() -> int:
+    return size(make())
+`,
+		},
+		{
+			name:     "neg_capacity_return",
+			wantPass: false,
+			src: `def make() -> list[int, cap=1]:
+    return [1, 2]
+`,
+		},
+		{
+			name:     "neg_alias_element",
+			wantPass: false,
+			src: `def bad() -> int:
+    xs: list[int[1..3]] = [1]
+    ys = xs
+    ys[0] = 0
+    return 5 / xs[0]
+`,
+		},
+		{
+			name:     "pos_result_payload",
+			wantPass: true,
+			src: `def read() -> Result[int[1..9], str]:
+    return Ok(3)
+def port(x: int[1..9]) -> int:
+    return x
+def sample() -> int:
+    res = read()
+    match res:
+        Ok(x) -> return port(x)
+        Err(e) -> return 0
+`,
+		},
+		{
+			name:     "neg_result_payload",
+			wantPass: false,
+			src: `def read() -> Result[int[1..9], str]:
+    return Ok(0)
+`,
+		},
+		{
+			name:     "pos_large_coefficient",
+			wantPass: true,
+			src: `def scale(x: int[-9223372..9223372]) -> int:
+    return x * 1000000000000
+`,
+		},
+		{
+			name:     "pos_list_capacity",
+			wantPass: true,
+			src: `def size(xs: list[int, cap=1]) -> int[0..1]:
+    return len(xs)
+def one() -> int:
+    return size([1])
+`,
+		},
+		{
+			name:     "neg_list_capacity",
+			wantPass: false,
+			src: `def size(xs: list[int, cap=1]) -> int[0..1]:
+    return len(xs)
+def two() -> int:
+    return size([1, 2])
+`,
+		},
+		{
+			name:     "neg_list_capacity_reassign",
+			wantPass: false,
+			src: `def bad() -> int:
+    xs: list[int, cap=1] = [1]
+    xs = xs.append(2)
+    return len(xs)
+`,
+		},
+		{
+			name:     "pos_inferred_call_list",
+			wantPass: true,
+			src: `import std.cli as cli
+def arg() -> str:
+    args = cli.args()
+    if len(args) > 1:
+        return args[1]
+    return ""
+`,
+		},
+		{
+			name:     "neg_inferred_call_list",
+			wantPass: false,
+			src: `import std.cli as cli
+def arg() -> str:
+    args = cli.args()
+    return args[len(args)]
+`,
+		},
+		{
+			name:     "pos_join_bounded",
+			wantPass: true,
+			src: `def choose(flag: bool) -> int[1..2]:
+    x = 0
+    if flag:
+        x = 1
+    else:
+        x = 2
+    return x
+`,
+		},
+		{
+			name:     "neg_join_one_unsafe_arm",
+			wantPass: false,
+			src: `def choose(flag: bool) -> int[1..1]:
+    x = 0
+    if flag:
+        x = 1
+    else:
+        x = 2
+    return x
+`,
+		},
+		{
+			name:     "pos_wide_linear_sum",
+			wantPass: true,
+			src: `def inc(x: int, y: int[1..20]) -> int:
+    requires: x <= 9223372036854775787
+    return x + y
+`,
+		},
+		{
+			name:     "neg_wide_linear_sum",
+			wantPass: false,
+			src: `def inc(x: int, y: int[1..20]) -> int:
+    requires: x <= 9223372036854775788
+    return x + y
+`,
+		},
 		{
 			name:     "pos_requires_ensures_result",
 			wantPass: true,
@@ -492,6 +1103,74 @@ def safe_after_mut(mut b: Box) -> int:
 `,
 		},
 		{
+			name: "neg_match_list_arm_division",
+			src: `def pick(flag: bool) -> list[int]:
+    return match flag:
+        True -> []
+        False -> [1 / 0]
+`,
+		},
+		{
+			name:     "pos_match_direct_delete",
+			wantPass: true,
+			src: `def drop(mut m: map[str, int]) -> int:
+    match m.delete("x"):
+        True -> return 1
+        False -> return 0
+`,
+		},
+		{
+			name:     "pos_match_delete_keeps_other_key",
+			wantPass: true,
+			src: `def drop() -> int:
+    m = {"x": 1, "y": 2}
+    match m.delete("x"):
+        True -> return m["y"]
+        False -> return 0
+`,
+		},
+		{
+			name:     "pos_match_delete_keeps_guarded_key",
+			wantPass: true,
+			src: `def drop(mut m: map[str, int]) -> int:
+    if "y" in m:
+        match m.delete("x"):
+            True -> return m["y"]
+            False -> return 0
+    return 0
+`,
+		},
+		{
+			name: "neg_match_alias_delete",
+			src: `def drop() -> int:
+    m = {"x": 1}
+    a = m
+    match a.delete("x"):
+        True -> return m["x"]
+        False -> return 0
+`,
+		},
+		{
+			name: "neg_match_alias_dynamic_delete",
+			src: `def drop(key: str) -> int:
+    m = {"x": 1}
+    a = m
+    match a.delete(key):
+        True -> return m["x"]
+        False -> return 0
+`,
+		},
+		{
+			name: "neg_match_delete_invalidates_membership",
+			src: `def drop(mut m: map[str, int]) -> int:
+    if "x" in m:
+        match m.delete("x"):
+            True -> return m["x"]
+            False -> return 0
+    return 0
+`,
+		},
+		{
 			name:     "neg_nested_map_delete_invalidates_inner",
 			wantPass: false,
 			src: `def bad_nested_delete(mut flags: map[bool, int], mut items: map[str, int]) -> int:
@@ -515,11 +1194,9 @@ def safe_after_mut(mut b: Box) -> int:
 				t.Fatalf("Go SPARK unexpected verdict on %s: pass=%v want=%v (proved=%d failed=%d unknown=%d)",
 					tc.name, goPass, tc.wantPass, goRep.Proved, goRep.Failed, goRep.Unknown)
 			}
-			out, runErr := exec.Command(cliBin, "--spark", p).CombinedOutput()
-			selfPass := runErr == nil && strings.Contains(string(out), "failed=0 unknown=0")
+			selfPass := selfSparkPassed(t, cliBin, p)
 			if selfPass != goPass {
-				t.Fatalf("SPARK parity mismatch on %s: selfhost pass=%v, go pass=%v\nselfhost output:\n%s",
-					tc.name, selfPass, goPass, string(out))
+				t.Fatalf("SPARK parity mismatch on %s: selfhost pass=%v, go pass=%v", tc.name, selfPass, goPass)
 			}
 		})
 	}
@@ -534,20 +1211,18 @@ def safe_after_mut(mut b: Box) -> int:
 		if err := os.WriteFile(p, []byte(src), 0644); err != nil {
 			t.Fatalf("write %s: %v", p, err)
 		}
-		out, runErr := exec.Command(cliBin, "--spark", p).CombinedOutput()
-		if runErr != nil || !strings.Contains(string(out), "failed=0 unknown=0") {
-			t.Fatalf("expected selfhost SPARK to preserve unrelated literal key across delete:\n%s", string(out))
+		if !selfSparkPassed(t, cliBin, p) {
+			t.Fatal("expected selfhost SPARK to preserve unrelated literal key across delete")
 		}
 	})
 
 	// 5. Real example parity: examples/escrow_service.anm.
 	escrowPath := filepath.Join("..", "examples", "escrow_service.anm")
 	goPass, goRep := goSparkPassed(t, escrowPath)
-	out, runErr := exec.Command(cliBin, "--spark", escrowPath).CombinedOutput()
-	selfPass := runErr == nil && strings.Contains(string(out), "failed=0 unknown=0")
+	selfPass := selfSparkPassed(t, cliBin, escrowPath)
 	if !goPass || !selfPass {
-		t.Fatalf("escrow_service.anm parity failed: goPass=%v (proved=%d failed=%d unknown=%d), selfPass=%v\n%s",
-			goPass, goRep.Proved, goRep.Failed, goRep.Unknown, selfPass, string(out))
+		t.Fatalf("escrow_service.anm parity failed: goPass=%v (proved=%d failed=%d unknown=%d), selfPass=%v",
+			goPass, goRep.Proved, goRep.Failed, goRep.Unknown, selfPass)
 	}
 	fmt.Printf("selfhost SMT+SPARK parity: %d/%d SMT cases + %d/%d SPARK cases + escrow_service.anm matched Go 100%%\n", len(expectedSMT), len(expectedSMT), len(cases), len(cases))
 }

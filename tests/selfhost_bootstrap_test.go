@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -46,12 +47,18 @@ func TestSelfHostBootstrapFixedPointAndParity(t *testing.T) {
 		t.Fatalf("Stage 0 -> Stage 1 build failed: %v\n%s", err, string(out))
 	}
 
+	verifyCompiler := func(compiler, dest string) {
+		t.Helper()
+		out, err := exec.Command(compiler, "verify-and-emit-c", animacSrc, dest, runtimeHdr).CombinedOutput()
+		t.Logf("%s:\n%s", filepath.Base(compiler), out)
+		summary := regexp.MustCompile(`(?m)^\[1/5\] SPARK \+ AnimaSMT: [1-9][0-9]* proved, 0 failed, 0 unknown\r?$`)
+		if err != nil || !summary.Match(out) || !bytes.Contains(out, []byte("[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED")) {
+			t.Fatalf("%s did not verify the compiler before emission: %v", compiler, err)
+		}
+	}
 	// Stage 1 -> Stage 2 C11 source + native binary.
 	stage2C := filepath.Join(tmpDir, "stage2.c")
-	cmdEmit2 := exec.Command(stage1Bin, "emit-c", animacSrc, stage2C, runtimeHdr)
-	if out, err := cmdEmit2.CombinedOutput(); err != nil {
-		t.Fatalf("Stage 1 emit-c failed: %v\n%s", err, string(out))
-	}
+	verifyCompiler(stage1Bin, stage2C)
 	stage2Bin := filepath.Join(tmpDir, "animac-stage2"+ext)
 	if err := native.CompileCFile(stage2C, stage2Bin); err != nil {
 		t.Fatalf("Stage 2 C compilation failed: %v", err)
@@ -59,10 +66,7 @@ func TestSelfHostBootstrapFixedPointAndParity(t *testing.T) {
 
 	// Stage 2 -> Stage 3 C11 source.
 	stage3C := filepath.Join(tmpDir, "stage3.c")
-	cmdEmit3 := exec.Command(stage2Bin, "emit-c", animacSrc, stage3C, runtimeHdr)
-	if out, err := cmdEmit3.CombinedOutput(); err != nil {
-		t.Fatalf("Stage 2 emit-c failed: %v\n%s", err, string(out))
-	}
+	verifyCompiler(stage2Bin, stage3C)
 
 	b2, err := os.ReadFile(stage2C)
 	if err != nil {
@@ -120,6 +124,109 @@ def main() -> int:
     return 0
 `), 0o644); err != nil {
 		t.Fatalf("write stage2_pos_2pc.anm: %v", err)
+	}
+	protocol, err := os.ReadFile(pos2PC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budget := filepath.Join(tmpDir, "budget.anm")
+	if err := os.WriteFile(budget, bytes.Replace(protocol, []byte("bound: 6"), []byte("max_states: 1\n    bound: 6"), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fallthroughFactory := filepath.Join(tmpDir, "missing_return.anm")
+	if err := os.WriteFile(fallthroughFactory, []byte(`entity Box:
+    n: int
+    invariant: n > 0
+def factory(flag: bool) -> Box:
+    if flag:
+        return Box(n=1)
+def use(b: Box) -> int:
+    return 1 / b.n
+def main() -> int:
+    return use(factory(False))
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrongPayload := filepath.Join(tmpDir, "wrong_payload.anm")
+	if err := os.WriteFile(wrongPayload, []byte(`type Choice = A | B
+type Outer = Wrapped(v: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(v) ->
+            match v:
+                A -> return 0
+                B -> return 1
+        Other -> return 2
+def main() -> int:
+    return pick(Wrapped(42))
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mixedSubject := filepath.Join(tmpDir, "mixed_subject.anm")
+	if err := os.WriteFile(mixedSubject, []byte(`entity Box:
+    n: int[0..1]
+def clear(mut b: Box) -> int[0..0]:
+    b.n = 0
+    return 0
+def sample(mut b: Box) -> int:
+    match b.n + clear(mut b):
+        0 -> return 0
+    return 1 / b.n
+def main() -> int:
+    b = Box(1)
+    return sample(mut b)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := filepath.Join(tmpDir, "saved.anm")
+	if err := os.WriteFile(saved, []byte(`def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / x
+        _ -> 0
+def main() -> int:
+    return pick(1)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unowned := filepath.Join(tmpDir, "unowned.anm")
+	if err := os.WriteFile(unowned, []byte(`import std.socket as net
+def choose(s: net.UdpSocket) -> int:
+    t = match net.bind_udp("127.0.0.1", 0):
+        Ok(x) -> x
+        Err(_) -> s
+    return t.port()
+def main() -> int:
+    return 0
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, diagnostic string }{
+		{saved, "pick.div_zero"},
+		{unowned, "choose.match_ownership"},
+		{mixedSubject, "sample.match_subject"},
+		{wrongPayload, "variant Wrapped expects Choice, got int"},
+		{fallthroughFactory, "factory.missing_return"},
+		{"bugs/spark_int64_overflow.anm", "SPARK FAILED"},
+		{"bugs/lts_safety_violation.anm", "LTS ["},
+		{"bugs/petri_choice_join_deadlock.anm", "PETRI ["},
+		{"bugs/rel_filesystem_cycle.anm", "REL ["},
+		{"bugs/dist_2pc_unilateral_commit.anm", "DIST ["},
+		{budget, "state budget"},
+	} {
+		for _, cmd := range []string{"emit-c", "verify-and-emit-c"} {
+			t.Run("refuse_output/"+cmd+"/"+filepath.Base(tc.path), func(t *testing.T) {
+				dest := filepath.Join(t.TempDir(), "bad.c")
+				out, err := exec.Command(stage2Bin, cmd, tc.path, dest, runtimeHdr).CombinedOutput()
+				if err == nil || !bytes.Contains(out, []byte(tc.diagnostic)) || bytes.Contains(out, []byte("[RESULT] ALL 5")) {
+					t.Fatalf("expected rejection with %q: %v\n%s", tc.diagnostic, err, out)
+				}
+				if _, err := os.Stat(dest); !os.IsNotExist(err) {
+					t.Fatalf("expected no C output, stat: %v", err)
+				}
+			})
+		}
 	}
 	verifyCases := []struct {
 		name   string
@@ -277,6 +384,18 @@ def main() -> int:
 		})
 	}
 	const pass = "ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED"
+	t.Run("no_erased_type_parameters", func(t *testing.T) {
+		path := filepath.Join(tmpDir, "generic.anm")
+		if err := os.WriteFile(path, []byte("def identity[T](x: T) -> T:\n    return x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, compiler := range []string{animaBin, stage2Bin} {
+			out, err := exec.Command(compiler, "check", path).CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("generic functions are not supported")) {
+				t.Errorf("%s: %v\n%s", compiler, err, out)
+			}
+		}
+	})
 	for _, body := range []string{`text.parse_int(x)?`, `abs(text.parse_int(x)?)`, `abs(run_workflow W(text.parse_int(x)?))`} {
 		path := filepath.Join(tmpDir, "lambda_try.anm")
 		src := `import std.strings as text

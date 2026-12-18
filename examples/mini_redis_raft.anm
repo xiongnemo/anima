@@ -889,7 +889,7 @@ def apply_kv(mut kv: map[str, str], op: str, args: list[str]) -> str:  # `mut`: 
         if n < 3 or (n - 1) % 2 != 0:
             return resp_err("wrong number of arguments for 'mset'")
         i = 1
-        while i + 1 < n:
+        while i < n - 1:
             invariant: i >= 1 and i <= n
             decreases: n - i
             kv[args[i]] = args[i + 1]
@@ -1382,7 +1382,7 @@ def is_valid_utf8(s: str) -> bool:
                 return False
             i += 2
         elif b0 >= 224 and b0 <= 239:
-            if i + 2 >= n:
+            if n - i <= 2:
                 return False
             b1 = bv.read_u8(i + 1)
             b2 = bv.read_u8(i + 2)
@@ -1392,7 +1392,7 @@ def is_valid_utf8(s: str) -> bool:
                 return False
             i += 3
         elif b0 >= 240 and b0 <= 244:
-            if i + 3 >= n:
+            if n - i <= 3:
                 return False
             b1 = bv.read_u8(i + 1)
             b2 = bv.read_u8(i + 2)

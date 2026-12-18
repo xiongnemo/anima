@@ -32,6 +32,7 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 			ExprTypes:         map[ast.Expr]Type{},
 			LiteralTargets:    map[ast.Expr]Type{},
 			LetRanges:         map[*ast.LetAssignStmt]*IntType{},
+			LetCaps:           map[*ast.LetAssignStmt]int64{},
 			TimeoutArgs:       map[*ast.CallExpr]ast.Expr{},
 			ArgRanges:         map[*ast.CallExpr][]ArgRange{},
 			SyntheticLenCalls: map[*ast.CallExpr]bool{},
@@ -688,6 +689,9 @@ func (c *checker) checkProgram() error {
 				et.Invariants = node.Invariants
 			}
 		case *ast.FuncDecl:
+			if len(node.TypeParams) != 0 {
+				return fmt.Errorf("%s: generic functions are not supported", node.Span)
+			}
 			var params []FuncParamInfo
 			for _, p := range node.Params {
 				pt, err := c.resolveTypeExpr(p.Type)
@@ -1316,6 +1320,9 @@ func (c *checker) checkStmt(stmt ast.Stmt, sc *scope) error {
 				}
 			}
 		}
+		if list, ok := valTy.(*ListType); ok && list.HasCap {
+			c.info.LetCaps[s] = list.Cap
+		}
 		// `_` is where a future is left to its pool: it takes one of any
 		// type, so what its future gives has none. Nothing is written
 		// through a future; a channel or a mutex keeps its type under `_`.
@@ -1745,6 +1752,9 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 			return nil, fmt.Errorf("%s: function %s is not a value: call it, or write a lambda such as `(v) => %s(v)`", e.Span, e.Name, e.Name)
 		}
 		if adt, ok := c.info.Variants[e.Name]; ok {
+			if len(adt.VariantMap[e.Name].Fields) != 0 {
+				return nil, fmt.Errorf("%s: variant %s requires a payload", e.Span, e.Name)
+			}
 			return adt, nil
 		}
 		return nil, fmt.Errorf("%s: undefined identifier %q", e.Span, e.Name)
@@ -2027,6 +2037,7 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 			return nil, err
 		}
 		values := make([]ast.Expr, len(e.Arms))
+		var armType Type
 		for i, arm := range e.Arms {
 			armSc := newScope(sc)
 			if err := patternNames(arm.Pattern, newOnce("bindings", "a pattern")); err != nil {
@@ -2040,8 +2051,15 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 					return nil, err
 				}
 			}
-			if _, err := c.checkExpr(arm.Value, armSc); err != nil {
+			ty, err := c.checkExpr(arm.Value, armSc)
+			if err != nil {
 				return nil, err
+			}
+			if knownType(ty) {
+				if !sameSort(armType, ty) {
+					return nil, fmt.Errorf("%s: incompatible match arm types: %s and %s", arm.Value.GetSpan(), armType, ty)
+				}
+				armType = ty
 			}
 			values[i] = arm.Value
 		}

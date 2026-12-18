@@ -172,6 +172,14 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		name string
 		src  string
 	}{
+		{"socket_port_payload", `import std.socket as sock
+type PortValue = Wrapped(n: int) | Empty
+def udp(s: sock.UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+def tcp(s: sock.TcpListener) -> PortValue:
+    return Wrapped(s.port())
+`},
+		{"variant_fields", "type Choice = A | B\ntype Outer = Wrapped(v: Choice, msg: Result[Option[int], str]) | Other\ndef make() -> Outer:\n    return Wrapped(A, Ok(Some(1)))\n"},
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
 		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
@@ -209,6 +217,26 @@ def use() -> Option[int]:
     return f()
 `},
 		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"match_fresh_containers", `def values(flag: bool) -> list[int]:
+    return match flag:
+        True -> []
+        False -> [1]
+def table(flag: bool) -> map[str, int]:
+    return match flag:
+        True -> {"x": 1}
+        False -> {}
+`},
+		{"match_qualified_view", `import std.bytes as b
+def choose(x: b.ByteView, flag: bool) -> b.ByteView:
+    return match flag:
+        True -> x
+        False -> b.from_str("abc")
+`},
+		{"match_complementary_results", `def choose(x: bool) -> Result[int, str]:
+    return match x:
+        True -> Ok(1)
+        False -> Err("bad")
+`},
 		{"match_default_callback", `import std.fp as fp
 def use(f: fn() -> int) -> int:
     g = match Some(1):
@@ -294,6 +322,36 @@ def main() -> int:
 		name string
 		src  string
 	}{
+		{"socket_port_pipeline", `import std.socket as net
+def bad(s: net.TcpListener) -> int:
+    return 1 |> s.port()
+`},
+		{"entity_socket_port", `entity UdpSocket:
+    x: int
+type PortValue = Wrapped(n: int) | Empty
+def bad(s: UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+`},
+		{"entity_listener_argument", `import std.socket as net
+entity TcpListener:
+    x: int
+def port_of(s: net.TcpListener) -> int:
+    return s.port()
+def bad(s: TcpListener) -> int:
+    return port_of(s)
+`},
+		{"socket_port_wrong_payload", `import std.socket as sock
+type PortValue = Wrapped(n: bool) | Empty
+def udp(s: sock.UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+`},
+		{"imported_payload", "import \"./adt_mod.anm\" as m\ndef bad() -> int:\n    c = m.Rgb(\"red\")\n    return 0\n"},
+		{"variant_field_type", "type Choice = A | B\ntype Outer = Wrapped(v: Choice) | Other\ndef bad() -> Outer:\n    return Wrapped(42)\n"},
+		{"variant_second_field", "type Pair = Both(x: int, y: bool) | Empty\ndef bad() -> Pair:\n    return Both(0, 1)\n"},
+		{"variant_bare", "type Choice = Single(n: int) | Empty\ndef bad() -> Choice:\n    return Single\n"},
+		{"variant_pipeline", "type Shape = Circle(n: int) | Empty\ndef bad() -> Shape:\n    return 1 |> Circle()\n"},
+		{"variant_bare_pipeline", "type Shape = Circle(n: int) | Empty\ndef bad() -> Shape:\n    return 1 |> Circle\n"},
+		{"option_pipeline", "def bad() -> Option[int]:\n    return 1 |> Some()\n"},
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
 		{"then_mixed_errors", "def use(r: Result[int, str]) -> int:\n    return r |> and_then(x => Err(1)) |> unwrap_or(0)\n"},
@@ -314,6 +372,14 @@ def main() -> int:
 def use(f: fn() -> int, h: fn() -> str) -> int:
     g = fp.unwrap_or(Some(f), h)
     return g()
+`},
+		{"mixed_match_values", `def choose(x: bool) -> int:
+    y = match x:
+        True -> True
+        False -> 42
+    match y:
+        True -> return 1
+        False -> return 0
 `},
 		{"mixed_match_callback", `def main() -> int:
     f = match Some(1):

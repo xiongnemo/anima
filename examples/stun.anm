@@ -146,7 +146,10 @@ def ask(s: sock.UdpSocket, host: str, port: Port, change: Change, wait: Wait) ->
 ## `ask`, addressed by an Addr instead of host and port.
 def probe(s: sock.UdpSocket, to: Addr, change: Change, wait: Wait) -> Answer:
     match to:
-        At(ip, port) -> return ask(s, ip_text(ip), port, change, wait)
+        At(ip, port) ->
+            if ip < 0 or ip > 0xFFFFFFFF or port < 1 or port > 65535:
+                return Broken("invalid address")
+            return ask(s, ip_text(ip), port, change, wait)
         Nowhere -> return Broken("nowhere to ask")
 
 ## Accessors for the three addresses carried by a Heard answer.
@@ -213,7 +216,7 @@ def moved(a: Answer, b: Answer) -> int[0..2]:
 def ours(s: sock.UdpSocket, a: Answer) -> bool:
     match mapped_of(a):
         At(ip, port) ->
-            if ip == 0 or port != s.port():
+            if ip <= 0 or ip > 0xFFFFFFFF or port != s.port():
                 return False
             match sock.bind_udp(ip_text(ip), 0):
                 Ok(t) ->
@@ -503,11 +506,11 @@ def serve(a: sock.UdpSocket, a2: sock.UdpSocket, b: sock.UdpSocket, b2: sock.Udp
             else:
                 t = hear(b2, at, st, sc)
             if t != Quiet:
-                told = told | 1 << at
+                told = (told | 1 << at) & 15
             match t:
                 Say(out, data, host, port) ->
                     sent = False
-                    if not passes(sc, told, out):
+                    if port < 1 or port > 65535 or not passes(sc, told, out):
                         sent = False
                     elif out == 0:
                         sent = say(a, data, host, port)
@@ -623,7 +626,7 @@ def scene(pool: conc.ThreadPool, name: str, sc: Scene, want: str) -> int[0..1]:
     found = Failed("the server said no port")
     match where.recv():
         Some(port) ->
-            if port > 0:
+            if port > 0 and port <= 65535:
                 found = discover("127.0.0.1", "127.0.0.1", port, 50)
         None -> found = Failed("the server said no port")
     stop.set(True)
@@ -692,7 +695,7 @@ def ip_of(text: str) -> Option[U32]:
         if c == 46:
             if digits == 0 or parts >= 3:
                 return None
-            ip = (ip & 0xFFFFFF) << 8 | part
+            ip = ((ip & 0xFFFFFF) << 8 | part) & 0xFFFFFFFF
             parts += 1
             part = 0
             digits = 0
@@ -704,7 +707,7 @@ def ip_of(text: str) -> Option[U32]:
         rest = rest.slice(1, rest.len())
     if digits == 0 or parts != 3:
         return None
-    return Some((ip & 0xFFFFFF) << 8 | part)
+    return Some(((ip & 0xFFFFFF) << 8 | part) & 0xFFFFFFFF)
 
 ## Print the command-line usage.
 def usage() -> int:

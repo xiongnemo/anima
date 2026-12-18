@@ -146,6 +146,27 @@ def main() -> int:
 	}
 }
 
+func TestAppendPreservesPrefixesAndSiblings(t *testing.T) {
+	if _, err := DetectToolchain(); err != nil {
+		t.Skip(err)
+	}
+	vmOut, nativeOut := run(t, "append_prefix", `def main() -> int:
+    xs = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    a = xs.append(16)
+    b = a.append(17)
+    c = a.append(18)
+    d = b.append(19)
+    a[0] = 100
+    b[1] = 101
+    d[2] = 102
+    print(xs, a, b, c, d, a.append(20))
+    return 0
+`)
+	if nativeOut != vmOut {
+		t.Fatalf("append aliasing: native %q, VM %q", nativeOut, vmOut)
+	}
+}
+
 // A division by zero, and a shift by a count that is not 0 to 63, stop a
 // native program as they stop the VM: with the VM's message and exit code 1,
 // not a signal or whatever the processor makes of the count. No verified

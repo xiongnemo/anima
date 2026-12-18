@@ -727,6 +727,9 @@ func (v *verifier) verifyFunc(fn *ast.FuncDecl) {
 func (v *verifier) checkFunctionExitContracts(env *symEnv, scope string, span ast.Span, retVal ast.Expr) {
 	// 1. Return refinement range
 	if retVal != nil && v.curRetType != nil {
+		if list, ok := v.curRetType.(*sema.ListType); ok && list.HasCap {
+			v.checkListCap(retVal, list.Cap, env, scope, scope+".return_cap")
+		}
 		if it, ok := v.curRetType.(*sema.IntType); ok && it.IsBounded {
 			rt := v.evalInt(retVal, env, scope, true)
 			v.checkIntRange(rt, retVal, env, it, scope+".return_range", scope, span)
@@ -954,6 +957,9 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 	switch s := stmt.(type) {
 	case *ast.LetAssignStmt:
 		v.checkArith(s.Value, env, scope)
+		if capacity, ok := v.info.LetCaps[s]; ok {
+			v.checkListCap(s.Value, capacity, env, scope, scope+".let_"+s.Name+"_cap")
+		}
 		// A variable with a range is taken to be in it wherever it is
 		// read, so every value it is given is proved in it. A quotient
 		// is proved from its operands, as they are before the assignment.
@@ -1065,6 +1071,9 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 		if objTy, ok := v.info.ExprTypes[s.Object]; ok {
 			if et, ok := objTy.(*sema.EntityType); ok {
 				if ft, ok := et.FieldMap[s.Field]; ok {
+					if list, ok := ft.(*sema.ListType); ok && list.HasCap {
+						v.checkListCap(s.Value, list.Cap, env, scope, scope+".field_"+path+"_cap")
+					}
 					if it, ok := ft.(*sema.IntType); ok && it.IsBounded {
 						v.checkIntRange(rhsTerm, s.Value, env, it, scope+".field_"+path+"_bounds", scope, s.Span)
 					}
@@ -1345,17 +1354,7 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 			if from, ok := mutArgPath(src); ok {
 				env.copyEntityFacts(from, name)
 			}
-			if isWith {
-				for _, f := range with.Fields {
-					env.unbind(name + "." + f.Name)
-					if t := v.tryEvalInt(f.Value, env); t != nil {
-						v.setField(name+"."+f.Name, f.Value, *t, env, scope, span)
-					} else {
-						v.setField(name+"."+f.Name, f.Value, smt.Var(env.freshVar("field")), env, scope, span)
-					}
-				}
-			}
-			if ce, ok := rhs.(*ast.CallExpr); ok && v.isConstructorCall(rhs) {
+			if ce, ok := src.(*ast.CallExpr); ok && v.isConstructorCall(src) {
 				for i, arg := range ce.Args {
 					field := arg.Name
 					if field == "" && i < len(rt.Fields) {
@@ -1370,6 +1369,16 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 						} else if lt, ok := v.newViewLen(arg.Value, env, scope); ok {
 							env.listLens[name+"."+field] = lt
 						}
+					}
+				}
+			}
+			if isWith {
+				for _, f := range with.Fields {
+					env.unbind(name + "." + f.Name)
+					if t := v.tryEvalInt(f.Value, env); t != nil {
+						v.setField(name+"."+f.Name, f.Value, *t, env, scope, span)
+					} else {
+						v.setField(name+"."+f.Name, f.Value, smt.Var(env.freshVar("field")), env, scope, span)
 					}
 				}
 			}
@@ -1502,7 +1511,10 @@ func (v *verifier) paramBinds(params []sema.FuncParamInfo, args []ast.CallArg, a
 			argID, _ := a.Value.(*ast.Ident)
 			lt, known := v.lenOfValue(a.Value, env)
 			if !known {
-				lt = smt.Var(env.freshVar("arglen"))
+				lt = env.freshLen("arglen")
+			}
+			if pt.HasCap {
+				v.prove(rangeVC(p.Name)+"_cap", scope, a.Span, env, smt.Le(lt, smt.Const(pt.Cap)))
 			}
 			binds = append(binds, func(c *symEnv) { c.listLens[p.Name] = lt })
 			if argID != nil {
@@ -1588,17 +1600,22 @@ func (v *verifier) propagatePipeMeta(targetVar string, pe *ast.PipeExpr, env *sy
 		delete(env.intTerms, targetVar)
 		delete(env.sumInfos, targetVar)
 		ce, ok := step.(*ast.CallExpr)
-		if !ok {
-			// `xs |> f`: whatever f gives.
+		if !ok || v.pipedCall(stageOf[step]) != nil {
+			// A user function need not preserve either length or elements.
 			curLen, curElem = env.freshLen("pipe"), smt.Interval{}
+			if l, ok := v.info.ExprTypes[stageOf[step]].(*sema.ListType); ok && l.HasCap {
+				env.assume(smt.Le(curLen, smt.Const(l.Cap)))
+			}
 			continue
 		}
 		fname := v.stageName(ce)
 		switch fname {
-		case "filter", "take", "drop":
+		case "filter", "filter_ok", "take", "drop":
 			// Some of the elements it is given.
-			fv := smt.Var(env.freshVar("flen"))
-			env.assume(smt.Ge(fv, smt.Const(0)))
+			if fname == "filter_ok" {
+				curElem = smt.Interval{}
+			}
+			fv := v.filteredLen(ce, env)
 			env.assume(smt.Le(fv, curLen))
 			curLen = fv
 		case "map", "fold", "sum":
@@ -1766,7 +1783,11 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 		}
 		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" {
 			if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
-				env.forgetMapDelete(fe.Object)
+				var literal string
+				if len(e.Args) == 1 {
+					literal = v.literalKey(e.Args[0].Value)
+				}
+				env.forgetMapDelete(fe.Object, literal)
 				if len(e.Args) == 1 {
 					v.keyDeleted(fe.Object, e.Args[0].Value, env)
 				}
@@ -1941,6 +1962,9 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 			v.proveEntityValue(f.Value, env, scope)
 			if et == nil {
 				continue
+			}
+			if list, ok := et.FieldMap[f.Name].(*sema.ListType); ok && list.HasCap {
+				v.checkListCap(f.Value, list.Cap, env, scope, scope+".with_"+f.Name+"_cap")
 			}
 			if it, ok := et.FieldMap[f.Name].(*sema.IntType); ok && it.IsBounded {
 				t := v.evalInt(f.Value, env, scope, true)
@@ -2232,6 +2256,9 @@ func (v *verifier) forgetPatternNames(e *ast.MatchExpr, env *symEnv) {
 func (v *verifier) stageName(call *ast.CallExpr) string {
 	switch c := call.Callee.(type) {
 	case *ast.Ident:
+		if v.info.Funcs[c.Name] != nil {
+			return ""
+		}
 		return c.Name
 	case *ast.FieldExpr:
 		// Sema does not type the callee of a pipeline stage, so fall back to the import table.

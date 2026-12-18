@@ -853,6 +853,7 @@ def cnf_mk_at_most(mut cb: CnfBuilder, lits: list[int], k: int) -> int:
 
 entity SatSolveOut:
     sat: bool
+    exhausted: bool
     assigns: list[smt.AssignVal]
 
 def solve_cnf_builder(cb: CnfBuilder) -> SatSolveOut:
@@ -865,11 +866,11 @@ def solve_cnf_builder(cb: CnfBuilder) -> SatSolveOut:
     solver = smt.cdcl_new(nv_b)
     for cl in cb.clauses:
         if not smt.cdcl_add_clause(mut solver, cl):
-            return SatSolveOut(sat=False, assigns=[])
+            return SatSolveOut(sat=False, exhausted=False, assigns=[])
     sat = smt.cdcl_solve(mut solver)
     if not sat:
-        return SatSolveOut(sat=False, assigns=[])
-    return SatSolveOut(sat=True, assigns=solver.assigns)
+        return SatSolveOut(sat=False, exhausted=solver.exhausted, assigns=[])
+    return SatSolveOut(sat=True, exhausted=False, assigns=solver.assigns)
 
 # ---------------------------------------------------------------------------
 # Entity Relation Info & Multiplicity Bounds
@@ -2013,6 +2014,8 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
     else:
         _ = cnf_add(mut enc0.cb, any_atom)
         sr0 = solve_cnf_builder(enc0.cb)
+        if sr0.exhausted:
+            enc0.err = "CDCL search incomplete"
         if enc0.err != "":
             checks = checks.append(RelCheckResult(
                 name=f"{m.name}.satisfiable",
@@ -2065,6 +2068,8 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [cnf_neg(lit)])
                 sr = solve_cnf_builder(enc.cb)
+                if sr.exhausted:
+                    enc.err = "CDCL search incomplete"
                 if enc.err != "":
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
@@ -2113,6 +2118,8 @@ def verify_model(prog: ast.ProgramArena, rels: list[EntRelInfo], ra: RelAst, m: 
                 lit = enc_eval_formula(mut enc, ra, it.formula, [], 64)
                 _ = cnf_add(mut enc.cb, [lit])
                 sr = solve_cnf_builder(enc.cb)
+                if sr.exhausted:
+                    enc.err = "CDCL search incomplete"
                 if enc.err != "":
                     checks = checks.append(RelCheckResult(
                         name=f"{m.name}.{it.name}",
