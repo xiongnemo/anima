@@ -161,6 +161,13 @@ func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 	case *ast.StrLit:
 		return smt.Const(int64(len(x.Value))), true
 	case *ast.PipeExpr:
+		if v.pipedCall(x) != nil {
+			n := env.freshLen("pipe")
+			if l, ok := v.info.ExprTypes[x].(*sema.ListType); ok && l.HasCap {
+				env.assume(smt.Le(n, smt.Const(l.Cap)))
+			}
+			return n, true
+		}
 		if call, ok := x.Right.(*ast.CallExpr); ok {
 			switch v.stageName(call) {
 			case "map":

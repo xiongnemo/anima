@@ -218,6 +218,15 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 `,
 		},
 		{
+			name: "neg_user_map_capacity",
+			src: `def map(xs: list[int]) -> list[int]:
+    return [1, 2]
+def test() -> int:
+    xs: list[int, cap=1] = [1] |> map()
+    return 0
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n

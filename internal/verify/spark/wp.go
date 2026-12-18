@@ -1600,9 +1600,12 @@ func (v *verifier) propagatePipeMeta(targetVar string, pe *ast.PipeExpr, env *sy
 		delete(env.intTerms, targetVar)
 		delete(env.sumInfos, targetVar)
 		ce, ok := step.(*ast.CallExpr)
-		if !ok {
-			// `xs |> f`: whatever f gives.
+		if !ok || v.pipedCall(stageOf[step]) != nil {
+			// A user function need not preserve either length or elements.
 			curLen, curElem = env.freshLen("pipe"), smt.Interval{}
+			if l, ok := v.info.ExprTypes[stageOf[step]].(*sema.ListType); ok && l.HasCap {
+				env.assume(smt.Le(curLen, smt.Const(l.Cap)))
+			}
 			continue
 		}
 		fname := v.stageName(ce)
@@ -2247,6 +2250,9 @@ func (v *verifier) forgetPatternNames(e *ast.MatchExpr, env *symEnv) {
 func (v *verifier) stageName(call *ast.CallExpr) string {
 	switch c := call.Callee.(type) {
 	case *ast.Ident:
+		if v.info.Funcs[c.Name] != nil {
+			return ""
+		}
 		return c.Name
 	case *ast.FieldExpr:
 		// Sema does not type the callee of a pipeline stage, so fall back to the import table.
