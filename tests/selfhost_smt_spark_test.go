@@ -280,6 +280,27 @@ def test(mut b: Box) -> Result[int, str]:
 `,
 		},
 		{
+			name:     "pos_inline_constructor_copy",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+    other: int
+    invariant: n > 0
+def sample() -> Box:
+    updated = Box(n=1, other=0) with {other: 2}
+    return updated
+`,
+		},
+		{
+			name: "neg_inline_constructor_copy",
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def sample() -> Box:
+    return Box(n=1) with {n: 0}
+`,
+		},
+		{
 			name: "neg_copy_capacity",
 			src: `entity Box:
     xs: list[int, cap=1]

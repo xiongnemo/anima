@@ -1207,6 +1207,10 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
                 arg_eid = actual_arg(prog, e.items_start, nargs, field_name, fi, piped)
             elif field_name in updates:
                 arg_eid = updates[field_name]
+            elif base == "" and e.left >= 0 and e.left < len(prog.exprs):
+                ctor = prog.exprs[e.left]
+                if ctor.kind == "call" and expr_ident_name(prog, ctor.left) == fname and ctor.items_len >= 0 and ctor.items_len <= 256:
+                    arg_eid = find_call_arg(prog, ctor.items_start, ctor.items_len, field_name, fi)
             else:
                 key = f"{base}.{fn.name}"
                 if key in env.int_terms:

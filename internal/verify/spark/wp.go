@@ -1354,17 +1354,7 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 			if from, ok := mutArgPath(src); ok {
 				env.copyEntityFacts(from, name)
 			}
-			if isWith {
-				for _, f := range with.Fields {
-					env.unbind(name + "." + f.Name)
-					if t := v.tryEvalInt(f.Value, env); t != nil {
-						v.setField(name+"."+f.Name, f.Value, *t, env, scope, span)
-					} else {
-						v.setField(name+"."+f.Name, f.Value, smt.Var(env.freshVar("field")), env, scope, span)
-					}
-				}
-			}
-			if ce, ok := rhs.(*ast.CallExpr); ok && v.isConstructorCall(rhs) {
+			if ce, ok := src.(*ast.CallExpr); ok && v.isConstructorCall(src) {
 				for i, arg := range ce.Args {
 					field := arg.Name
 					if field == "" && i < len(rt.Fields) {
@@ -1379,6 +1369,16 @@ func (v *verifier) assignValue(name string, rhs ast.Expr, env *symEnv, scope str
 						} else if lt, ok := v.newViewLen(arg.Value, env, scope); ok {
 							env.listLens[name+"."+field] = lt
 						}
+					}
+				}
+			}
+			if isWith {
+				for _, f := range with.Fields {
+					env.unbind(name + "." + f.Name)
+					if t := v.tryEvalInt(f.Value, env); t != nil {
+						v.setField(name+"."+f.Name, f.Value, *t, env, scope, span)
+					} else {
+						v.setField(name+"."+f.Name, f.Value, smt.Var(env.freshVar("field")), env, scope, span)
 					}
 				}
 			}
