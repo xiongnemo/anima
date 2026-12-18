@@ -1508,6 +1508,25 @@ def linear_match_value(ty: str) -> bool:
         base = sema.result_ok_type(ty)
     return sema.socket_port_receiver(base) or base == "handle:sock.TcpStream" or base == "handle:fs.File" or base == "handle:conc.ThreadPool"
 
+def bind_match_int(env: SymEnv, name: str, term: smt.LinearTerm, version: str) -> SymEnv:
+    # A saved subject may still refer to the entry symbol of a reassigned
+    # parameter. Keep the current terms of every name except the binder.
+    terms: map[str, smt.LinearTerm] = {}
+    for k in env.int_terms.keys():
+        if k in env.int_terms:
+            terms[k] = env.int_terms[k]
+    terms[name] = term
+    ranges: map[str, RangeInfo] = {}
+    for k in env.var_ranges.keys():
+        if k != name and k in env.var_ranges:
+            ranges[k] = env.var_ranges[k]
+    versions: map[str, str] = {}
+    for k in env.ver_alias.keys():
+        if k in env.ver_alias:
+            versions[k] = env.ver_alias[k]
+    versions[name] = version
+    return env with {int_terms: terms, var_ranges: ranges, ver_alias: versions}
+
 def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
@@ -1537,12 +1556,11 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 return record_vc(mut ctx, "match", "UNKNOWN", e.line, e.col, "invalid match expression")
             pat = prog.pats[arm.pat]
             arm_env = env
-            # A binding can shadow a name whose value is constrained outside.
-            if pat.kind == "var" or pat.fields_len > 0:
-                bindings = new_sym_env()
-                if number.ok and pat.kind == "var":
-                    bindings.int_terms[pat.name] = smt.term_clone(number.term)
-                arm_env = bindings
+            if pat.kind == "var" and number.ok:
+                version = fresh_var(mut ctx, "match")
+                arm_env = bind_match_int(env, pat.name, number.term, version)
+            elif pat.kind == "var" or pat.fields_len > 0:
+                arm_env = new_sym_env()
             if number.ok and (pat.kind == "int" or pat.kind == "range"):
                 hi = pat.int_lo
                 if pat.kind == "range":

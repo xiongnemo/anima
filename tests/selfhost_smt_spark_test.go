@@ -291,6 +291,27 @@ def outer(x: int, b: bool) -> int:
 `,
 		},
 		{
+			name: "neg_match_guard_on_saved_value",
+			src: `def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / x
+        _ -> 0
+`,
+		},
+		{
+			name:     "pos_match_guard_on_saved_value",
+			wantPass: true,
+			src: `def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / n
+        _ -> 0
+`,
+		},
+		{
 			name: "neg_match_expr_guard_division",
 			src: `def pick(x: int) -> int:
     return match x:

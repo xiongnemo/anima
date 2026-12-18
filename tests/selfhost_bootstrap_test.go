@@ -178,6 +178,18 @@ def main() -> int:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	saved := filepath.Join(tmpDir, "saved.anm")
+	if err := os.WriteFile(saved, []byte(`def pick(x: int) -> int:
+    saved = x
+    x = 0
+    return match saved:
+        n if n != 0 -> 4 / x
+        _ -> 0
+def main() -> int:
+    return pick(1)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	unowned := filepath.Join(tmpDir, "unowned.anm")
 	if err := os.WriteFile(unowned, []byte(`import std.socket as net
 def choose(s: net.UdpSocket) -> int:
@@ -191,6 +203,7 @@ def main() -> int:
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ path, diagnostic string }{
+		{saved, "pick.div_zero"},
 		{unowned, "choose.match_ownership"},
 		{mixedSubject, "sample.match_subject"},
 		{wrongPayload, "variant Wrapped expects Choice, got int"},
