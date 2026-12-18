@@ -178,7 +178,20 @@ def main() -> int:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	unowned := filepath.Join(tmpDir, "unowned.anm")
+	if err := os.WriteFile(unowned, []byte(`import std.socket as net
+def choose(s: net.UdpSocket) -> int:
+    t = match net.bind_udp("127.0.0.1", 0):
+        Ok(x) -> x
+        Err(_) -> s
+    return t.port()
+def main() -> int:
+    return 0
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ path, diagnostic string }{
+		{unowned, "choose.match_ownership"},
 		{mixedSubject, "sample.match_subject"},
 		{wrongPayload, "variant Wrapped expects Choice, got int"},
 		{fallthroughFactory, "factory.missing_return"},

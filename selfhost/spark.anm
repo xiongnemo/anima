@@ -732,6 +732,8 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
             _ = record_vc(mut ctx, "expression", "UNKNOWN", 0, 0, "expression traversal exhausted")
         return TermResult(ok=False, term=smt.term_const(0))
     e = prog.exprs[eid]
+    if check_vcs and e.kind == "match":
+        _ = check_expr_vcs(prog, mut ctx, env, eid, fuel - 1)
     if e.kind == "int":
         return TermResult(ok=True, term=smt.term_const(e.int_val))
     if e.kind == "ident":
@@ -913,6 +915,8 @@ def eval_bool_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
         return BoolResult(ok=False, expr_id=-1)
     e = prog.exprs[eid]
+    if check_vcs and e.kind == "match":
+        _ = check_expr_vcs(prog, mut ctx, env, eid, fuel - 1)
     if e.kind == "bool":
         return BoolResult(ok=True, expr_id=smt.mk_const(mut ctx.ar, e.bool_val))
     if e.kind == "ident":
@@ -1498,6 +1502,12 @@ def stable_inputs(prog: ast.ProgramArena, eid: int, allow_outer_call: bool) -> b
             return False
     return i == len(todo)
 
+def linear_match_value(ty: str) -> bool:
+    base = ty
+    if str_starts_with(ty, "Result[") or str_starts_with(ty, "Option["):
+        base = sema.result_ok_type(ty)
+    return sema.socket_port_receiver(base) or base == "handle:sock.TcpStream" or base == "handle:fs.File" or base == "handle:conc.ThreadPool"
+
 def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
@@ -1505,6 +1515,33 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
     if eid < 0 or eid >= len(prog.exprs):
         return 0
     e = prog.exprs[eid]
+    if e.kind == "match":
+        if linear_match_value(expr_type(ctx, eid)) or linear_match_value(expr_type(ctx, e.left)):
+            return record_vc(mut ctx, "match_ownership", "UNKNOWN", e.line, e.col, "bind linear resources with a match statement")
+        if e.items_len <= 0 or e.items_len > 256 or not stable_inputs(prog, eid, False):
+            return record_vc(mut ctx, "match_inputs", "UNKNOWN", e.line, e.col, "cannot establish stable match expression inputs")
+        _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+        rows: list[list[int]] = []
+        for i in 0..e.items_len:
+            idx = safe_off(e.items_start, i)
+            if idx < 0 or idx >= len(prog.match_arms):
+                return record_vc(mut ctx, "match", "UNKNOWN", e.line, e.col, "invalid match arm")
+            arm = prog.match_arms[idx]
+            if arm.pat < 0 or arm.pat >= len(prog.pats) or arm.val < 0 or arm.val >= len(prog.exprs):
+                return record_vc(mut ctx, "match", "UNKNOWN", e.line, e.col, "invalid match expression")
+            pat = prog.pats[arm.pat]
+            arm_env = clone_env(env)
+            # A binding can shadow a name whose value is constrained outside.
+            if pat.kind == "var" or pat.fields_len > 0:
+                arm_env = new_sym_env()
+            if arm.guard < 0:
+                rows = rows.append([arm.pat])
+            else:
+                _ = check_expr_vcs(prog, mut ctx, arm_env, arm.guard, fuel - 1)
+            _ = check_expr_vcs(prog, mut ctx, arm_env, arm.val, fuel - 1)
+        if not covers_patterns(prog, ctx, [expr_type(ctx, e.left)], rows, 128, 4096):
+            return record_vc(mut ctx, "match_exhaustive", "UNKNOWN", e.line, e.col, "cannot establish exhaustive match expression")
+        return 0
     if e.kind == "binary":
         if e.op == "+" or e.op == "-" or e.op == "*" or e.op == "/" or e.op == "%" or e.op == "<<" or e.op == ">>":
             _ = eval_int_term(prog, mut ctx, env, eid, False, True, fuel - 1)

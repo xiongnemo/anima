@@ -1040,6 +1040,14 @@ def safe_after_mut(mut b: Box) -> int:
 `,
 		},
 		{
+			name: "neg_match_list_arm_division",
+			src: `def pick(flag: bool) -> list[int]:
+    return match flag:
+        True -> []
+        False -> [1 / 0]
+`,
+		},
+		{
 			name:     "pos_match_direct_delete",
 			wantPass: true,
 			src: `def drop(mut m: map[str, int]) -> int:
