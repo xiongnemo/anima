@@ -1464,9 +1464,9 @@ def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         return check_func_call_vcs(prog, mut ctx, env, e, fname, di, nargs, input_id, fuel - 1)
     return 0
 
-# Copies and match alternatives share one snapshot. Require state changes
-# in a separate statement until intermediate states can be represented.
-def preserves_inputs(prog: ast.ProgramArena, eid: int) -> bool:
+# A match may consume the result of a mutating call, but may not mix
+# reads with nested writes: the symbolic environment has only one snapshot.
+def stable_inputs(prog: ast.ProgramArena, eid: int, allow_outer_call: bool) -> bool:
     todo: list[int] = [eid]
     i: int[0..10000] = 0
     while i < len(todo) and i < 10000:
@@ -1487,7 +1487,9 @@ def preserves_inputs(prog: ast.ProgramArena, eid: int) -> bool:
             count: int[0..256] = node.items_len
             for j in 0..count:
                 arg = safe_off(node.items_start, j)
-                if arg < 0 or arg >= len(prog.call_args) or prog.call_args[arg].is_mut:
+                if arg < 0 or arg >= len(prog.call_args):
+                    return False
+                if prog.call_args[arg].is_mut and not (allow_outer_call and idx == eid and node.kind == "call"):
                     return False
         todo = ast.enqueue_children(prog, node, todo)
         if len(todo) == 0:
@@ -1516,7 +1518,7 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         _ = check_mut_exit(prog, mut ctx, env, e.line, e.col, fuel - 1)
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "with":
-        if not preserves_inputs(prog, eid):
+        if not stable_inputs(prog, eid, False):
             return record_vc(mut ctx, "copy_inputs", "UNKNOWN", e.line, e.col, "cannot establish stable copy inputs; move mutations to separate statements")
         ty = expr_type(ctx, e.left)
         if ty in ctx.entities and e.items_len >= 0 and e.items_len <= 256:
@@ -2745,6 +2747,8 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         return 0
 
     if st.kind == "match":
+        if not stable_inputs(prog, st.expr1, True):
+            return record_vc(mut ctx, "match_subject", "UNKNOWN", st.line, st.col, "move nested mutations out of the match subject")
         _ = check_expr_vcs(prog, mut ctx, env, st.expr1, fuel - 1)
         _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
         na = st.body_len
@@ -2760,7 +2764,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
             aidx0 = safe_off(st.body_start, ai0)
             if aidx0 >= 0 and aidx0 < len(prog.match_arms):
                 arm0 = prog.match_arms[aidx0]
-                if arm0.guard >= 0 and not preserves_inputs(prog, arm0.guard):
+                if arm0.guard >= 0 and not stable_inputs(prog, arm0.guard, False):
                     return record_vc(mut ctx, "match_guard", "UNKNOWN", st.line, st.col, "move mutations out of the match guard")
                 _ = collect_assigned(prog, arm0.body_start, arm0.body_len, mut mod_vars, fuel - 1)
             ai0 = ai0 + 1

@@ -303,6 +303,33 @@ def pick(x: Choice) -> int:
 `,
 		},
 		{
+			name: "neg_subject_reads_before_mutation",
+			src: `entity Box:
+    n: int[0..1]
+def clear(mut b: Box) -> int[0..0]:
+    b.n = 0
+    return 0
+def sample(mut b: Box) -> int:
+    match b.n + clear(mut b):
+        0 -> return 0
+    return 1 / b.n
+`,
+		},
+		{
+			name:     "pos_direct_mutating_subject",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+def clear(mut b: Box) -> bool:
+    b.n = 0
+    return True
+def sample(mut b: Box) -> int:
+    match clear(mut b):
+        True -> return 1
+        False -> return 0
+`,
+		},
+		{
 			name: "neg_false_guard_mutates_divisor",
 			src: `entity Box:
     n: int
