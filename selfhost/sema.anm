@@ -1266,16 +1266,10 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
-            if ce.kind == "ident" and (ce.op in env or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
+            if ce.kind == "field" or (ce.kind == "ident" and (ce.op in env or (is_checked_stage(ce.op) and not (ce.op in info.funcs)))):
                 result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
                 _ = set_expr_type(mut info, eid, result_ty)
                 return result_ty
-            if ce.kind == "field" and ce.left >= 0 and ce.left < len(a.exprs):
-                obj = a.exprs[ce.left]
-                if obj.kind == "ident" and obj.op in info.imports:
-                    result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
-                    _ = set_expr_type(mut info, eid, result_ty)
-                    return result_ty
             if ce.kind == "ident" and (ce.op in info.funcs):
                 nm = ce.op
                 st = re.items_start

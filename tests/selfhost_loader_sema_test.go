@@ -307,6 +307,10 @@ def main() -> int:
 		name string
 		src  string
 	}{
+		{"socket_port_pipeline", `import std.socket as net
+def bad(s: net.TcpListener) -> int:
+    return 1 |> s.port()
+`},
 		{"entity_socket_port", `entity UdpSocket:
     x: int
 type PortValue = Wrapped(n: int) | Empty
