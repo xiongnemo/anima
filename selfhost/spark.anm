@@ -1541,7 +1541,7 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
             if pat.kind == "var" or pat.fields_len > 0:
                 arm_env = new_sym_env()
             if number.ok and pat.kind == "var":
-                arm_env.int_terms[pat.name] = number.term
+                arm_env.int_terms[pat.name] = smt.term_clone(number.term)
             if number.ok and (pat.kind == "int" or pat.kind == "range"):
                 hi = pat.int_lo
                 if pat.kind == "range":
