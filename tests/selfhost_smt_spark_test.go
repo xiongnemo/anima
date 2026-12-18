@@ -227,6 +227,31 @@ def test() -> int:
 `,
 		},
 		{
+			name:     "pos_verified_entity_factory_argument",
+			wantPass: true,
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def make_box() -> Box:
+    return Box(n=1)
+def use(b: Box) -> int:
+    return 1 / b.n
+def sample() -> int:
+    return use(make_box())
+`,
+		},
+		{
+			name: "neg_broken_entity_factory_result",
+			src: `entity Box:
+    n: int
+    invariant: n > 0
+def make_box() -> Box:
+    b = Box(n=1)
+    b.n = 0
+    return b
+`,
+		},
+		{
 			name: "neg_invalid_entity_argument",
 			src: `entity Box:
     d: int
