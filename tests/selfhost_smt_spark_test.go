@@ -250,6 +250,20 @@ def pick(x: Choice) -> int:
 `,
 		},
 		{
+			name: "neg_false_guard_mutates_divisor",
+			src: `entity Box:
+    n: int
+def clear(mut b: Box) -> bool:
+    b.n = 0
+    return False
+def sample(mut b: Box) -> int:
+    match b.n:
+        0 -> return 0
+        _ if clear(mut b) -> return 2
+    return 1 / b.n
+`,
+		},
+		{
 			name: "neg_guard_return_gap",
 			src: `def guard(x: int[0..10]) -> int:
     match x:
