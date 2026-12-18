@@ -3,6 +3,7 @@ package spark
 import (
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/xiongnemo/anima/internal/ast"
@@ -503,14 +504,14 @@ func (v *verifier) mutatedTarget(e ast.Expr) ast.Expr {
 // When shrinkOnly is true (direct map.delete), each affected map's new length
 // is constrained to be at most its previous length.
 func (e *symEnv) forgetMapKeys(written ast.Expr) {
-	e.forgetMapKeysMode(written, false)
+	e.forgetMapKeysMode(written, false, "")
 }
 
-func (e *symEnv) forgetMapDelete(written ast.Expr) {
-	e.forgetMapKeysMode(written, true)
+func (e *symEnv) forgetMapDelete(written ast.Expr, literal string) {
+	e.forgetMapKeysMode(written, true, literal)
 }
 
-func (e *symEnv) forgetMapKeysMode(written ast.Expr, shrinkOnly bool) {
+func (e *symEnv) forgetMapKeysMode(written ast.Expr, shrinkOnly bool, deleted string) {
 	root := mutRoot(written)
 	for _, k := range sortedKeys(e.mapLens) {
 		if root != nil && !e.shared[root.Name] && k != root.Name && !strings.HasPrefix(k, root.Name+".") {
@@ -524,8 +525,15 @@ func (e *symEnv) forgetMapKeysMode(written ast.Expr, shrinkOnly bool) {
 		e.listLens[k] = newLen
 	}
 	for _, k := range sortedKeys(e.boolTerms) {
-		if !strings.Contains(k, inMark) {
+		_, key, member := strings.Cut(k, inMark)
+		if !member {
 			continue
+		}
+		if deleted != "" && key != deleted {
+			// Symbolic keys may equal the deleted key at runtime.
+			if _, err := strconv.ParseInt(key, 10, 64); err == nil || strings.HasPrefix(key, `"`) {
+				continue
+			}
 		}
 		if root != nil && !e.shared[root.Name] && !strings.HasPrefix(k, root.Name+".") {
 			continue

@@ -1863,8 +1863,12 @@ def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -
         return False
     # Without a disjointness proof, any named map may share this storage.
     for name in env.map_vars.keys():
-        if name != mname:
-            _ = bump_ver(mut env, name)
+        _ = delete_literal_key(mut env, name, del_kr)
+    if not (mname in env.map_vars):
+        _ = bump_ver(mut env, mname)
+    return True
+
+def delete_literal_key(mut env: SymEnv, mname: str, del_kr: str) -> int:
     old_vm = ver_name(env, mname)
     old_pfx = f"{old_vm}["
     old_plen = len(old_pfx)
@@ -1880,7 +1884,7 @@ def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -
                     carry = carry.append(suf)
         for suf in carry:
             env.map_keys[f"{new_vm}[{suf}"] = True
-    return True
+    return 0
 
 def entity_index(ctx: SparkCtx, env: SymEnv, name: str) -> int:
     if name in env.entity_types:
@@ -2233,6 +2237,13 @@ def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfA
         then_env = clone_env(acc.cur_env)
         if cb.ok:
             _ = add_path_cond(mut then_env, cb.expr_id)
+            if br.cond >= 0 and br.cond < len(prog.exprs):
+                test = prog.exprs[br.cond]
+                if test.kind == "binary" and test.op == "in":
+                    name = expr_ident_name(prog, test.right)
+                    key = expr_key_repr(prog, then_env, test.left)
+                    if name in then_env.map_vars and is_lit_key_repr(key):
+                        then_env.map_keys[f"{ver_name(then_env, name)}[{key}]"] = True
         _ = verify_stmts(prog, mut ctx, mut then_env, br.body_start, br.body_len, fuel - 1)
         if not then_env.returned:
             acc.all_ret = False
@@ -2796,7 +2807,8 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         if not stable_inputs(prog, st.expr1, True):
             return record_vc(mut ctx, "match_subject", "UNKNOWN", st.line, st.col, "move nested mutations out of the match subject")
         _ = check_expr_vcs(prog, mut ctx, env, st.expr1, fuel - 1)
-        _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
+        if not apply_direct_map_delete(prog, mut env, st.expr1):
+            _ = havoc_mut_calls_in_expr(prog, mut ctx, mut env, st.expr1, fuel - 1)
         na = st.body_len
         if na < 0:
             na = 0

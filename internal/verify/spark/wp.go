@@ -1783,7 +1783,11 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 		}
 		if fe, ok := e.Callee.(*ast.FieldExpr); ok && fe.Field == "delete" {
 			if _, isMap := v.info.ExprTypes[fe.Object].(*sema.MapType); isMap {
-				env.forgetMapDelete(fe.Object)
+				var literal string
+				if len(e.Args) == 1 {
+					literal = v.literalKey(e.Args[0].Value)
+				}
+				env.forgetMapDelete(fe.Object, literal)
 				if len(e.Args) == 1 {
 					v.keyDeleted(fe.Object, e.Args[0].Value, env)
 				}

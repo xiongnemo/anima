@@ -1057,6 +1057,27 @@ def safe_after_mut(mut b: Box) -> int:
 `,
 		},
 		{
+			name:     "pos_match_delete_keeps_other_key",
+			wantPass: true,
+			src: `def drop() -> int:
+    m = {"x": 1, "y": 2}
+    match m.delete("x"):
+        True -> return m["y"]
+        False -> return 0
+`,
+		},
+		{
+			name:     "pos_match_delete_keeps_guarded_key",
+			wantPass: true,
+			src: `def drop(mut m: map[str, int]) -> int:
+    if "y" in m:
+        match m.delete("x"):
+            True -> return m["y"]
+            False -> return 0
+    return 0
+`,
+		},
+		{
 			name: "neg_match_alias_delete",
 			src: `def drop() -> int:
     m = {"x": 1}
