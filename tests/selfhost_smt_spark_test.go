@@ -278,6 +278,27 @@ def pick(x: Outer) -> int:
 `,
 		},
 		{
+			name:     "pos_match_expr_guard_division",
+			wantPass: true,
+			src: `def pick(x: int) -> int:
+    return match x:
+        n if n != 0 -> 4 / n
+        _ -> 0
+def outer(x: int, b: bool) -> int:
+    return match b:
+        _ if x != 0 -> 4 / x
+        _ -> 0
+`,
+		},
+		{
+			name: "neg_match_expr_guard_division",
+			src: `def pick(x: int) -> int:
+    return match x:
+        n if n == 0 -> 4 / n
+        _ -> 0
+`,
+		},
+		{
 			name: "neg_guarded_bool",
 			src: `def pick(x: bool, y: bool) -> int:
     match x:

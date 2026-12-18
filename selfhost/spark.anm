@@ -1539,6 +1539,9 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 rows = rows.append([arm.pat])
             else:
                 _ = check_expr_vcs(prog, mut ctx, arm_env, arm.guard, fuel - 1)
+                guard = eval_bool_expr(prog, mut ctx, arm_env, arm.guard, False, False, fuel - 1)
+                if guard.ok:
+                    _ = add_path_cond(mut arm_env, guard.expr_id)
             _ = check_expr_vcs(prog, mut ctx, arm_env, arm.val, fuel - 1)
         if not covers_patterns(prog, ctx, [expr_type(ctx, e.left)], rows, 128, 4096):
             return record_vc(mut ctx, "match_exhaustive", "UNKNOWN", e.line, e.col, "cannot establish exhaustive match expression")
