@@ -92,6 +92,7 @@ entity SparkCtx:
     expr_types: list[ExprType]
     domains: list[Domain]
     type_aliases: map[str, DeclIdx]
+    variants: map[str, DeclIdx]
     entities: map[str, DeclIdx]
     funcs: map[str, DeclIdx]
     imports: map[str, DeclIdx]
@@ -2416,6 +2417,48 @@ def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
         _ = add_path_cond(mut env, ncond)
     return 0
 
+def covers_payload(prog: ast.ProgramArena, pat: ast.PatNode) -> bool:
+    if pat.fields_len < 0 or pat.fields_len > 256:
+        return False
+    count: int[0..256] = pat.fields_len
+    for i in 0..count:
+        idx = safe_off(pat.fields_start, i)
+        if idx < 0 or idx >= len(prog.pat_ids):
+            return False
+        pid = prog.pat_ids[idx]
+        if pid < 0 or pid >= len(prog.pats):
+            return False
+        kind = prog.pats[pid].kind
+        if kind != "var" and kind != "wildcard":
+            return False
+    return True
+
+def covers_variants(prog: ast.ProgramArena, ctx: SparkCtx, subject: str, covered: map[str, bool]) -> bool:
+    if str_starts_with(subject, "Result["):
+        return "Ok:1" in covered and "Err:1" in covered
+    if str_starts_with(subject, "Option["):
+        return "Some:1" in covered and "None:0" in covered
+    if subject in ctx.variants:
+        idx = ctx.variants[subject].idx
+        if idx < 0 or idx >= len(prog.decls) or prog.decls[idx].extra == "":
+            return False
+        tags = sema.split_csv(prog.decls[idx].extra)
+        for tag in tags:
+            if not (tag in covered):
+                return False
+        return len(tags) > 0
+    return False
+
+def simple_int_guard(prog: ast.ProgramArena, guard: int, name: str) -> bool:
+    if guard < 0 or guard >= len(prog.exprs):
+        return False
+    g = prog.exprs[guard]
+    if g.kind != "binary" or expr_ident_name(prog, g.left) != name:
+        return False
+    if g.right < 0 or g.right >= len(prog.exprs) or prog.exprs[g.right].kind != "int":
+        return False
+    return g.op == "==" or g.op == "!=" or g.op == "<" or g.op == "<=" or g.op == ">" or g.op == ">="
+
 def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or sid < 0 or sid >= len(prog.stmts):
@@ -2646,10 +2689,12 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 _ = collect_assigned(prog, arm0.body_start, arm0.body_len, mut mod_vars, fuel - 1)
             ai0 = ai0 + 1
         exits: list[SymEnv] = []
-        has_ok = False
-        has_err = False
-        has_some = False
-        has_none = False
+        subject = expr_type(ctx, st.expr1)
+        covered: map[str, bool] = {}
+        hits: list[int] = []
+        number = TermResult(ok=False, term=smt.term_const(0))
+        if subject == "int":
+            number = eval_int_term(prog, mut ctx, env, st.expr1, False, False, fuel - 1)
         exhaustive = False
         ai: int[0..256] = 0
         while ai < na:
@@ -2659,37 +2704,44 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
             if aidx >= 0 and aidx < len(prog.match_arms):
                 arm = prog.match_arms[aidx]
                 aenv = clone_env(env)
-                if arm.guard < 0 and arm.pat >= 0 and arm.pat < len(prog.pats):
+                count_guard = False
+                if arm.pat >= 0 and arm.pat < len(prog.pats):
                     pat = prog.pats[arm.pat]
-                    if pat.kind == "wildcard" or pat.kind == "var":
+                    if arm.guard < 0 and (pat.kind == "wildcard" or pat.kind == "var"):
                         exhaustive = True
+                    if number.ok and pat.kind == "var":
+                        aenv.int_terms[pat.name] = number.term
+                        count_guard = simple_int_guard(prog, arm.guard, pat.name)
+                    if number.ok and pat.kind == "int" and arm.guard < 0:
+                        hit = smt.mk_eq(mut ctx.ar, number.term, smt.term_const(pat.int_lo))
+                        hits = hits.append(hit)
                     if pat.kind == "variant":
-                        simple = pat.fields_len == 0
+                        if arm.guard < 0 and covers_payload(prog, pat):
+                            covered[f"{pat.name}:{pat.fields_len}"] = True
                         if pat.fields_len == 1 and pat.fields_start >= 0 and pat.fields_start < len(prog.pat_ids):
                             inner = prog.pat_ids[pat.fields_start]
                             if inner >= 0 and inner < len(prog.pats):
                                 sub = prog.pats[inner]
-                                simple = sub.kind == "var" or sub.kind == "wildcard"
                                 if sub.kind == "var":
                                     bounds = payload_of(prog, ctx, env, st.expr1, pat.name)
                                     if bounds.has_range:
                                         val = fresh_bounded(mut ctx, sub.name, bounds.lo, bounds.hi)
                                         aenv.int_terms[sub.name] = val.term
-                        if simple:
-                            has_ok = has_ok or pat.name == "Ok"
-                            has_err = has_err or pat.name == "Err"
-                            has_some = has_some or pat.name == "Some"
-                            has_none = has_none or pat.name == "None"
                 if arm.guard >= 0:
                     gb = eval_bool_expr(prog, mut ctx, aenv, arm.guard, False, True, fuel - 1)
                     if gb.ok:
                         _ = add_path_cond(mut aenv, gb.expr_id)
+                        if count_guard:
+                            hits = hits.append(gb.expr_id)
                 _ = verify_stmts(prog, mut ctx, mut aenv, arm.body_start, arm.body_len, fuel - 1)
                 if not aenv.returned:
                     exits = exits.append(aenv)
             ai = ai + 1
-        subject = expr_type(ctx, st.expr1)
-        if not exhaustive and not (has_ok and has_err and str_starts_with(subject, "Result[")) and not (has_some and has_none and str_starts_with(subject, "Option[")):
+        if not exhaustive and not covers_variants(prog, ctx, subject, covered):
+            if len(exits) == 0 and len(hits) > 0:
+                matched = smt.mk_or(mut ctx.ar, hits)
+                missed = smt.mk_not(mut ctx.ar, matched)
+                return add_path_cond(mut env, missed)
             exits = exits.append(clone_env(env))
         if len(exits) == 0:
             env.returned = True
@@ -2914,6 +2966,7 @@ def verify_typed(prog: ast.ProgramArena, types: list[sema.TypeSlot]) -> SparkRep
         expr_types=names,
         domains=[],
         type_aliases={},
+        variants={},
         entities={},
         funcs={},
         imports={},
@@ -2944,6 +2997,8 @@ def verify_typed(prog: ast.ProgramArena, types: list[sema.TypeSlot]) -> SparkRep
                     _ = record_vc(mut ctx, "declaration", "UNKNOWN", d.line, d.col, "declaration traversal exhausted")
             if d.kind == "type_alias":
                 ctx.type_aliases[d.name] = DeclIdx(idx=i)
+            elif d.kind == "type_adt":
+                ctx.variants[d.name] = DeclIdx(idx=i)
             elif d.kind == "import":
                 ctx.imports[d.extra] = DeclIdx(idx=i)
             elif d.kind == "entity":

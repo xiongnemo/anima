@@ -227,6 +227,46 @@ def test() -> int:
 `,
 		},
 		{
+			name:     "pos_nested_variant_returns",
+			wantPass: true,
+			src: `type Choice = Pair(a: int, b: int) | Empty
+type Outer = Wrapped(v: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(v) ->
+            match v:
+                Pair(a, b) -> return a
+                Empty -> return 0
+        Other -> return 1
+`,
+		},
+		{
+			name: "neg_partial_variant_return",
+			src: `type Choice = Pair(a: int, b: int) | Empty
+def pick(x: Choice) -> int:
+    match x:
+        Pair(0, b) -> return b
+        Empty -> return 0
+`,
+		},
+		{
+			name: "neg_guard_return_gap",
+			src: `def guard(x: int[0..10]) -> int:
+    match x:
+        0 -> return 0
+        n if n >= 2 -> return 1
+`,
+		},
+		{
+			name:     "pos_guard_return_coverage",
+			wantPass: true,
+			src: `def guard(xs: list[int]) -> int:
+    match len(xs):
+        0 -> return 0
+        n if n >= 1 -> return 1
+`,
+		},
+		{
 			name:     "pos_verified_entity_factory_argument",
 			wantPass: true,
 			src: `entity Box:
