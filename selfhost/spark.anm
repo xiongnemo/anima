@@ -1478,10 +1478,12 @@ def stable_inputs(prog: ast.ProgramArena, eid: int, allow_outer_call: bool) -> b
             return False
         node = prog.exprs[idx]
         if node.kind == "call" or node.kind == "run_workflow":
+            outer = allow_outer_call and idx == eid and node.kind == "call"
             if node.left >= 0 and node.left < len(prog.exprs):
                 cal = prog.exprs[node.left]
                 if cal.kind == "field" and (cal.op == "delete" or cal.op == "remove"):
-                    return False
+                    if not outer or expr_ident_name(prog, cal.left) == "":
+                        return False
             if node.items_len < 0 or node.items_len > 256:
                 return False
             count: int[0..256] = node.items_len
@@ -1489,7 +1491,7 @@ def stable_inputs(prog: ast.ProgramArena, eid: int, allow_outer_call: bool) -> b
                 arg = safe_off(node.items_start, j)
                 if arg < 0 or arg >= len(prog.call_args):
                     return False
-                if prog.call_args[arg].is_mut and not (allow_outer_call and idx == eid and node.kind == "call"):
+                if prog.call_args[arg].is_mut and not outer:
                     return False
         todo = ast.enqueue_children(prog, node, todo)
         if len(todo) == 0:

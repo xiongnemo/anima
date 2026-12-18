@@ -1040,6 +1040,25 @@ def safe_after_mut(mut b: Box) -> int:
 `,
 		},
 		{
+			name:     "pos_match_direct_delete",
+			wantPass: true,
+			src: `def drop(mut m: map[str, int]) -> int:
+    match m.delete("x"):
+        True -> return 1
+        False -> return 0
+`,
+		},
+		{
+			name: "neg_match_delete_invalidates_membership",
+			src: `def drop(mut m: map[str, int]) -> int:
+    if "x" in m:
+        match m.delete("x"):
+            True -> return m["x"]
+            False -> return 0
+    return 0
+`,
+		},
+		{
 			name:     "neg_nested_map_delete_invalidates_inner",
 			wantPass: false,
 			src: `def bad_nested_delete(mut flags: map[bool, int], mut items: map[str, int]) -> int:
