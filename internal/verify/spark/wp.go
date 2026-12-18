@@ -1960,6 +1960,9 @@ func (v *verifier) evalSideEffects(expr ast.Expr, env *symEnv, scope string) {
 			if et == nil {
 				continue
 			}
+			if list, ok := et.FieldMap[f.Name].(*sema.ListType); ok && list.HasCap {
+				v.checkListCap(f.Value, list.Cap, env, scope, scope+".with_"+f.Name+"_cap")
+			}
 			if it, ok := et.FieldMap[f.Name].(*sema.IntType); ok && it.IsBounded {
 				t := v.evalInt(f.Value, env, scope, true)
 				v.checkIntRange(t, f.Value, env, it, scope+".with_"+f.Name+"_bounds", scope, e.Span)

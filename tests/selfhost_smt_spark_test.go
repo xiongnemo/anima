@@ -255,6 +255,25 @@ def test(mut b: Box) -> Result[int, str]:
 `,
 		},
 		{
+			name: "neg_copy_capacity",
+			src: `entity Box:
+    xs: list[int, cap=1]
+def test(b: Box) -> int:
+    y = b with {xs: [1, 2]}
+    return 0
+`,
+		},
+		{
+			name:     "pos_copy_capacity",
+			wantPass: true,
+			src: `entity Box:
+    xs: list[int, cap=1]
+def test(b: Box) -> int:
+    y = b with {xs: [1]}
+    return 0
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n

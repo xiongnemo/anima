@@ -1172,11 +1172,24 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         return record_vc(mut ctx, "constructor", "UNKNOWN", e.line, e.col, "cannot traverse constructor")
     ed = prog.decls[di]
     cenv = new_sym_env()
+    updates: map[str, int] = {}
+    base = expr_ident_name(prog, e.left)
+    if e.kind == "with":
+        _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+        for i in 0..nargs:
+            idx = safe_off(e.items_start, i)
+            if idx < 0 or idx >= len(prog.with_fields):
+                return record_vc(mut ctx, "with", "UNKNOWN", e.line, e.col, "missing field update")
+            update = prog.with_fields[idx]
+            if update.name in updates:
+                return record_vc(mut ctx, "with", "UNKNOWN", e.line, e.col, "duplicate field update")
+            updates[update.name] = update.val
+            _ = check_expr_vcs(prog, mut ctx, env, update.val, fuel - 1)
     nf = ed.fields_len
     if nf < 0:
         nf = 0
     if nf > 256:
-        nf = 256
+        return record_vc(mut ctx, "constructor", "UNKNOWN", e.line, e.col, "field traversal exhausted")
     fi: int[0..256] = 0
     while fi < nf:
         invariant: fi >= 0 and fi <= nf
@@ -1184,7 +1197,17 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         fidx = safe_off(ed.fields_start, fi)
         if fidx >= 0 and fidx < len(prog.fields):
             fn = prog.fields[fidx]
-            arg_eid = actual_arg(prog, e.items_start, nargs, fn.name, fi, piped)
+            arg_eid = -1
+            if e.kind != "with":
+                arg_eid = actual_arg(prog, e.items_start, nargs, fn.name, fi, piped)
+            elif fn.name in updates:
+                arg_eid = updates[fn.name]
+            else:
+                key = f"{base}.{fn.name}"
+                if key in env.int_terms:
+                    cenv.int_terms[fn.name] = env.int_terms[key]
+                if key in env.list_lens:
+                    cenv.list_lens[fn.name] = env.list_lens[key]
             if arg_eid >= 0:
                 ar_t = eval_int_term(prog, mut ctx, env, arg_eid, False, False, fuel - 1)
                 ri = resolve_type_range(prog, ctx, fn.type_id, 16)
@@ -1208,7 +1231,7 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
     if ni < 0:
         ni = 0
     if ni > 64:
-        ni = 64
+        return record_vc(mut ctx, "constructor", "UNKNOWN", e.line, e.col, "invariant traversal exhausted")
     ii: int[0..64] = 0
     while ii < ni:
         invariant: ii >= 0 and ii <= ni
@@ -1418,6 +1441,11 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         _ = check_payload(prog, mut ctx, env, e.left, "Err", fuel - 1)
         _ = check_mut_exit(prog, mut ctx, env, e.line, e.col, fuel - 1)
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+    if e.kind == "with":
+        ty = expr_type(ctx, e.left)
+        if ty in ctx.entities and e.items_len >= 0 and e.items_len <= 256:
+            return check_entity_ctor_vcs(prog, mut ctx, env, e, ty, ctx.entities[ty].idx, e.items_len, -1, fuel - 1)
+        return record_vc(mut ctx, "with", "UNKNOWN", e.line, e.col, "cannot check entity copy")
     if e.kind == "field":
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "unary":
@@ -1499,6 +1527,13 @@ def collect_mut_args_expr(prog: ast.ProgramArena, eid: int, mut acc: map[str, bo
     if e.kind == "binary" or e.kind == "index" or e.kind == "range":
         _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
         _ = collect_mut_args_expr(prog, e.right, mut acc, fuel - 1)
+        return 0
+    if e.kind == "with" and e.items_len >= 0 and e.items_len <= 256:
+        _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
+        for i in 0..e.items_len:
+            idx = safe_off(e.items_start, i)
+            if idx >= 0 and idx < len(prog.with_fields):
+                _ = collect_mut_args_expr(prog, prog.with_fields[idx].val, mut acc, fuel - 1)
         return 0
     if e.kind == "unary" or e.kind == "field" or e.kind == "try":
         _ = collect_mut_args_expr(prog, e.left, mut acc, fuel - 1)
