@@ -1522,6 +1522,11 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         if count <= 0 or count > 256 or not stable_inputs(prog, eid, False):
             return record_vc(mut ctx, "match_inputs", "UNKNOWN", e.line, e.col, "cannot establish stable match expression inputs")
         _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+        subject = expr_type(ctx, e.left)
+        number = TermResult(ok=False, term=smt.term_const(0))
+        if subject == "int":
+            number = eval_int_term(prog, mut ctx, env, e.left, False, False, fuel - 1)
+        hits: list[int] = []
         rows: list[list[int]] = []
         for i in 0..count:
             idx = safe_off(e.items_start, i)
@@ -1535,6 +1540,16 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
             # A binding can shadow a name whose value is constrained outside.
             if pat.kind == "var" or pat.fields_len > 0:
                 arm_env = new_sym_env()
+            if number.ok and pat.kind == "var":
+                arm_env.int_terms[pat.name] = number.term
+            if number.ok and (pat.kind == "int" or pat.kind == "range"):
+                hi = pat.int_lo
+                if pat.kind == "range":
+                    hi = pat.int_hi
+                hit = mk_range_cond(mut ctx, number.term, pat.int_lo, hi)
+                _ = add_path_cond(mut arm_env, hit)
+                if arm.guard < 0:
+                    hits = hits.append(hit)
             if arm.guard < 0:
                 rows = rows.append([arm.pat])
             else:
@@ -1542,8 +1557,13 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 guard = eval_bool_expr(prog, mut ctx, arm_env, arm.guard, False, False, fuel - 1)
                 if guard.ok:
                     _ = add_path_cond(mut arm_env, guard.expr_id)
+                    if number.ok and pat.kind == "var" and simple_int_guard(prog, arm.guard, pat.name):
+                        hits = hits.append(guard.expr_id)
             _ = check_expr_vcs(prog, mut ctx, arm_env, arm.val, fuel - 1)
-        if not covers_patterns(prog, ctx, [expr_type(ctx, e.left)], rows, 128, 4096):
+        if not covers_patterns(prog, ctx, [subject], rows, 128, 4096):
+            if len(hits) > 0:
+                covered = smt.mk_or(mut ctx.ar, hits)
+                return prove_goal(mut ctx, env, covered, "match_exhaustive", e.line, e.col)
             return record_vc(mut ctx, "match_exhaustive", "UNKNOWN", e.line, e.col, "cannot establish exhaustive match expression")
         return 0
     if e.kind == "binary":

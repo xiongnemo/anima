@@ -307,6 +307,27 @@ def outer(x: int, b: bool) -> int:
 `,
 		},
 		{
+			name:     "pos_match_expr_int_coverage",
+			wantPass: true,
+			src: `def pick(x: int[0..10]) -> int:
+    return match x:
+        0 -> 0
+        1..10 -> 4 / x
+def guarded(x: int) -> int:
+    return match x:
+        0 -> 0
+        n if n != 0 -> 4 / n
+`,
+		},
+		{
+			name: "neg_match_expr_range_gap",
+			src: `def pick(x: int[0..10]) -> int:
+    return match x:
+        0 -> 0
+        2..10 -> 1
+`,
+		},
+		{
 			name: "neg_range_gap",
 			src: `def pick(x: int[0..10]) -> int:
     match x:
