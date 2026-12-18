@@ -1620,6 +1620,7 @@ def collect_mut_args_expr(prog: ast.ProgramArena, eid: int, mut acc: map[str, bo
         if e.left >= 0 and e.left < len(prog.exprs):
             cal = prog.exprs[e.left]
             if cal.kind == "field" and (cal.op == "delete" or cal.op == "remove"):
+                acc["!delete"] = True
                 mname = expr_ident_name(prog, cal.left)
                 if mname != "":
                     acc[mname] = True
@@ -1732,6 +1733,7 @@ def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: ma
                 elif st.kind == "while" or st.kind == "for":
                     _ = collect_assigned(prog, st.body_start, st.body_len, mut acc, fuel - 1)
                 elif st.kind == "match":
+                    _ = collect_mut_args_expr(prog, st.expr1, mut acc, fuel - 1)
                     na = st.body_len
                     if na < 0:
                         na = 0
@@ -1778,7 +1780,7 @@ def str_suffix(s: str, start: int[0..1_000_000]) -> str:
 
 def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> int:
     for m in env.map_vars.keys():
-        if f"!index:{m}" in vars_map:
+        if "!delete" in vars_map or f"!index:{m}" in vars_map:
             _ = bump_ver(mut env, m)
     for vn in vars_map.keys():
         _ = bump_ver(mut env, vn)
@@ -1859,6 +1861,10 @@ def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -
     del_kr = expr_key_repr(prog, env, ca.val)
     if not is_lit_key_repr(del_kr):
         return False
+    # Without a disjointness proof, any named map may share this storage.
+    for name in env.map_vars.keys():
+        if name != mname:
+            _ = bump_ver(mut env, name)
     old_vm = ver_name(env, mname)
     old_pfx = f"{old_vm}["
     old_plen = len(old_pfx)

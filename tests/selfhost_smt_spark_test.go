@@ -1057,6 +1057,26 @@ def safe_after_mut(mut b: Box) -> int:
 `,
 		},
 		{
+			name: "neg_match_alias_delete",
+			src: `def drop() -> int:
+    m = {"x": 1}
+    a = m
+    match a.delete("x"):
+        True -> return m["x"]
+        False -> return 0
+`,
+		},
+		{
+			name: "neg_match_alias_dynamic_delete",
+			src: `def drop(key: str) -> int:
+    m = {"x": 1}
+    a = m
+    match a.delete(key):
+        True -> return m["x"]
+        False -> return 0
+`,
+		},
+		{
 			name: "neg_match_delete_invalidates_membership",
 			src: `def drop(mut m: map[str, int]) -> int:
     if "x" in m:
