@@ -1536,18 +1536,19 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
             if arm.pat < 0 or arm.pat >= len(prog.pats) or arm.val < 0 or arm.val >= len(prog.exprs):
                 return record_vc(mut ctx, "match", "UNKNOWN", e.line, e.col, "invalid match expression")
             pat = prog.pats[arm.pat]
-            arm_env = clone_env(env)
+            arm_env = env
             # A binding can shadow a name whose value is constrained outside.
             if pat.kind == "var" or pat.fields_len > 0:
-                arm_env = new_sym_env()
-            if number.ok and pat.kind == "var":
-                arm_env.int_terms[pat.name] = smt.term_clone(number.term)
+                bindings = new_sym_env()
+                if number.ok and pat.kind == "var":
+                    bindings.int_terms[pat.name] = smt.term_clone(number.term)
+                arm_env = bindings
             if number.ok and (pat.kind == "int" or pat.kind == "range"):
                 hi = pat.int_lo
                 if pat.kind == "range":
                     hi = pat.int_hi
                 hit = mk_range_cond(mut ctx, number.term, pat.int_lo, hi)
-                _ = add_path_cond(mut arm_env, hit)
+                arm_env = env_with_pc(arm_env, hit)
                 if arm.guard < 0:
                     hits = hits.append(hit)
             if arm.guard < 0:
@@ -1556,7 +1557,7 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 _ = check_expr_vcs(prog, mut ctx, arm_env, arm.guard, fuel - 1)
                 guard = eval_bool_expr(prog, mut ctx, arm_env, arm.guard, False, False, fuel - 1)
                 if guard.ok:
-                    _ = add_path_cond(mut arm_env, guard.expr_id)
+                    arm_env = env_with_pc(arm_env, guard.expr_id)
                     if number.ok and pat.kind == "var" and simple_int_guard(prog, arm.guard, pat.name):
                         hits = hits.append(guard.expr_id)
             _ = check_expr_vcs(prog, mut ctx, arm_env, arm.val, fuel - 1)
