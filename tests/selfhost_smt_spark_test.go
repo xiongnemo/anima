@@ -301,6 +301,24 @@ def sample() -> Box:
 `,
 		},
 		{
+			name:     "pos_take_copy_capacity",
+			wantPass: true,
+			src: `entity Box:
+    xs: list[int, cap=1]
+def sample(b: Box) -> Box:
+    updated = b with {xs: [1, 2] |> take(1)}
+    return updated
+`,
+		},
+		{
+			name: "neg_take_copy_capacity",
+			src: `entity Box:
+    xs: list[int, cap=1]
+def sample(b: Box) -> Box:
+    return b with {xs: [1, 2] |> take(2)}
+`,
+		},
+		{
 			name: "neg_copy_capacity",
 			src: `entity Box:
     xs: list[int, cap=1]

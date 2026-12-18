@@ -395,6 +395,17 @@ def length_at(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, 
                         nonnegative = smt.mk_ge(mut ctx.ar, base, smt.term_const(0))
                         bound = smt.mk_implies(mut ctx.ar, nonnegative, upper)
                         ctx.domains = ctx.domains.append(Domain(id=bound))
+                        if stage.op == "take" and call.items_len == 1 and call.items_start >= 0 and call.items_start < len(prog.call_args):
+                            count = prog.call_args[call.items_start].val
+                            if count >= 0 and count < len(prog.exprs):
+                                arg = prog.exprs[count]
+                                if arg.kind == "int" or arg.kind == "ident":
+                                    limit = eval_int_term(prog, mut ctx, env, count, False, False, fuel - 1)
+                                    if limit.ok:
+                                        empty = smt.mk_eq(mut ctx.ar, size.term, smt.term_const(0))
+                                        capped = smt.mk_le(mut ctx.ar, size.term, limit.term)
+                                        taken = smt.mk_or(mut ctx.ar, [empty, capped])
+                                        ctx.domains = ctx.domains.append(Domain(id=taken))
                         return size.term
         if e.kind == "call" and e.left >= 0 and e.left < len(prog.exprs):
             cal = prog.exprs[e.left]

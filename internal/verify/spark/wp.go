@@ -1615,8 +1615,7 @@ func (v *verifier) propagatePipeMeta(targetVar string, pe *ast.PipeExpr, env *sy
 			if fname == "filter_ok" {
 				curElem = smt.Interval{}
 			}
-			fv := smt.Var(env.freshVar("flen"))
-			env.assume(smt.Ge(fv, smt.Const(0)))
+			fv := v.filteredLen(ce, env)
 			env.assume(smt.Le(fv, curLen))
 			curLen = fv
 		case "map", "fold", "sum":

@@ -148,6 +148,18 @@ func (v *verifier) checkListCap(e ast.Expr, capacity int64, env *symEnv, scope, 
 	v.prove(name, scope, e.GetSpan(), env, smt.Le(length, smt.Const(capacity)))
 }
 
+func (v *verifier) filteredLen(call *ast.CallExpr, env *symEnv) smt.LinearTerm {
+	n := env.freshLen("filtered")
+	if v.stageName(call) == "take" && len(call.Args) == 1 {
+		switch count := call.Args[0].Value.(type) {
+		case *ast.IntLit, *ast.Ident:
+			limit := v.evalInt(count, env, "", false)
+			env.assume(smt.Or(smt.Eq(n, smt.Const(0)), smt.Le(n, limit)))
+		}
+	}
+	return n
+}
+
 // lenOfValue is the length of the list or string e evaluates to.
 func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 	switch v.info.ExprTypes[e].(type) {
@@ -173,11 +185,11 @@ func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 			case "map":
 				return v.lenOfValue(x.Left, env)
 			case "filter", "filter_ok", "take", "drop":
+				n := v.filteredLen(call, env)
 				if base, known := v.lenOfValue(x.Left, env); known {
-					n := env.freshLen("filtered")
 					env.assume(smt.Le(n, base))
-					return n, true
 				}
+				return n, true
 			}
 		}
 	case *ast.CallExpr:
