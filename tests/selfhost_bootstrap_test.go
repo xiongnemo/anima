@@ -162,7 +162,24 @@ def main() -> int:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	mixedSubject := filepath.Join(tmpDir, "mixed_subject.anm")
+	if err := os.WriteFile(mixedSubject, []byte(`entity Box:
+    n: int[0..1]
+def clear(mut b: Box) -> int[0..0]:
+    b.n = 0
+    return 0
+def sample(mut b: Box) -> int:
+    match b.n + clear(mut b):
+        0 -> return 0
+    return 1 / b.n
+def main() -> int:
+    b = Box(1)
+    return sample(mut b)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ path, diagnostic string }{
+		{mixedSubject, "sample.match_subject"},
 		{wrongPayload, "variant Wrapped expects Choice, got int"},
 		{fallthroughFactory, "factory.missing_return"},
 		{"bugs/spark_int64_overflow.anm", "SPARK FAILED"},
