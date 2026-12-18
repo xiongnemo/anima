@@ -99,16 +99,16 @@ wc -c "$out/stage2.c" "$out/stage3.c"
 sha256sum "$out/stage2.c" "$out/stage3.c"
 cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
         <p>两行文件字节数应相同，两行 SHA-256 也应相同。最终判据是 <code>cmp</code>：无输出且退出码为 0。CI 直接比较字节，不需要链接 Stage 3 可执行文件。源码版本变化后，字节数和摘要可以改变。</p>
-        <p>Linux 上<a href="https://github.com/xiongnemo/anima/tree/41ea0e234a50fbb4ec483c85f6642eba9319b00e">版本 41ea0e2</a> 的实测输出节选，省略了目录前缀。两轮生成前，编译器自验证都应报告非零项已证明、零失败、零未知。具体数量不是验收条件。</p>
-<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: 12080 proved, 0 failed, 0 unknown
+        <p>Linux 上<a href="https://github.com/xiongnemo/anima/tree/6ba19c808aebfedb4ed000102294c7626f3fe865">版本 6ba19c8</a> 的实测输出节选，省略了目录前缀。两轮生成前，编译器自验证都应报告非零项已证明、零失败、零未知。具体数量不是验收条件。</p>
+<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: 12135 proved, 0 failed, 0 unknown
 [3/5] Petri/WF-Net: 1 workflow(s), ok=True
 [RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED
 
- 5055986 stage2.c
- 5055986 stage3.c
-10111972 total
-61a2162c4b278acdde3f30d33e3250d6ce357fd12b1acf22a7b5545a4e6bef96  stage2.c
-61a2162c4b278acdde3f30d33e3250d6ce357fd12b1acf22a7b5545a4e6bef96  stage3.c</code></pre>
+ 5094547 stage2.c
+ 5094547 stage3.c
+10189094 total
+f03fc4ae339ffdd8a778d0f64bd98ffff296f931a1b394393784d690e1a6df14  stage2.c
+f03fc4ae339ffdd8a778d0f64bd98ffff296f931a1b394393784d690e1a6df14  stage3.c</code></pre>
         <p>不动点只表示同一输入再次编译生成完全相同的 C，不表示二进制可复现，也不证明翻译正确。Stage 2 在生成 C 前另行检验编译器源码的证明义务。只想复查这份报告，可运行 <code>"$out/animac-stage2" verify "$src"</code>。</p>
       </section>
 
