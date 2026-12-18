@@ -99,12 +99,16 @@ wc -c "$out/stage2.c" "$out/stage3.c"
 sha256sum "$out/stage2.c" "$out/stage3.c"
 cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
         <p>Both byte counts and both SHA-256 digests should match. The decisive check is <code>cmp</code>: no output and exit 0. CI compares the bytes directly. There is no need to link a Stage 3 executable. Sizes and hashes can change between revisions.</p>
-        <p>Example from a Linux run on <a href="https://github.com/xiongnemo/anima/tree/b87810d7d23150b1d60c712aac5d2627416920a6">revision b87810d</a>, with directory prefixes omitted:</p>
-<pre data-no-code-actions><code>4763844 stage2.c
-4763844 stage3.c
-9527688 total
-db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage2.c
-db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage3.c</code></pre>
+        <p>Linux output excerpts from <a href="https://github.com/xiongnemo/anima/tree/41ea0e234a50fbb4ec483c85f6642eba9319b00e">revision 41ea0e2</a>, with directory prefixes omitted. Before each emission, self-verification must report a positive proof count, zero failures and zero unknowns. The exact count can change.</p>
+<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: 12080 proved, 0 failed, 0 unknown
+[3/5] Petri/WF-Net: 1 workflow(s), ok=True
+[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED
+
+ 5055986 stage2.c
+ 5055986 stage3.c
+10111972 total
+61a2162c4b278acdde3f30d33e3250d6ce357fd12b1acf22a7b5545a4e6bef96  stage2.c
+61a2162c4b278acdde3f30d33e3250d6ce357fd12b1acf22a7b5545a4e6bef96  stage3.c</code></pre>
         <p>The fixed point only means that recompiling this input reproduced the same C. It does not establish binary reproducibility or translation correctness. Stage 2 checks the compiler’s source obligations separately before emission. To repeat just this check run <code>"$out/animac-stage2" verify "$src"</code>.</p>
       </section>
 
