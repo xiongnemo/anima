@@ -699,7 +699,11 @@ def check_shift(mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, left: TermResul
         return record_vc(mut ctx, "shift_count", "UNKNOWN", e.line, e.col, "cannot translate shift")
     _ = prove_range(mut ctx, env, right.term, 0, 63, "shift_count", e.line, e.col)
     if e.op == "<<":
-        amount = term_oct_bounds(ctx, env, right.term)
+        bounds = new_sym_env()
+        bounds.path_conds = clone_pc_list(env.path_conds)
+        for domain in ctx.domains:
+            _ = add_path_cond(mut bounds, domain.id)
+        amount = term_oct_bounds(ctx, bounds, right.term)
         n: int[0..63] = 63
         if amount.has_hi and amount.hi >= 0 and amount.hi <= 63:
             n = amount.hi

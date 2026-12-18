@@ -274,6 +274,19 @@ def test(b: Box) -> int:
 `,
 		},
 		{
+			name:     "pos_masked_shift_count",
+			wantPass: true,
+			src: `def sample(n: int) -> int:
+    return 1 << (n & 31)
+`,
+		},
+		{
+			name: "neg_masked_shift_overflow",
+			src: `def sample(n: int) -> int:
+    return 1 << (n & 63)
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n
