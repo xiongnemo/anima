@@ -307,6 +307,20 @@ def main() -> int:
 		name string
 		src  string
 	}{
+		{"entity_socket_port", `entity UdpSocket:
+    x: int
+type PortValue = Wrapped(n: int) | Empty
+def bad(s: UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+`},
+		{"entity_listener_argument", `import std.socket as net
+entity TcpListener:
+    x: int
+def port_of(s: net.TcpListener) -> int:
+    return s.port()
+def bad(s: TcpListener) -> int:
+    return port_of(s)
+`},
 		{"socket_port_wrong_payload", `import std.socket as sock
 type PortValue = Wrapped(n: bool) | Empty
 def udp(s: sock.UdpSocket) -> PortValue:

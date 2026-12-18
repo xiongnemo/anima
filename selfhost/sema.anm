@@ -447,6 +447,9 @@ def join_elements(left: str, right: str) -> str:
         return "any"
     return joined
 
+def socket_port_receiver(ty: str) -> bool:
+    return ty == "handle:sock.UdpSocket" or ty == "handle:sock.TcpListener"
+
 def types_compatible(expected: str, actual: str) -> bool:
     if expected == "<empty>" or actual == "<empty>":
         return True
@@ -454,6 +457,8 @@ def types_compatible(expected: str, actual: str) -> bool:
         return True
     if expected == actual:
         return True
+    if socket_port_receiver(expected) or socket_port_receiver(actual):
+        return False
     if str_starts_with(expected, "list[") and str_starts_with(actual, "list["):
         return types_compatible(list_elem_type(expected), list_elem_type(actual))
     if str_starts_with(expected, "map[") and str_starts_with(actual, "map["):
@@ -624,10 +629,8 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     return "any"
 
 def method_return_type(obj_ty: str, mname: str) -> str:
-    if mname == "port":
-        receiver = norm_handle_name(obj_ty)
-        if receiver == "UdpSocket" or receiver == "TcpListener":
-            return "int"
+    if mname == "port" and socket_port_receiver(obj_ty):
+        return "int"
     if mname == "await" and str_starts_with(obj_ty, "Future["):
         return strip_generic_inner(obj_ty, 7)
     if mname == "recv" and norm_handle_name(obj_ty) == "Channel":
@@ -1711,8 +1714,11 @@ def check_call_expr(
             return "any"
         ot = check_expr(a, mut info, env, ce.left, fuel - 1)
         mty = method_return_type(ot, ce.op)
-        if ce.op == "port" and mty == "int" and len(arg_tys) != 0:
-            _ = add_err(mut info, ex.line, "port() expects no arguments")
+        if ce.op == "port":
+            if not socket_port_receiver(ot):
+                _ = add_err(mut info, ex.line, "port() requires a UDP socket or TCP listener")
+            elif len(arg_tys) != 0:
+                _ = add_err(mut info, ex.line, "port() expects no arguments")
         if ce.op == "submit" and norm_handle_name(ot) == "ThreadPool" and len(arg_tys) == 1 and str_starts_with(arg_tys[0], "fn->["):
             result = callback_result(mut info, arg_tys[0], [], ex.line)
             mty = f"Future[{result}]"
@@ -1971,6 +1977,9 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
         if d.kind == "import":
             if is_known_std_module(d.name):
                 info.imports[d.extra] = canonical_std(d.name)
+                if d.name == "std.socket":
+                    info.type_aliases[d.extra + ".UdpSocket"] = "handle:sock.UdpSocket"
+                    info.type_aliases[d.extra + ".TcpListener"] = "handle:sock.TcpListener"
                 if d.name == "std.fs":
                     info.type_aliases["FileError"] = "FileError"
                     info.type_aliases[d.extra + ".FileError"] = "FileError"
