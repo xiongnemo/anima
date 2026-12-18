@@ -1462,6 +1462,36 @@ def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         return check_func_call_vcs(prog, mut ctx, env, e, fname, di, nargs, input_id, fuel - 1)
     return 0
 
+# A copy's field proofs share one snapshot. Require state changes in a
+# separate statement until intermediate states can be represented.
+def copy_preserves_inputs(prog: ast.ProgramArena, eid: int) -> bool:
+    todo: list[int] = [eid]
+    i: int[0..10000] = 0
+    while i < len(todo) and i < 10000:
+        invariant: i >= 0 and i <= 10000
+        decreases: 10000 - i
+        idx = todo[i]
+        i = i + 1
+        if idx < 0 or idx >= len(prog.exprs):
+            return False
+        node = prog.exprs[idx]
+        if node.kind == "call" or node.kind == "run_workflow":
+            if node.left >= 0 and node.left < len(prog.exprs):
+                cal = prog.exprs[node.left]
+                if cal.kind == "field" and (cal.op == "delete" or cal.op == "remove"):
+                    return False
+            if node.items_len < 0 or node.items_len > 256:
+                return False
+            count: int[0..256] = node.items_len
+            for j in 0..count:
+                arg = safe_off(node.items_start, j)
+                if arg < 0 or arg >= len(prog.call_args) or prog.call_args[arg].is_mut:
+                    return False
+        todo = ast.enqueue_children(prog, node, todo)
+        if len(todo) == 0:
+            return False
+    return i == len(todo)
+
 def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
@@ -1484,6 +1514,8 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         _ = check_mut_exit(prog, mut ctx, env, e.line, e.col, fuel - 1)
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "with":
+        if not copy_preserves_inputs(prog, eid):
+            return record_vc(mut ctx, "copy_inputs", "UNKNOWN", e.line, e.col, "cannot establish stable copy inputs; move mutations to separate statements")
         ty = expr_type(ctx, e.left)
         if ty in ctx.entities and e.items_len >= 0 and e.items_len <= 256:
             return check_entity_ctor_vcs(prog, mut ctx, env, e, ty, ctx.entities[ty].idx, e.items_len, -1, fuel - 1)

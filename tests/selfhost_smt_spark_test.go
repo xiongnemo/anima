@@ -280,6 +280,23 @@ def test(mut b: Box) -> Result[int, str]:
 `,
 		},
 		{
+			name: "neg_copy_stale_after_mutation",
+			src: `entity Source:
+    n: int
+entity Box:
+    n: int
+    other: int
+    invariant: n > 0
+def reset(mut s: Source) -> int:
+    s.n = 0
+    return 2
+def sample(mut s: Source, b: Box) -> Box:
+    s.n = 1
+    updated = b with {other: reset(mut s), n: s.n}
+    return updated
+`,
+		},
+		{
 			name:     "pos_inline_constructor_copy",
 			wantPass: true,
 			src: `entity Box:
