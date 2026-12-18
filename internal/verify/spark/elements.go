@@ -140,8 +140,15 @@ func (v *verifier) proveIndex(indexed, key ast.Expr, idx smt.LinearTerm, write b
 	v.prove(name, scope, span, env, smt.And(smt.Ge(idx, smt.Const(0)), smt.Lt(idx, length)))
 }
 
-// lenOfValue is the length of the list or string e evaluates to, when e is
-// a literal, a variable or a field of one.
+func (v *verifier) checkListCap(e ast.Expr, capacity int64, env *symEnv, scope, name string) {
+	length, known := v.lenOfValue(e, env)
+	if !known {
+		length = env.freshLen("list")
+	}
+	v.prove(name, scope, e.GetSpan(), env, smt.Le(length, smt.Const(capacity)))
+}
+
+// lenOfValue is the length of the list or string e evaluates to.
 func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 	switch v.info.ExprTypes[e].(type) {
 	case *sema.ListType, sema.StrType:
@@ -153,7 +160,29 @@ func (v *verifier) lenOfValue(e ast.Expr, env *symEnv) (smt.LinearTerm, bool) {
 		return smt.Const(int64(len(x.Elems))), true
 	case *ast.StrLit:
 		return smt.Const(int64(len(x.Value))), true
+	case *ast.PipeExpr:
+		if call, ok := x.Right.(*ast.CallExpr); ok {
+			switch v.stageName(call) {
+			case "map":
+				return v.lenOfValue(x.Left, env)
+			case "filter", "filter_ok", "take", "drop":
+				if base, known := v.lenOfValue(x.Left, env); known {
+					n := env.freshLen("filtered")
+					env.assume(smt.Le(n, base))
+					return n, true
+				}
+			}
+		}
 	case *ast.CallExpr:
+		if id, ok := x.Callee.(*ast.Ident); ok {
+			if f := v.info.Funcs[id.Name]; f != nil && f.Type != nil {
+				if l, ok := f.Type.Return.(*sema.ListType); ok && l.HasCap {
+					n := env.freshLen("result")
+					env.assume(smt.Le(n, smt.Const(l.Cap)))
+					return n, true
+				}
+			}
+		}
 		if fe, ok := x.Callee.(*ast.FieldExpr); ok && fe.Field == "append" {
 			if _, isList := v.info.ExprTypes[fe.Object].(*sema.ListType); isList {
 				if base, ok := v.lenOfValue(fe.Object, env); ok {

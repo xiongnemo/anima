@@ -51,7 +51,8 @@
         <h2>复现 CI 测试</h2>
         <p>在 Ubuntu 上进入仓库根目录，使用 <code>go.mod</code> 指定的 Go 工具链。第一条命令安装 C11 工具链、Boehm GC 和 OpenSSL 开发库。第二条命令禁用测试缓存，运行 <a href="https://github.com/xiongnemo/anima/blob/main/tests/selfhost_bootstrap_test.go">CI 自举测试</a>。</p>
 <pre><code>bash scripts/install_ci_deps.sh
-go test -count=1 -v -timeout 35m -run '^TestSelfHostBootstrapFixedPointAndParity$' ./tests</code></pre>
+go test -count=1 -v -timeout 0 -run '^TestSelfHostBootstrapFixedPointAndParity$' ./tests</code></pre>
+        <p><code>-timeout 0</code> 只取消 Go 测试的计时限制，不改变验证器的搜索预算。Stage 1、Stage 2 都必须先验证编译器入口和它导入的全部模块，再写出 C。两份报告都要有非零的已证明项、零失败、零未知，以及最后的通过标记。</p>
         <p>预期日志如下（节选）。要看到这项测试本身的 <code>PASS</code>，不能只看包的结果。使用 <code>-short</code> 或未检测到 C 编译器时，测试会显示 <code>SKIP</code>。测试结束会清理临时目录；想保留产物，请按下文手动执行。</p>
 <pre data-no-code-actions><code>=== RUN   TestSelfHostBootstrapFixedPointAndParity
     … Stage 2 == Stage 3 byte-for-byte fixed point: sha256=&lt;digest&gt; (&lt;N&gt; bytes)
@@ -78,16 +79,22 @@ go build -o "$out/anima" ./cmd/anima
       <section id="stage2" class="section-block">
         <h2>Stage 1 → 2 · 用 Anima 编译 Anima</h2>
         <p>Stage 1 读取同一个入口，加载模块、检查语义，把运行时头文件的内容嵌入 <code>stage2.c</code>。再链接 GC、POSIX 线程、数学库和 OpenSSL，得到第二代编译器。</p>
-<pre><code>"$out/animac-stage1" emit-c "$src" "$out/stage2.c" "$rt"
+<pre><code>"$out/animac-stage1" verify-and-emit-c "$src" "$out/stage2.c" "$rt"
 cc -O1 -std=c11 "$out/stage2.c" -lgc -lpthread -lm -lssl -lcrypto -o "$out/animac-stage2"
 test -s "$out/stage2.c" &amp;&amp; test -x "$out/animac-stage2"</code></pre>
-        <p>三条命令通常都静默退出，退出码为 0。这里用 Linux 手动链接，有动态库时优先使用。CI 通过<a href="https://github.com/xiongnemo/anima/blob/main/internal/native/toolchain.go">原生工具链封装</a>使用 <code>-O2</code>，在 Linux 上静态链接 GC。</p>
-        <p><strong>验证边界：</strong>自举用 <code>emit-c</code> 处理 Stage 0 已检查的同一份编译器源码。它和独立编译器的 <code>check</code> 都会检查语义，但 <code>emit-c</code> 只在有模块发生宏展开时才强制进行形式验证。对应用程序请使用 <code>verify-and-emit-c</code>，要求写出 C 前必须通过五核检查。</p>
+        <p>第一条命令打印以下报告（证明项数量随版本变化）。三条命令都应以 0 退出。在 Linux 上手动链接时优先使用动态库；CI 通过<a href="https://github.com/xiongnemo/anima/blob/main/internal/native/toolchain.go">原生工具链封装</a>使用 <code>-O2</code>，静态链接 GC。</p>
+<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: &lt;N&gt; proved, 0 failed, 0 unknown
+[2/5] FSP/LTS: 0 system(s), ok=True
+[3/5] Petri/WF-Net: 1 workflow(s), ok=True
+[4/5] Alloy/Relational: 0 model(s), 0 proved, 0 failed
+[5/5] Distributed Protocol: 0 protocol(s), 0 proved, 0 failed, 0 unknown
+[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p><strong>验证边界：</strong>独立编译器的 <code>check</code> 只检查语义。<code>emit-c</code> 和 <code>verify-and-emit-c</code> 都先运行五核，不论源码是否使用宏。没有对应模型的核不适用，不能算作证明。失败或未知时不写出 C；请勿使用上次留下的文件。</p>
       </section>
 
       <section id="stage3" class="section-block">
         <h2>Stage 2 → 3 · 比较两份 C 源码</h2>
-<pre><code>"$out/animac-stage2" emit-c "$src" "$out/stage3.c" "$rt"
+<pre><code>"$out/animac-stage2" verify-and-emit-c "$src" "$out/stage3.c" "$rt"
 wc -c "$out/stage2.c" "$out/stage3.c"
 sha256sum "$out/stage2.c" "$out/stage3.c"
 cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
@@ -98,7 +105,7 @@ cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
 9527688 total
 db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage2.c
 db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage3.c</code></pre>
-        <p>这个不动点表示：对于这份输入，再编译一轮仍生成完全相同的 C。它不表示二进制可复现，也不证明编译器正确或 Stage 2 能证明自身全部源码。后者需要另行运行 <code>"$out/animac-stage2" verify "$src"</code>。</p>
+        <p>不动点只表示同一输入再次编译生成完全相同的 C，不表示二进制可复现，也不证明翻译正确。Stage 2 在生成 C 前另行检验编译器源码的证明义务。只想复查这份报告，可运行 <code>"$out/animac-stage2" verify "$src"</code>。</p>
       </section>
 
       <section id="verify" class="section-block">

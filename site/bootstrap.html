@@ -51,7 +51,8 @@
         <h2>Reproduce the CI run</h2>
         <p>Use the repository root on Ubuntu, with the Go toolchain specified by <code>go.mod</code>. The first command installs a C11 toolchain, Boehm GC and OpenSSL development libraries. The second runs the <a href="https://github.com/xiongnemo/anima/blob/main/tests/selfhost_bootstrap_test.go">bootstrap test</a> with the cache disabled.</p>
 <pre><code>bash scripts/install_ci_deps.sh
-go test -count=1 -v -timeout 35m -run '^TestSelfHostBootstrapFixedPointAndParity$' ./tests</code></pre>
+go test -count=1 -v -timeout 0 -run '^TestSelfHostBootstrapFixedPointAndParity$' ./tests</code></pre>
+        <p><code>-timeout 0</code> removes the Go test timer, not verifier search budgets. Stage 1 and Stage 2 must each verify the compiler entry point and its transitive imports before writing C. Look for a positive proof count, zero failures and unknowns, and the final success marker in both reports.</p>
         <p>Expected log, abbreviated. Look for the test’s own <code>PASS</code>, not just the package result. With <code>-short</code> or no detected C compiler it can say <code>SKIP</code> instead. The test removes its temporary directory; use the manual steps below to keep the artifacts.</p>
 <pre data-no-code-actions><code>=== RUN   TestSelfHostBootstrapFixedPointAndParity
     … Stage 2 == Stage 3 byte-for-byte fixed point: sha256=&lt;digest&gt; (&lt;N&gt; bytes)
@@ -78,16 +79,22 @@ go build -o "$out/anima" ./cmd/anima
       <section id="stage2" class="section-block">
         <h2>Stage 1 → 2 · Compile Anima with Anima</h2>
         <p>Stage 1 reads the same entry point. It loads modules, checks semantics and embeds the runtime header in <code>stage2.c</code>. Link the result with GC, POSIX threads, math and OpenSSL to produce the second compiler.</p>
-<pre><code>"$out/animac-stage1" emit-c "$src" "$out/stage2.c" "$rt"
+<pre><code>"$out/animac-stage1" verify-and-emit-c "$src" "$out/stage2.c" "$rt"
 cc -O1 -std=c11 "$out/stage2.c" -lgc -lpthread -lm -lssl -lcrypto -o "$out/animac-stage2"
 test -s "$out/stage2.c" &amp;&amp; test -x "$out/animac-stage2"</code></pre>
-        <p>All three commands normally exit 0 without output. This manual Linux link uses shared libraries where available; CI uses the <a href="https://github.com/xiongnemo/anima/blob/main/internal/native/toolchain.go">native toolchain helper</a> with <code>-O2</code> and static GC on Linux.</p>
-        <p><strong>Verification boundary.</strong> The bootstrap uses <code>emit-c</code> on the same compiler source already checked by Stage 0. Like standalone <code>check</code>, it checks semantics, but it only forces formal verification when a unit underwent macro expansion. For application code use <code>verify-and-emit-c</code> to require all five kernels before writing C.</p>
+        <p>The first command prints the following report (counts vary by revision). All three commands should exit 0. This manual Linux link uses shared libraries where available; CI uses the <a href="https://github.com/xiongnemo/anima/blob/main/internal/native/toolchain.go">native toolchain helper</a> with <code>-O2</code> and static GC on Linux.</p>
+<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: &lt;N&gt; proved, 0 failed, 0 unknown
+[2/5] FSP/LTS: 0 system(s), ok=True
+[3/5] Petri/WF-Net: 1 workflow(s), ok=True
+[4/5] Alloy/Relational: 0 model(s), 0 proved, 0 failed
+[5/5] Distributed Protocol: 0 protocol(s), 0 proved, 0 failed, 0 unknown
+[RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED</code></pre>
+        <p><strong>Verification boundary.</strong> Standalone <code>check</code> checks semantics only. Both <code>emit-c</code> and <code>verify-and-emit-c</code> run all five kernels first, with or without macros. A kernel with no applicable model contributes no proof. A failed or unknown check prevents writing C; do not reuse a file left by a previous run.</p>
       </section>
 
       <section id="stage3" class="section-block">
         <h2>Stage 2 → 3 · Compare the C files</h2>
-<pre><code>"$out/animac-stage2" emit-c "$src" "$out/stage3.c" "$rt"
+<pre><code>"$out/animac-stage2" verify-and-emit-c "$src" "$out/stage3.c" "$rt"
 wc -c "$out/stage2.c" "$out/stage3.c"
 sha256sum "$out/stage2.c" "$out/stage3.c"
 cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
@@ -98,7 +105,7 @@ cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
 9527688 total
 db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage2.c
 db7b9e7bf9721b13e0ae7215303a162bcbefe13a5d73dca2afb1e87fc72cc2bc  stage3.c</code></pre>
-        <p>The fixed point means that another round of compilation reproduced the same C for this input. It does not establish binary reproducibility, compiler correctness or that Stage 2 can prove all of its own source. The latter is a separate experiment: <code>"$out/animac-stage2" verify "$src"</code>.</p>
+        <p>The fixed point only means that recompiling this input reproduced the same C. It does not establish binary reproducibility or translation correctness. Stage 2 checks the compiler’s source obligations separately before emission. To repeat just this check run <code>"$out/animac-stage2" verify "$src"</code>.</p>
       </section>
 
       <section id="verify" class="section-block">

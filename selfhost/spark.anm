@@ -14,6 +14,7 @@
 
 import "./ast.anm" as ast
 import "./smt.anm" as smt
+import "./sema.anm" as sema
 
 type SparkFuel = int[0..256]
 type SparkIdx = int[0..1_000_000]
@@ -80,8 +81,16 @@ entity SymEnv:
     old_lens: map[str, smt.LinearTerm]
     returned: bool
 
+entity ExprType:
+    name: str
+
+entity Domain:
+    id: int
+
 entity SparkCtx:
     ar: smt.ExprArena
+    expr_types: list[ExprType]
+    domains: list[Domain]
     type_aliases: map[str, DeclIdx]
     entities: map[str, DeclIdx]
     funcs: map[str, DeclIdx]
@@ -101,6 +110,7 @@ entity SparkCtx:
 entity IfAcc:
     cur_env: SymEnv
     last_live: SymEnv
+    exits: list[SymEnv]
     all_ret: bool
     live_count: int[0..257]
 
@@ -197,7 +207,8 @@ def bump_ver(mut env: SymEnv, name: str) -> int:
     if name == "":
         return 0
     if name in env.vers:
-        cur = env.vers[name].v
+        slot = env.vers[name]
+        cur = slot.v
         if cur < 10_000_000:
             env.vers[name] = VerSlot(v=cur + 1)
     else:
@@ -253,6 +264,8 @@ def fresh_var(mut ctx: SparkCtx, prefix: str) -> str:
     n = ctx.fresh_seq
     if ctx.fresh_seq < 10_000_000:
         ctx.fresh_seq = ctx.fresh_seq + 1
+    else:
+        _ = record_vc(mut ctx, "symbol_budget", "UNKNOWN", 0, 0, "symbol budget exhausted")
     return f"#{prefix}_{n}"
 
 def record_vc(mut ctx: SparkCtx, suffix: str, status: str, line: int, col: int, reason: str) -> int:
@@ -333,15 +346,107 @@ def is_map_type(prog: ast.ProgramArena, ctx: SparkCtx, tid: int) -> bool:
     nm = resolve_type_name(prog, ctx, tid, 16)
     return nm == "map"
 
+def list_capacity(prog: ast.ProgramArena, ctx: SparkCtx, tid: int, fuel: SparkFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or tid < 0 or tid >= len(prog.types):
+        return -1
+    t = prog.types[tid]
+    if t.name == "list" and t.has_cap:
+        return t.cap
+    name = t.name
+    if t.kind == "simple" and name in ctx.type_aliases:
+        di = ctx.type_aliases[name].idx
+        if di >= 0 and di < len(prog.decls):
+            return list_capacity(prog, ctx, prog.decls[di].ret_type, fuel - 1)
+    return -1
+
+def module_name(prog: ast.ProgramArena, ctx: SparkCtx, eid: int) -> str:
+    name = expr_ident_name(prog, eid)
+    if name in ctx.imports:
+        di = ctx.imports[name].idx
+        if di >= 0 and di < len(prog.decls):
+            return prog.decls[di].name
+    return ""
+
+def value_length(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int) -> smt.LinearTerm:
+    return length_at(prog, mut ctx, env, eid, 64)
+
+def length_at(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> smt.LinearTerm:
+    decreases: fuel
+    if fuel == 0:
+        return fresh_bounded(mut ctx, "length", 0, 9223372036854775807).term
+    if eid >= 0 and eid < len(prog.exprs):
+        e = prog.exprs[eid]
+        if e.kind == "list":
+            return smt.term_const(e.items_len)
+        if e.kind == "str":
+            return smt.term_const(len(e.op))
+        if e.kind == "pipe" and e.right >= 0 and e.right < len(prog.exprs):
+            call = prog.exprs[e.right]
+            if call.kind == "call" and call.left >= 0 and call.left < len(prog.exprs):
+                stage = prog.exprs[call.left]
+                if stage.kind == "ident" and expr_type(ctx, call.left) == "builtin:fp":
+                    if stage.op == "map":
+                        return length_at(prog, mut ctx, env, e.left, fuel - 1)
+                    if stage.op == "filter" or stage.op == "filter_ok" or stage.op == "take" or stage.op == "drop":
+                        base = length_at(prog, mut ctx, env, e.left, fuel - 1)
+                        size = fresh_bounded(mut ctx, "filtered", 0, 9223372036854775807)
+                        upper = smt.mk_le(mut ctx.ar, size.term, base)
+                        nonnegative = smt.mk_ge(mut ctx.ar, base, smt.term_const(0))
+                        bound = smt.mk_implies(mut ctx.ar, nonnegative, upper)
+                        ctx.domains = ctx.domains.append(Domain(id=bound))
+                        return size.term
+        if e.kind == "call" and e.left >= 0 and e.left < len(prog.exprs):
+            cal = prog.exprs[e.left]
+            if cal.kind == "field" and e.items_len == 1 and e.items_start >= 0 and e.items_start < len(prog.call_args):
+                arg = prog.call_args[e.items_start].val
+                if module_name(prog, ctx, cal.left) == "std.bytes":
+                    if cal.op == "u8":
+                        return smt.term_const(1)
+                    if cal.op == "u16_be":
+                        return smt.term_const(2)
+                    if cal.op == "u32_be":
+                        return smt.term_const(4)
+                    if cal.op == "from_str":
+                        return length_at(prog, mut ctx, env, arg, fuel - 1)
+                if cal.op == "concat" and sema.norm_handle_name(expr_type(ctx, cal.left)) == "ByteView":
+                    lhs = length_at(prog, mut ctx, env, cal.left, fuel - 1)
+                    rhs = length_at(prog, mut ctx, env, arg, fuel - 1)
+                    return smt.term_add(lhs, rhs)
+            if cal.kind == "field" and cal.op == "append":
+                base = length_at(prog, mut ctx, env, cal.left, fuel - 1)
+                return smt.term_add(base, smt.term_const(1))
+            if cal.kind == "ident":
+                di = function_index(ctx, cal.op)
+                if di >= 0 and di < len(prog.decls):
+                    cap = list_capacity(prog, ctx, prog.decls[di].ret_type, 16)
+                    if cap >= 0:
+                        return fresh_bounded(mut ctx, "result_len", 0, cap).term
+    length = measured_length(mut ctx, env, expr_ident_name(prog, eid), False)
+    return length.term
+
+def expr_type(ctx: SparkCtx, eid: int) -> str:
+    if eid >= 0 and eid < len(ctx.expr_types):
+        return ctx.expr_types[eid].name
+    return "any"
+
 # ---------------------------------------------------------------------------
 # SMT proof obligation discharge
 # ---------------------------------------------------------------------------
 
 def prove_goal(mut ctx: SparkCtx, env: SymEnv, goal_id: int, vc_name: str, line: int, col: int) -> int:
     neg_goal = smt.mk_not(mut ctx.ar, goal_id)
-    conj = neg_goal
-    for pc in env.path_conds:
-        conj = smt.mk_and2(mut ctx.ar, conj, pc.id)
+    ids: list[int] = [neg_goal]
+    # Split on the most recent assignment before older, unrelated joins.
+    n = len(env.path_conds)
+    for offset in 0..n:
+        if offset >= 0 and offset < n:
+            pos = n - 1 - offset
+            if pos >= 0 and pos < len(env.path_conds):
+                ids = ids.append(env.path_conds[pos].id)
+    for pc in ctx.domains:
+        ids = ids.append(pc.id)
+    conj = smt.mk_and(mut ctx.ar, ids)
     res = smt.check_sat(ctx.ar, conj)
     if res.status == "UNSAT":
         _ = record_vc(mut ctx, vc_name, "PROVED", line, col, "")
@@ -427,6 +532,32 @@ def check_mul_bounds(mut ctx: SparkCtx, env: SymEnv, lt: smt.LinearTerm, rt: smt
     _ = record_vc(mut ctx, vc_name, "FAILED", line, col, "bounded non-linear product may overflow int64")
     return -1
 
+def operand_bounds(prog: ast.ProgramArena, ctx: SparkCtx, env: SymEnv, eid: int, term: smt.LinearTerm) -> smt.Interval:
+    name = expr_ident_name(prog, eid)
+    if name in env.var_ranges:
+        r = env.var_ranges[name]
+        if r.has_range:
+            return smt.iv_range(r.lo, r.hi)
+    return term_oct_bounds(ctx, env, term)
+
+def eval_product(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, a: smt.LinearTerm, b: smt.LinearTerm, check_vcs: bool) -> TermResult:
+    x = operand_bounds(prog, ctx, env, e.left, a)
+    y = operand_bounds(prog, ctx, env, e.right, b)
+    if x.has_lo and x.has_hi and y.has_lo and y.has_hi:
+        p = smt.mul_checked(x.lo, y.lo)
+        q = smt.mul_checked(x.lo, y.hi)
+        r = smt.mul_checked(x.hi, y.lo)
+        s = smt.mul_checked(x.hi, y.hi)
+        if p.ok and q.ok and r.ok and s.ok:
+            if check_vcs:
+                _ = record_vc(mut ctx, "int64_overflow", "PROVED", e.line, e.col, "")
+            lo = min(min(p.val, q.val), min(r.val, s.val))
+            hi = max(max(p.val, q.val), max(r.val, s.val))
+            return fresh_bounded(mut ctx, "mul", lo, hi)
+    if check_vcs:
+        _ = record_vc(mut ctx, "int64_overflow", "UNKNOWN", e.line, e.col, "cannot bound product within int64")
+    return TermResult(ok=True, term=smt.term_var(fresh_var(mut ctx, "mul")))
+
 # ---------------------------------------------------------------------------
 # Expression translation to LinearTerm & BoolExpr (with safety VC checks)
 # ---------------------------------------------------------------------------
@@ -479,9 +610,107 @@ def expr_key_repr_old(prog: ast.ProgramArena, env: SymEnv, eid: int, use_old: bo
         return f"{nm}@0"
     return ""
 
+# Only unconditional type facts on unique symbols may outlive a branch.
+def fresh_bounded(mut ctx: SparkCtx, prefix: str, lo: int, hi: int) -> TermResult:
+    fv = fresh_var(mut ctx, prefix)
+    t = smt.term_var(fv)
+    cond = mk_range_cond(mut ctx, t, lo, hi)
+    ctx.domains = ctx.domains.append(Domain(id=cond))
+    return TermResult(ok=True, term=t)
+
+def fresh_int(mut ctx: SparkCtx, prefix: str) -> TermResult:
+    t = smt.term_var(fresh_var(mut ctx, prefix))
+    cond = smt.mk_fits_int64(mut ctx.ar, t)
+    ctx.domains = ctx.domains.append(Domain(id=cond))
+    return TermResult(ok=True, term=t)
+
+def measured_length(mut ctx: SparkCtx, env: SymEnv, name: str, use_old: bool) -> TermResult:
+    if name != "":
+        if use_old and name in env.old_lens:
+            return TermResult(ok=True, term=env.old_lens[name])
+        if name in env.list_lens:
+            return TermResult(ok=True, term=env.list_lens[name])
+        t = smt.term_var(f"len({ver_name(env, name)})")
+        cond = mk_range_cond(mut ctx, t, 0, 9223372036854775807)
+        ctx.domains = ctx.domains.append(Domain(id=cond))
+        return TermResult(ok=True, term=t)
+    return fresh_bounded(mut ctx, "len", 0, 9223372036854775807)
+
+def extrema(mut ctx: SparkCtx, a: smt.LinearTerm, b: smt.LinearTerm, minimum: bool) -> TermResult:
+    result = fresh_int(mut ctx, "extreme")
+    x = smt.mk_eq(mut ctx.ar, result.term, a)
+    y = smt.mk_eq(mut ctx.ar, result.term, b)
+    either = smt.mk_or(mut ctx.ar, [x, y])
+    ctx.domains = ctx.domains.append(Domain(id=either))
+    for t in [a, b]:
+        bound = smt.mk_le(mut ctx.ar, result.term, t)
+        if not minimum:
+            bound = smt.mk_ge(mut ctx.ar, result.term, t)
+        ctx.domains = ctx.domains.append(Domain(id=bound))
+    return result
+
+def division_result(mut ctx: SparkCtx, num: smt.LinearTerm, divisor: int, rem: bool) -> TermResult:
+    if divisor > 1:
+        if rem:
+            return fresh_bounded(mut ctx, "rem", 1 - divisor, divisor - 1)
+        # Truncation towards zero. The extra unit covers INT64_MIN.
+        limit = 9223372036854775807 / divisor
+        if limit >= 0 and limit <= 4611686018427387903:
+            result = fresh_bounded(mut ctx, "quot", -limit - 1, limit)
+            positive = smt.mk_ge(mut ctx.ar, num, smt.term_const(0))
+            ordered = smt.mk_ge(mut ctx.ar, result.term, smt.term_const(0))
+            upper = smt.mk_le(mut ctx.ar, result.term, num)
+            both = smt.mk_and2(mut ctx.ar, ordered, upper)
+            bound = smt.mk_implies(mut ctx.ar, positive, both)
+            ctx.domains = ctx.domains.append(Domain(id=bound))
+            return result
+    return fresh_int(mut ctx, "div")
+
+def field_range(prog: ast.ProgramArena, ctx: SparkCtx, ty: str, name: str) -> RangeInfo:
+    if ty in ctx.entities:
+        di = ctx.entities[ty].idx
+        if di >= 0 and di < len(prog.decls):
+            ed = prog.decls[di]
+            if ed.fields_len > 10_000:
+                return RangeInfo(has_range=False, lo=0, hi=0)
+            for i in 0..ed.fields_len:
+                idx = safe_off(ed.fields_start, i)
+                if idx >= 0 and idx < len(prog.fields) and prog.fields[idx].name == name:
+                    return resolve_type_range(prog, ctx, prog.fields[idx].type_id, 16)
+    return RangeInfo(has_range=False, lo=0, hi=0)
+
+def shift_limit(count: int[0..63]) -> int[0..9223372036854775807]:
+    n = count
+    limit = 9223372036854775807
+    while n > 0:
+        invariant: n >= 0 and n <= 63 and limit >= 0
+        decreases: n
+        half = limit / 2
+        if half < 0:
+            return 0
+        limit = half
+        n = n - 1
+    return limit
+
+def check_shift(mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, left: TermResult, right: TermResult) -> int:
+    if not right.ok or not left.ok:
+        return record_vc(mut ctx, "shift_count", "UNKNOWN", e.line, e.col, "cannot translate shift")
+    _ = prove_range(mut ctx, env, right.term, 0, 63, "shift_count", e.line, e.col)
+    if e.op == "<<":
+        amount = term_oct_bounds(ctx, env, right.term)
+        n: int[0..63] = 63
+        if amount.has_hi and amount.hi >= 0 and amount.hi <= 63:
+            n = amount.hi
+        if n > 0:
+            limit = shift_limit(n)
+            return prove_range(mut ctx, env, left.term, -limit - 1, limit, "int64_overflow", e.line, e.col)
+    return 0
+
 def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, use_old: bool, check_vcs: bool, fuel: SparkFuel) -> TermResult:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        if check_vcs and fuel == 0:
+            _ = record_vc(mut ctx, "expression", "UNKNOWN", 0, 0, "expression traversal exhausted")
         return TermResult(ok=False, term=smt.term_const(0))
     e = prog.exprs[eid]
     if e.kind == "int":
@@ -496,6 +725,18 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
         return TermResult(ok=True, term=smt.term_var(nm))
     if e.kind == "old":
         return eval_int_term(prog, mut ctx, env, e.left, True, False, fuel - 1)
+    if e.kind == "try":
+        if check_vcs:
+            _ = check_expr_vcs(prog, mut ctx, env, eid, fuel - 1)
+        for tag in ["Ok", "Some"]:
+            bounds = payload_of(prog, ctx, env, e.left, tag)
+            if bounds.has_range:
+                return fresh_bounded(mut ctx, "payload", bounds.lo, bounds.hi)
+        return fresh_int(mut ctx, "payload")
+    if e.kind == "pipe":
+        if check_vcs:
+            _ = check_expr_vcs(prog, mut ctx, env, eid, fuel - 1)
+        return fresh_int(mut ctx, "pipeline")
     if e.kind == "field":
         fn = expr_ident_name(prog, eid)
         if fn != "":
@@ -503,8 +744,18 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
                 return TermResult(ok=True, term=env.old_ints[fn])
             if fn in env.int_terms:
                 return TermResult(ok=True, term=env.int_terms[fn])
+            if e.op == "port" and expr_type(ctx, e.left) == "Datagram":
+                port = smt.term_var(ver_name(env, fn))
+                valid = mk_range_cond(mut ctx, port, 0, 65535)
+                ctx.domains = ctx.domains.append(Domain(id=valid))
+                return TermResult(ok=True, term=port)
             return TermResult(ok=True, term=smt.term_var(fn))
-        return TermResult(ok=False, term=smt.term_const(0))
+        if check_vcs:
+            _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+        bounds = field_range(prog, ctx, expr_type(ctx, e.left), e.op)
+        if bounds.has_range:
+            return fresh_bounded(mut ctx, "field", bounds.lo, bounds.hi)
+        return fresh_int(mut ctx, "field")
     if e.kind == "unary":
         if e.op == "-":
             sub = eval_int_term(prog, mut ctx, env, e.left, use_old, check_vcs, fuel - 1)
@@ -516,8 +767,25 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
             return TermResult(ok=True, term=neg)
         return TermResult(ok=False, term=smt.term_const(0))
     if e.kind == "binary":
+        if e.op == "and" or e.op == "or" or e.op == "=>" or e.op == "implies":
+            return TermResult(ok=False, term=smt.term_const(0))
+        if e.op == "+" and expr_type(ctx, eid) == "str":
+            if check_vcs:
+                _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+                _ = check_expr_vcs(prog, mut ctx, env, e.right, fuel - 1)
+            return TermResult(ok=False, term=smt.term_const(0))
         lr = eval_int_term(prog, mut ctx, env, e.left, use_old, check_vcs, fuel - 1)
         rr = eval_int_term(prog, mut ctx, env, e.right, use_old, check_vcs, fuel - 1)
+        if e.op == "&" and rr.ok and smt.term_is_const(rr.term) and rr.term.k >= 0:
+            return fresh_bounded(mut ctx, "mask", 0, rr.term.k)
+        if e.op == "|" or e.op == "^" or e.op == "&" or e.op == "<<" or e.op == ">>":
+            if check_vcs and (e.op == "<<" or e.op == ">>"):
+                _ = check_shift(mut ctx, env, e, lr, rr)
+            count = rr.term.k
+            if e.op == ">>" and rr.ok and smt.term_is_const(rr.term) and count >= 0 and count <= 63:
+                limit = shift_limit(count)
+                return fresh_bounded(mut ctx, "shift", -limit - 1, limit)
+            return fresh_int(mut ctx, "bits")
         if e.op == "+":
             if lr.ok and rr.ok:
                 s = smt.term_add(lr.term, rr.term)
@@ -534,18 +802,26 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
             return TermResult(ok=False, term=smt.term_const(0))
         if e.op == "*":
             if lr.ok and rr.ok:
+                if not smt.term_is_const(lr.term) and not smt.term_is_const(rr.term):
+                    return eval_product(prog, mut ctx, env, e, lr.term, rr.term, check_vcs)
                 if check_vcs:
                     _ = check_mul_bounds(mut ctx, env, lr.term, rr.term, "int64_overflow", e.line, e.col)
                 if smt.term_is_const(lr.term):
                     return TermResult(ok=True, term=smt.term_scale(rr.term, lr.term.k))
                 if smt.term_is_const(rr.term):
                     return TermResult(ok=True, term=smt.term_scale(lr.term, rr.term.k))
-                fv = fresh_var(mut ctx, "mul")
-                return TermResult(ok=True, term=smt.term_var(fv))
             return TermResult(ok=False, term=smt.term_const(0))
         if e.op == "/" or e.op == "%":
-            if rr.ok and check_vcs:
-                _ = prove_nonzero(mut ctx, env, rr.term, "div_zero", e.line, e.col)
+            if check_vcs:
+                if not lr.ok or not rr.ok:
+                    _ = record_vc(mut ctx, "division", "UNKNOWN", e.line, e.col, "cannot translate division")
+                else:
+                    _ = prove_nonzero(mut ctx, env, rr.term, "div_zero", e.line, e.col)
+                    if not smt.term_is_const(rr.term) or rr.term.k == -1:
+                        safe_num = smt.mk_ge(mut ctx.ar, lr.term, smt.term_const(-9223372036854775807))
+                        safe_den = smt.mk_neq(mut ctx.ar, rr.term, smt.term_const(-1))
+                        safe_div = smt.mk_or2(mut ctx.ar, safe_num, safe_den)
+                        _ = prove_goal(mut ctx, env, safe_div, "int64_overflow", e.line, e.col)
             if lr.ok and rr.ok and smt.term_is_const(lr.term) and smt.term_is_const(rr.term):
                 lk = lr.term.k
                 rk = rr.term.k
@@ -553,8 +829,9 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
                     if e.op == "/":
                         return TermResult(ok=True, term=smt.term_const(lk / rk))
                     return TermResult(ok=True, term=smt.term_const(lk % rk))
-            fv = fresh_var(mut ctx, "div")
-            return TermResult(ok=True, term=smt.term_var(fv))
+            if lr.ok and rr.ok and smt.term_is_const(rr.term):
+                return division_result(mut ctx, lr.term, rr.term.k, e.op == "%")
+            return fresh_int(mut ctx, "div")
         return TermResult(ok=False, term=smt.term_const(0))
     if e.kind == "call":
         if e.left >= 0 and e.left < len(prog.exprs):
@@ -563,22 +840,53 @@ def eval_int_term(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: i
                 if e.items_start >= 0 and e.items_start < len(prog.call_args):
                     ca = prog.call_args[e.items_start]
                     aname = expr_ident_name(prog, ca.val)
-                    if aname != "":
-                        if use_old and aname in env.old_lens:
-                            return TermResult(ok=True, term=env.old_lens[aname])
-                        if aname in env.list_lens:
-                            return TermResult(ok=True, term=env.list_lens[aname])
-                        return TermResult(ok=True, term=smt.term_var(f"len({aname})"))
-                    return TermResult(ok=True, term=smt.term_var(fresh_var(mut ctx, "len")))
+                    if check_vcs:
+                        _ = check_expr_vcs(prog, mut ctx, env, ca.val, fuel - 1)
+                    return measured_length(mut ctx, env, aname, use_old)
         if check_vcs:
-            _ = check_call_vcs(prog, mut ctx, env, eid, 0, fuel - 1)
-        fv = fresh_var(mut ctx, "call")
-        return TermResult(ok=True, term=smt.term_var(fv))
+            _ = check_call_vcs(prog, mut ctx, env, eid, -1, fuel - 1)
+        if e.left >= 0 and e.left < len(prog.exprs):
+            cal = prog.exprs[e.left]
+            if cal.kind == "field":
+                receiver = sema.norm_handle_name(expr_type(ctx, cal.left))
+                if cal.op == "len" and e.items_len == 0:
+                    return measured_length(mut ctx, env, expr_ident_name(prog, cal.left), use_old)
+                if (cal.op == "now_ms" or cal.op == "monotonic_ms") and module_name(prog, ctx, cal.left) == "std.time":
+                    return fresh_bounded(mut ctx, "clock", 0, 9223372036854775807)
+                if receiver == "ByteView":
+                    if cal.op == "read_u8":
+                        return fresh_bounded(mut ctx, "byte", 0, 255)
+                    if cal.op == "read_u16_be":
+                        return fresh_bounded(mut ctx, "u16", 0, 65535)
+                    if cal.op == "read_u32_be":
+                        return fresh_bounded(mut ctx, "u32", 0, 4294967295)
+                if cal.op == "port" and (receiver == "TcpListener" or receiver == "UdpSocket"):
+                    return fresh_bounded(mut ctx, "port", 1, 65535)
+            if cal.kind == "ident":
+                target = function_index(ctx, cal.op)
+                if target < 0 and (cal.op == "min" or cal.op == "max") and e.items_len == 2:
+                    first = safe_off(e.items_start, 0)
+                    last = safe_off(e.items_start, 1)
+                    if first >= 0 and first < len(prog.call_args) and last >= 0 and last < len(prog.call_args):
+                        left_id = prog.call_args[first].val
+                        right_id = prog.call_args[last].val
+                        l = eval_int_term(prog, mut ctx, env, left_id, use_old, False, fuel - 1)
+                        r = eval_int_term(prog, mut ctx, env, right_id, use_old, False, fuel - 1)
+                        if l.ok and r.ok:
+                            return extrema(mut ctx, l.term, r.term, cal.op == "min")
+                if target >= 0 and target < len(prog.decls):
+                    rr = resolve_type_range(prog, ctx, prog.decls[target].ret_type, 16)
+                    if rr.has_range:
+                        return fresh_bounded(mut ctx, "call", rr.lo, rr.hi)
+        return fresh_int(mut ctx, "call")
     if e.kind == "index":
         if check_vcs:
             _ = check_index_vc(prog, mut ctx, env, eid, fuel - 1)
-        fv = fresh_var(mut ctx, "idx")
-        return TermResult(ok=True, term=smt.term_var(fv))
+        key = f"!elem:{expr_ident_name(prog, e.left)}"
+        if key in env.var_ranges:
+            r = env.var_ranges[key]
+            return fresh_bounded(mut ctx, "idx", r.lo, r.hi)
+        return fresh_int(mut ctx, "idx")
     return TermResult(ok=False, term=smt.term_const(0))
 
 def eval_bool_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, use_old: bool, check_vcs: bool, fuel: SparkFuel) -> BoolResult:
@@ -681,19 +989,21 @@ def eval_bool_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
 def check_index_vc(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
-        return 0
+        return record_vc(mut ctx, "index_bounds", "UNKNOWN", 0, 0, "cannot traverse index")
     e = prog.exprs[eid]
     _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     cname = expr_ident_name(prog, e.left)
-    if cname != "" and cname in env.list_lens:
-        lterm = env.list_lens[cname]
+    ty = expr_type(ctx, e.left)
+    if cname != "" and (cname in env.list_lens or str_starts_with(ty, "list[") or ty == "str"):
+        length = measured_length(mut ctx, env, cname, False)
+        lterm = length.term
         ir = eval_int_term(prog, mut ctx, env, e.right, False, True, fuel - 1)
         if ir.ok:
             c0 = smt.mk_ge(mut ctx.ar, ir.term, smt.term_const(0))
             c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
             goal = smt.mk_and2(mut ctx.ar, c0, c1)
             return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
-        return 0
+        return record_vc(mut ctx, "index_bounds", "UNKNOWN", e.line, e.col, "cannot translate index")
     if e.left >= 0 and e.left < len(prog.exprs):
         le = prog.exprs[e.left]
         if le.kind == "list":
@@ -704,7 +1014,7 @@ def check_index_vc(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
                 c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
                 goal = smt.mk_and2(mut ctx.ar, c0, c1)
                 return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
-            return 0
+            return record_vc(mut ctx, "index_bounds", "UNKNOWN", e.line, e.col, "cannot translate literal index")
     _ = check_expr_vcs(prog, mut ctx, env, e.right, fuel - 1)
     if cname != "" and (cname in env.map_vars or not (cname in env.list_lens)):
         vm = ver_name(env, cname)
@@ -728,7 +1038,7 @@ def check_index_vc(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
             c1 = smt.mk_lt(mut ctx.ar, ir.term, lt)
             goal = smt.mk_and2(mut ctx.ar, c0, c1)
             return prove_goal(mut ctx, env, goal, "index_bounds", e.line, e.col)
-    return 0
+    return record_vc(mut ctx, "index_bounds", "UNKNOWN", e.line, e.col, "cannot establish index bounds")
 
 def find_call_arg(prog: ast.ProgramArena, items_start: int, nargs: int[0..256], param_name: str, param_idx: int) -> int:
     arg_eid = -1
@@ -744,15 +1054,122 @@ def find_call_arg(prog: ast.ProgramArena, items_start: int, nargs: int[0..256], 
         aj = aj + 1
     return arg_eid
 
-def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, fname: str, di: int, nargs: int[0..256], fuel: SparkFuel) -> int:
+def payload_range(prog: ast.ProgramArena, ctx: SparkCtx, tid: int, tag: str) -> RangeInfo:
+    if tid >= 0 and tid < len(prog.types):
+        ty = prog.types[tid]
+        valid = (ty.name == "Result" and ty.args_len == 2 and (tag == "Ok" or tag == "Err")) or (ty.name == "Option" and ty.args_len == 1 and tag == "Some")
+        if valid:
+            arg = safe_off(ty.args_start, 0)
+            if tag == "Err":
+                arg = safe_off(ty.args_start, 1)
+            if arg >= 0 and arg < len(prog.type_ids):
+                return resolve_type_range(prog, ctx, prog.type_ids[arg], 16)
+    return RangeInfo(has_range=False, lo=0, hi=0)
+
+def called_return_type(prog: ast.ProgramArena, ctx: SparkCtx, eid: int) -> int:
+    if eid >= 0 and eid < len(prog.exprs):
+        call = prog.exprs[eid]
+        if call.kind == "call" and call.left >= 0 and call.left < len(prog.exprs):
+            cal = prog.exprs[call.left]
+            if cal.kind == "ident":
+                target = function_index(ctx, cal.op)
+                if target >= 0 and target < len(prog.decls):
+                    return prog.decls[target].ret_type
+    return -1
+
+def payload_of(prog: ast.ProgramArena, ctx: SparkCtx, env: SymEnv, eid: int, tag: str) -> RangeInfo:
+    name = expr_ident_name(prog, eid)
+    if name != "":
+        key = f"!{tag}:{ver_name(env, name)}"
+        if key in env.var_ranges:
+            return env.var_ranges[key]
+    return payload_range(prog, ctx, called_return_type(prog, ctx, eid), tag)
+
+def check_payload(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, tag: str, fuel: SparkFuel) -> int:
+    decreases: fuel
+    bounds = payload_range(prog, ctx, ctx.cur_ret_type, tag)
+    if not bounds.has_range:
+        return 0
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        return record_vc(mut ctx, "payload", "UNKNOWN", 0, 0, "cannot inspect result payload")
+    e = prog.exprs[eid]
+    if e.kind == "none" and tag == "Some":
+        return 0
+    if e.kind == "call" and e.left >= 0 and e.left < len(prog.exprs):
+        cal = prog.exprs[e.left]
+        if cal.kind == "ident":
+            if (tag == "Ok" and cal.op == "Err") or (tag == "Err" and cal.op == "Ok"):
+                return 0
+            if cal.op == tag and e.items_len == 1 and e.items_start >= 0 and e.items_start < len(prog.call_args):
+                arg = prog.call_args[e.items_start].val
+                value = eval_int_term(prog, mut ctx, env, arg, False, False, fuel - 1)
+                if value.ok:
+                    return prove_range(mut ctx, env, value.term, bounds.lo, bounds.hi, "payload", e.line, e.col)
+    src = payload_of(prog, ctx, env, eid, tag)
+    if src.has_range and src.lo >= bounds.lo and src.hi <= bounds.hi:
+        return 0
+    return record_vc(mut ctx, "payload", "UNKNOWN", e.line, e.col, "cannot establish result payload bounds")
+
+def element_range(prog: ast.ProgramArena, ctx: SparkCtx, tid: int) -> RangeInfo:
+    if tid >= 0 and tid < len(prog.types):
+        t = prog.types[tid]
+        if t.name == "list" and t.args_len == 1 and t.args_start >= 0 and t.args_start < len(prog.type_ids):
+            return resolve_type_range(prog, ctx, prog.type_ids[t.args_start], 16)
+    return RangeInfo(has_range=False, lo=0, hi=0)
+
+def check_elements(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, r: RangeInfo, fuel: SparkFuel) -> int:
+    decreases: fuel
+    if not r.has_range:
+        return 0
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+        return record_vc(mut ctx, "elements", "UNKNOWN", 0, 0, "cannot resolve element range")
+    e = prog.exprs[eid]
+    if e.kind == "list":
+        if e.items_len > 10_000:
+            return record_vc(mut ctx, "elements", "UNKNOWN", e.line, e.col, "list traversal exhausted")
+        for i in 0..e.items_len:
+            idx = safe_off(e.items_start, i)
+            if idx >= 0 and idx < len(prog.expr_ids):
+                item = eval_int_term(prog, mut ctx, env, prog.expr_ids[idx], False, False, fuel - 1)
+                if item.ok:
+                    _ = prove_range(mut ctx, env, item.term, r.lo, r.hi, "element_range", e.line, e.col)
+                else:
+                    _ = record_vc(mut ctx, "element_range", "UNKNOWN", e.line, e.col, "cannot bound list element")
+        return 0
+    key = f"!elem:{expr_ident_name(prog, eid)}"
+    if key in env.var_ranges:
+        src = env.var_ranges[key]
+        if src.lo >= r.lo and src.hi <= r.hi:
+            return 0
+    if e.kind == "call" and e.left >= 0 and e.left < len(prog.exprs):
+        cal = prog.exprs[e.left]
+        if cal.kind == "field" and cal.op == "append" and e.items_start >= 0 and e.items_start < len(prog.call_args):
+            arg = prog.call_args[e.items_start].val
+            _ = check_elements(prog, mut ctx, env, cal.left, r, fuel - 1)
+            item = eval_int_term(prog, mut ctx, env, arg, False, False, fuel - 1)
+            if item.ok:
+                return prove_range(mut ctx, env, item.term, r.lo, r.hi, "element_range", e.line, e.col)
+        if cal.kind == "ident":
+            di = function_index(ctx, cal.op)
+            if di >= 0 and di < len(prog.decls):
+                ret = element_range(prog, ctx, prog.decls[di].ret_type)
+                if ret.has_range and ret.lo >= r.lo and ret.hi <= r.hi:
+                    return 0
+    return record_vc(mut ctx, "elements", "UNKNOWN", e.line, e.col, "list element range not established")
+
+def actual_arg(prog: ast.ProgramArena, start: int, nargs: int[0..256], name: str, pos: int[0..256], piped: int) -> int:
+    if piped < 0:
+        return find_call_arg(prog, start, nargs, name, pos)
+    if pos == 0:
+        return piped
+    return find_call_arg(prog, start, nargs, name, pos - 1)
+
+def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, fname: str, di: int, nargs: int[0..256], piped: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or di < 0 or di >= len(prog.decls):
-        return 0
+        return record_vc(mut ctx, "constructor", "UNKNOWN", e.line, e.col, "cannot traverse constructor")
     ed = prog.decls[di]
-    cenv_ints: map[str, smt.LinearTerm] = {}
-    for k in env.int_terms.keys():
-        if k in env.int_terms:
-            cenv_ints[k] = smt.term_clone(env.int_terms[k])
+    cenv = new_sym_env()
     nf = ed.fields_len
     if nf < 0:
         nf = 0
@@ -765,31 +1182,26 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
         fidx = safe_off(ed.fields_start, fi)
         if fidx >= 0 and fidx < len(prog.fields):
             fn = prog.fields[fidx]
-            arg_eid = find_call_arg(prog, e.items_start, nargs, fn.name, fi)
+            arg_eid = actual_arg(prog, e.items_start, nargs, fn.name, fi, piped)
             if arg_eid >= 0:
                 ar_t = eval_int_term(prog, mut ctx, env, arg_eid, False, False, fuel - 1)
+                ri = resolve_type_range(prog, ctx, fn.type_id, 16)
                 if ar_t.ok:
-                    cenv_ints[fn.name] = ar_t.term
-                    ri = resolve_type_range(prog, ctx, fn.type_id, 16)
+                    cenv.int_terms[fn.name] = ar_t.term
                     if ri.has_range:
                         _ = prove_range(mut ctx, env, ar_t.term, ri.lo, ri.hi, f"field_range_{fn.name}", e.line, e.col)
+                elif ri.has_range:
+                    _ = record_vc(mut ctx, "field_range", "UNKNOWN", e.line, e.col, "cannot translate bounded field")
+                if is_list_type(prog, ctx, fn.type_id):
+                    elements = element_range(prog, ctx, fn.type_id)
+                    _ = check_elements(prog, mut ctx, env, arg_eid, elements, fuel - 1)
+                    length = value_length(prog, mut ctx, env, arg_eid)
+                    cenv.list_lens[fn.name] = length
+                    capacity = list_capacity(prog, ctx, fn.type_id, 16)
+                    if capacity >= 0:
+                        _ = prove_range(mut ctx, env, length, 0, capacity, f"field_cap_{fn.name}", e.line, e.col)
         fi = fi + 1
-    cenv = SymEnv(
-        int_terms=cenv_ints,
-        bool_terms=clone_bool_slot_map(env.bool_terms),
-        list_lens=clone_term_map(env.list_lens),
-        entity_types=clone_str_map(env.entity_types),
-        map_vars=clone_bool_map(env.map_vars),
-        map_keys=clone_bool_map(env.map_keys),
-        vers=clone_ver_map(env.vers),
-        ver_alias=clone_str_map(env.ver_alias),
-        var_ranges=clone_range_map(env.var_ranges),
-        path_conds=clone_pc_list(env.path_conds),
-        old_ints=clone_term_map(env.old_ints),
-        old_bools=clone_bool_slot_map(env.old_bools),
-        old_lens=clone_term_map(env.old_lens),
-        returned=False
-    )
+    cenv.path_conds = clone_pc_list(env.path_conds)
     ni = ed.req_len
     if ni < 0:
         ni = 0
@@ -805,13 +1217,15 @@ def check_entity_ctor_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv
             br = eval_bool_expr(prog, mut ctx, cenv, inv_id, False, False, fuel - 1)
             if br.ok:
                 _ = prove_goal(mut ctx, cenv, br.expr_id, f"entity_invariant_{fname}_{ii}", e.line, e.col)
+            else:
+                _ = record_vc(mut ctx, "entity_invariant", "UNKNOWN", e.line, e.col, "cannot translate invariant")
         ii = ii + 1
     return 0
 
-def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, fname: str, di: int, nargs: int[0..256], fuel: SparkFuel) -> int:
+def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, fname: str, di: int, nargs: int[0..256], piped: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or di < 0 or di >= len(prog.decls):
-        return 0
+        return record_vc(mut ctx, "call", "UNKNOWN", e.line, e.col, "cannot traverse function")
     fd = prog.decls[di]
     cenv_ints: map[str, smt.LinearTerm] = {}
     for k in env.int_terms.keys():
@@ -834,14 +1248,16 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
         pidx = safe_off(fd.params_start, pi)
         if pidx >= 0 and pidx < len(prog.params):
             pn = prog.params[pidx]
-            arg_eid = find_call_arg(prog, e.items_start, nargs, pn.name, pi)
+            arg_eid = actual_arg(prog, e.items_start, nargs, pn.name, pi, piped)
             if arg_eid >= 0:
                 ar_t = eval_int_term(prog, mut ctx, env, arg_eid, False, False, fuel - 1)
+                ri = resolve_type_range(prog, ctx, pn.type_id, 16)
                 if ar_t.ok:
                     cenv_ints[pn.name] = ar_t.term
-                    ri = resolve_type_range(prog, ctx, pn.type_id, 16)
                     if ri.has_range:
                         _ = prove_range(mut ctx, env, ar_t.term, ri.lo, ri.hi, f"call_arg_{fname}_{pn.name}", e.line, e.col)
+                elif ri.has_range:
+                    _ = record_vc(mut ctx, "call_arg", "UNKNOWN", e.line, e.col, "cannot translate bounded argument")
                 aname = expr_ident_name(prog, arg_eid)
                 if aname != "":
                     cenv_alias[pn.name] = ver_name(env, aname)
@@ -849,6 +1265,14 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
                         cenv_lens[pn.name] = env.list_lens[aname]
                 else:
                     cenv_alias[pn.name] = f"#arg_{pi}"
+                if is_list_type(prog, ctx, pn.type_id) or sema.norm_handle_name(resolve_type_name(prog, ctx, pn.type_id, 16)) == "ByteView":
+                    elements = element_range(prog, ctx, pn.type_id)
+                    _ = check_elements(prog, mut ctx, env, arg_eid, elements, fuel - 1)
+                    length = value_length(prog, mut ctx, env, arg_eid)
+                    cenv_lens[pn.name] = length
+                    capacity = list_capacity(prog, ctx, pn.type_id, 16)
+                    if capacity >= 0:
+                        _ = prove_range(mut ctx, env, length, 0, capacity, f"call_cap_{fname}_{pn.name}", e.line, e.col)
         pi = pi + 1
     cenv = SymEnv(
         int_terms=cenv_ints,
@@ -881,6 +1305,8 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
             br = eval_bool_expr(prog, mut ctx, cenv, req_eid, False, False, fuel - 1)
             if br.ok:
                 _ = prove_goal(mut ctx, cenv, br.expr_id, f"call_requires_{fname}_{ri2}", e.line, e.col)
+            else:
+                _ = record_vc(mut ctx, "call_requires", "UNKNOWN", e.line, e.col, "cannot translate precondition")
         ri2 = ri2 + 1
     if fname == ctx.cur_func and ctx.has_cur_dec and ctx.cur_dec_id >= 0:
         dec_id = ctx.cur_dec_id
@@ -891,6 +1317,8 @@ def check_func_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, 
             _ = prove_goal(mut ctx, cenv, g_nn, "rec_decreases_nonneg", e.line, e.col)
             g_lt = smt.mk_lt(mut ctx.ar, rec_dec.term, dec_entry)
             _ = prove_goal(mut ctx, cenv, g_lt, "rec_decreases_step", e.line, e.col)
+        else:
+            _ = record_vc(mut ctx, "rec_decreases_step", "UNKNOWN", e.line, e.col, "cannot translate recursive measure")
     return 0
 
 def check_std_bound(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: ast.ExprNode, nargs: int[0..256], name: str, pos: int, lo: int, hi: int, fuel: SparkFuel) -> int:
@@ -903,16 +1331,21 @@ def check_std_bound(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, e: a
         return record_vc(mut ctx, name + "_bounds", "UNKNOWN", e.line, e.col, "unknown argument range")
     return prove_range(mut ctx, env, tr.term, lo, hi, name + "_bounds", e.line, e.col)
 
-def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, piped: int[0..1], fuel: SparkFuel) -> int:
+def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, input_id: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
-        return 0
+        return record_vc(mut ctx, "call", "UNKNOWN", 0, 0, "cannot traverse call")
     e = prog.exprs[eid]
+    piped: int[0..1] = 0
+    if input_id >= 0:
+        piped = 1
+        if e.kind == "ident" or e.kind == "field":
+            e = ast.ExprNode(kind="call", op="", int_val=0, bool_val=False, left=eid, right=-1, items_start=0, items_len=0, targs_start=0, targs_len=0, line=e.line, col=e.col)
     nargs = e.items_len
     if nargs < 0:
         nargs = 0
     if nargs > 256:
-        nargs = 256
+        return record_vc(mut ctx, "call", "UNKNOWN", e.line, e.col, "argument budget exhausted")
     ai: int[0..256] = 0
     while ai < nargs:
         invariant: ai >= 0 and ai <= nargs
@@ -946,19 +1379,21 @@ def check_call_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
     fname = cal.op
     if fname in ctx.entities:
         di = ctx.entities[fname].idx
-        return check_entity_ctor_vcs(prog, mut ctx, env, e, fname, di, nargs, fuel - 1)
+        return check_entity_ctor_vcs(prog, mut ctx, env, e, fname, di, nargs, input_id, fuel - 1)
     if fname in ctx.funcs:
         di = ctx.funcs[fname].idx
-        return check_func_call_vcs(prog, mut ctx, env, e, fname, di, nargs, fuel - 1)
+        return check_func_call_vcs(prog, mut ctx, env, e, fname, di, nargs, input_id, fuel - 1)
     return 0
 
 def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: int, fuel: SparkFuel) -> int:
     decreases: fuel
-    if fuel == 0 or eid < 0 or eid >= len(prog.exprs):
+    if fuel == 0:
+        return record_vc(mut ctx, "expr", "UNKNOWN", 0, 0, "expression traversal exhausted")
+    if eid < 0 or eid >= len(prog.exprs):
         return 0
     e = prog.exprs[eid]
     if e.kind == "binary":
-        if e.op == "+" or e.op == "-" or e.op == "*" or e.op == "/" or e.op == "%":
+        if e.op == "+" or e.op == "-" or e.op == "*" or e.op == "/" or e.op == "%" or e.op == "<<" or e.op == ">>":
             _ = eval_int_term(prog, mut ctx, env, eid, False, True, fuel - 1)
             return 0
         if e.op == "and" or e.op == "or" or e.op == "<" or e.op == "<=" or e.op == ">" or e.op == ">=" or e.op == "==" or e.op == "!=":
@@ -967,7 +1402,10 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
         _ = check_expr_vcs(prog, mut ctx, env, e.right, fuel - 1)
         return 0
-    if e.kind == "try" or e.kind == "field":
+    if e.kind == "try":
+        _ = check_payload(prog, mut ctx, env, e.left, "Err", fuel - 1)
+        return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
+    if e.kind == "field":
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "unary":
         if e.op == "-":
@@ -980,13 +1418,9 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         return 0
     if e.kind == "pipe":
         _ = check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
-        if e.right >= 0 and e.right < len(prog.exprs):
-            rhs = prog.exprs[e.right]
-            if rhs.kind == "call" and rhs.left >= 0 and rhs.left < len(prog.exprs) and prog.exprs[rhs.left].kind == "field":
-                return check_call_vcs(prog, mut ctx, env, e.right, 1, fuel - 1)
-        return 0
+        return check_call_vcs(prog, mut ctx, env, e.right, e.left, fuel - 1)
     if e.kind == "call":
-        _ = check_call_vcs(prog, mut ctx, env, eid, 0, fuel - 1)
+        _ = check_call_vcs(prog, mut ctx, env, eid, -1, fuel - 1)
         return 0
     if e.kind == "list" or e.kind == "map" or e.kind == "fstr":
         nl = e.items_len
@@ -1106,6 +1540,9 @@ def collect_assigned(prog: ast.ProgramArena, start: int, count: int, mut acc: ma
                         acc[f"{base}.{st.name}"] = True
                     _ = collect_mut_args_expr(prog, st.expr2, mut acc, fuel - 1)
                 elif st.kind == "index_assign":
+                    base = expr_ident_name(prog, st.expr1)
+                    if base != "":
+                        acc[f"!index:{base}"] = True
                     _ = collect_mut_args_expr(prog, st.expr2, mut acc, fuel - 1)
                     _ = collect_mut_args_expr(prog, st.expr3, mut acc, fuel - 1)
                 elif st.kind == "if":
@@ -1173,6 +1610,9 @@ def str_suffix(s: str, start: int[0..1_000_000]) -> str:
     return out
 
 def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> int:
+    for m in env.map_vars.keys():
+        if f"!index:{m}" in vars_map:
+            _ = bump_ver(mut env, m)
     for vn in vars_map.keys():
         _ = bump_ver(mut env, vn)
         if vn in env.int_terms:
@@ -1195,7 +1635,7 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
             fv = fresh_var(mut ctx, f"len_{vn}")
             lt = smt.term_var(fv)
             env.list_lens[vn] = lt
-            c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
+            c_ge = mk_range_cond(mut ctx, lt, 0, 9223372036854775807)
             _ = add_path_cond(mut env, c_ge)
         pfx = f"{vn}."
         for k in env.int_terms.keys():
@@ -1224,7 +1664,7 @@ def havoc_vars(mut ctx: SparkCtx, mut env: SymEnv, vars_map: map[str, bool]) -> 
                 fv = fresh_var(mut ctx, f"len_{k}")
                 lt = smt.term_var(fv)
                 env.list_lens[k] = lt
-                c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
+                c_ge = mk_range_cond(mut ctx, lt, 0, 9223372036854775807)
                 _ = add_path_cond(mut env, c_ge)
         for k in env.map_vars.keys():
             if str_starts_with(k, pfx):
@@ -1269,11 +1709,152 @@ def apply_direct_map_delete(prog: ast.ProgramArena, mut env: SymEnv, eid: int) -
             env.map_keys[f"{new_vm}[{suf}"] = True
     return True
 
-def havoc_mut_calls_in_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, eid: int, fuel: SparkFuel) -> int:
-    muts: map[str, bool] = {}
-    _ = collect_mut_args_expr(prog, eid, mut muts, fuel)
-    _ = havoc_vars(mut ctx, mut env, muts)
+def entity_index(ctx: SparkCtx, env: SymEnv, name: str) -> int:
+    if name in env.entity_types:
+        ty = env.entity_types[name]
+        if ty in ctx.entities:
+            return ctx.entities[ty].idx
+    return -1
+
+def entity_invariants(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, name: str, di: int, fuel: SparkFuel) -> list[int]:
+    decreases: fuel
+    ids: list[int] = []
+    if di < 0 or di >= len(prog.decls):
+        return ids
+    ed = prog.decls[di]
+    if ed.req_len == 0:
+        return ids
+    if fuel == 0 or ed.req_len > 64 or ed.fields_len > 256:
+        _ = record_vc(mut ctx, "entity_budget", "UNKNOWN", ed.line, ed.col, "entity traversal exhausted")
+        return ids
+    fields = new_sym_env()
+    for i in 0..ed.fields_len:
+        fi = safe_off(ed.fields_start, i)
+        if fi >= 0 and fi < len(prog.fields):
+            member = prog.fields[fi].name
+            key = f"{name}.{member}"
+            if key in env.int_terms:
+                fields.int_terms[member] = env.int_terms[key]
+            if key in env.list_lens:
+                fields.list_lens[member] = env.list_lens[key]
+    for i in 0..ed.req_len:
+        idx = safe_off(ed.req_start, i)
+        if idx >= 0 and idx < len(prog.expr_ids):
+            inv = eval_bool_expr(prog, mut ctx, fields, prog.expr_ids[idx], False, False, fuel - 1)
+            if inv.ok:
+                ids = ids.append(inv.expr_id)
+            else:
+                _ = record_vc(mut ctx, "entity_invariant", "UNKNOWN", ed.line, ed.col, "cannot translate invariant")
+    return ids
+
+def check_mut_exit(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, line: int, col: int, fuel: SparkFuel) -> int:
+    decreases: fuel
+    if ctx.cur_decl_idx < 0 or ctx.cur_decl_idx >= len(prog.decls) or fuel == 0:
+        return record_vc(mut ctx, "exit", "UNKNOWN", line, col, "cannot check function exit")
+    fd = prog.decls[ctx.cur_decl_idx]
+    if fd.params_len > 256:
+        return record_vc(mut ctx, "parameters", "UNKNOWN", line, col, "parameter traversal exhausted")
+    for i in 0..fd.params_len:
+        pi = safe_off(fd.params_start, i)
+        if pi >= 0 and pi < len(prog.params):
+            p = prog.params[pi]
+            if p.is_mut:
+                di = entity_index(ctx, env, p.name)
+                invs = entity_invariants(prog, mut ctx, env, p.name, di, fuel - 1)
+                for inv in invs:
+                    _ = prove_goal(mut ctx, env, inv, f"exit_invariant_{p.name}", line, col)
     return 0
+
+def havoc_mut_calls_in_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, eid: int, fuel: SparkFuel) -> int:
+    decreases: fuel
+    if fuel == 0:
+        return record_vc(mut ctx, "call_budget", "UNKNOWN", 0, 0, "call traversal exhausted")
+    muts: map[str, bool] = {}
+    _ = collect_mut_args_expr(prog, eid, mut muts, fuel - 1)
+    if len(muts) == 0:
+        return 0
+    before = new_sym_env()
+    for name in muts.keys():
+        di = entity_index(ctx, env, name)
+        if di >= 0 and di < len(prog.decls) and prog.decls[di].req_len > 0:
+            before = clone_env(env)
+    _ = havoc_vars(mut ctx, mut env, muts)
+    for name in muts.keys():
+        di = entity_index(ctx, env, name)
+        if di >= 0 and di < len(prog.decls) and prog.decls[di].req_len > 0:
+            invs = entity_invariants(prog, mut ctx, env, name, di, fuel - 1)
+            for inv in invs:
+                _ = add_path_cond(mut env, inv)
+            contract = mut_contract(prog, mut ctx, env, before, name, di, eid, fuel - 1)
+            if contract >= 0:
+                _ = add_path_cond(mut env, contract)
+    return 0
+
+def mut_contract(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, before: SymEnv, name: str, di: int, eid: int, fuel: SparkFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or eid < 0 or eid >= len(prog.exprs) or di < 0 or di >= len(prog.decls):
+        return -1
+    ed = prog.decls[di]
+    e = prog.exprs[eid]
+    if e.kind != "call" or e.left < 0 or e.left >= len(prog.exprs) or e.items_len < 0 or e.items_len > 256:
+        return -1
+    nargs: int[0..256] = e.items_len
+    cal = prog.exprs[e.left]
+    if cal.kind != "ident":
+        return -1
+    target = function_index(ctx, cal.op)
+    if target < 0 or target >= len(prog.decls):
+        return -1
+    fd = prog.decls[target]
+    if fd.ens_len <= 0 or fd.ens_len > 64 or ed.fields_len > 256 or fd.params_len > 256:
+        return -1
+    ne: int[1..64] = fd.ens_len
+    nf = ed.fields_len
+    if nf < 0 or nf > 256:
+        return -1
+    post = new_sym_env()
+    found = False
+    for i in 0..fd.params_len:
+        idx = safe_off(fd.params_start, i)
+        if idx >= 0 and idx < len(prog.params):
+            p = prog.params[idx]
+            arg = find_call_arg(prog, e.items_start, nargs, p.name, i)
+            if p.is_mut:
+                if expr_ident_name(prog, arg) != name:
+                    return -1
+                found = True
+                for j in 0..nf:
+                    fi = safe_off(ed.fields_start, j)
+                    if fi >= 0 and fi < len(prog.fields):
+                        member = prog.fields[fi].name
+                        src = f"{name}.{member}"
+                        dst = f"{p.name}.{member}"
+                        if src in env.int_terms and src in before.int_terms:
+                            post.int_terms[dst] = env.int_terms[src]
+                            post.old_ints[dst] = before.int_terms[src]
+                        if src in env.list_lens and src in before.list_lens:
+                            post.list_lens[dst] = env.list_lens[src]
+                            post.old_lens[dst] = before.list_lens[src]
+            elif is_int_type(prog, ctx, p.type_id):
+                value = eval_int_term(prog, mut ctx, before, arg, False, False, fuel - 1)
+                if not value.ok:
+                    return -1
+                post.int_terms[p.name] = value.term
+                post.old_ints[p.name] = value.term
+            else:
+                return -1
+    if not found:
+        return -1
+    symbol = fresh_var(mut ctx, "result")
+    post.int_terms["result"] = smt.term_var(symbol)
+    facts: list[int] = []
+    for i in 0..ne:
+        idx = safe_off(fd.ens_start, i)
+        if idx >= 0 and idx < len(prog.expr_ids):
+            fact = eval_bool_expr(prog, mut ctx, post, prog.expr_ids[idx], False, False, fuel - 1)
+            if fact.ok:
+                facts = facts.append(fact.expr_id)
+    return smt.mk_and(mut ctx.ar, facts)
 
 # ---------------------------------------------------------------------------
 # Statement symbolic verification
@@ -1281,11 +1862,11 @@ def havoc_mut_calls_in_expr(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: 
 
 def verify_stmts(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, start: int, count: int, fuel: SparkFuel) -> int:
     decreases: fuel
-    if fuel == 0 or count <= 0:
+    if count == 0:
         return 0
+    if fuel == 0 or count < 0 or count > 10_000:
+        return record_vc(mut ctx, "statement_budget", "UNKNOWN", 0, 0, "invalid or oversized statement block")
     lim = count
-    if lim > 10_000:
-        lim = 10_000
     i: int[0..10_000] = 0
     while i < lim and not env.returned:
         invariant: i >= 0 and i <= lim
@@ -1298,20 +1879,51 @@ def verify_stmts(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sta
         i = i + 1
     return 0
 
+def function_index(ctx: SparkCtx, name: str) -> int:
+    if name in ctx.funcs:
+        return ctx.funcs[name].idx
+    return -1
+
 def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, st: ast.StmtNode, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, "let", "UNKNOWN", st.line, st.col, "assignment traversal exhausted")
     rhs_id = st.expr1
     if rhs_id >= 0 and rhs_id < len(prog.exprs):
         re = prog.exprs[rhs_id]
+        elem_key = f"!elem:{st.name}"
+        declared = element_range(prog, ctx, st.type_id)
+        if declared.has_range:
+            _ = check_elements(prog, mut ctx, env, rhs_id, declared, fuel - 1)
+            env.var_ranges[elem_key] = declared
+        elif elem_key in env.var_ranges:
+            elements = env.var_ranges[elem_key]
+            _ = check_elements(prog, mut ctx, env, rhs_id, elements, fuel - 1)
+        capacity = list_capacity(prog, ctx, st.type_id, 16)
+        cap_key = f"!cap:{st.name}"
+        if capacity >= 0:
+            env.var_ranges[cap_key] = RangeInfo(has_range=True, lo=0, hi=capacity)
+        if cap_key in env.var_ranges:
+            limit = env.var_ranges[cap_key].hi
+            length = value_length(prog, mut ctx, env, rhs_id)
+            _ = prove_range(mut ctx, env, length, 0, limit, "let_cap", st.line, st.col)
         if re.kind == "list":
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
             if st.name != "":
                 _ = bump_ver(mut env, st.name)
                 env.list_lens[st.name] = smt.term_const(re.items_len)
             return 0
-        if re.kind == "map" or (st.type_id >= 0 and is_map_type(prog, ctx, st.type_id)):
+        ty = expr_type(ctx, rhs_id)
+        if str_starts_with(ty, "Result[") or str_starts_with(ty, "Option["):
+            _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+            _ = bump_ver(mut env, st.name)
+            version = ver_name(env, st.name)
+            for tag in ["Ok", "Some", "Err"]:
+                value_range = payload_of(prog, ctx, env, rhs_id, tag)
+                if value_range.has_range:
+                    env.var_ranges[f"!{tag}:{version}"] = value_range
+            return 0
+        if re.kind == "map" or (st.type_id >= 0 and is_map_type(prog, ctx, st.type_id)) or str_starts_with(ty, "map["):
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
             if st.name != "":
                 _ = bump_ver(mut env, st.name)
@@ -1341,17 +1953,43 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
             cal = prog.exprs[re.left]
             if cal.kind == "field" and cal.op == "append":
                 _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
-                bname = expr_ident_name(prog, cal.left)
-                if bname != "" and st.name != "":
+                if st.name != "":
+                    updated = value_length(prog, mut ctx, env, rhs_id)
                     _ = bump_ver(mut env, st.name)
-                    if bname in env.list_lens:
-                        env.list_lens[st.name] = smt.term_add(env.list_lens[bname], smt.term_const(1))
-                    else:
-                        env.list_lens[st.name] = smt.term_add(smt.term_var(f"len({bname})"), smt.term_const(1))
+                    env.list_lens[st.name] = updated
+                return 0
+            if cal.kind == "field" and cal.op == "slice" and sema.norm_handle_name(expr_type(ctx, cal.left)) == "ByteView" and re.items_len == 2:
+                _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+                start = find_call_arg(prog, re.items_start, 2, "start", 0)
+                end = find_call_arg(prog, re.items_start, 2, "end", 1)
+                lo = eval_int_term(prog, mut ctx, env, start, False, False, fuel - 1)
+                hi = eval_int_term(prog, mut ctx, env, end, False, False, fuel - 1)
+                source = measured_length(mut ctx, env, expr_ident_name(prog, cal.left), False)
+                sliced = fresh_bounded(mut ctx, "slice", 0, 9223372036854775807)
+                smaller = smt.mk_le(mut ctx.ar, sliced.term, source.term)
+                _ = add_path_cond(mut env, smaller)
+                if lo.ok and hi.ok:
+                    valid_lo = smt.mk_ge(mut ctx.ar, lo.term, smt.term_const(0))
+                    valid_hi = smt.mk_le(mut ctx.ar, hi.term, source.term)
+                    ordered = smt.mk_le(mut ctx.ar, lo.term, hi.term)
+                    valid = smt.mk_and(mut ctx.ar, [valid_lo, valid_hi, ordered])
+                    exact = smt.mk_eq(mut ctx.ar, sliced.term, smt.term_sub(hi.term, lo.term))
+                    relation = smt.mk_implies(mut ctx.ar, valid, exact)
+                    _ = add_path_cond(mut env, relation)
+                _ = bump_ver(mut env, st.name)
+                env.list_lens[st.name] = sliced.term
                 return 0
         rname = expr_ident_name(prog, rhs_id)
         if st.name != "" and rname != "" and rname in env.list_lens:
             rlen = smt.term_clone(env.list_lens[rname])
+            source_key = f"!elem:{rname}"
+            if source_key in env.var_ranges:
+                src = env.var_ranges[source_key]
+                if elem_key in env.var_ranges:
+                    dst = env.var_ranges[elem_key]
+                    if dst.lo != src.lo or dst.hi != src.hi:
+                        _ = record_vc(mut ctx, "element_alias", "UNKNOWN", st.line, st.col, "aliased lists must agree on element bounds")
+                env.var_ranges[elem_key] = src
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
             _ = bump_ver(mut env, st.name)
             env.list_lens[st.name] = rlen
@@ -1361,21 +1999,29 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
             _ = bump_ver(mut env, st.name)
             env.map_vars[st.name] = True
             return 0
-        if st.name != "" and (st.name in env.list_lens or (st.type_id >= 0 and is_list_type(prog, ctx, st.type_id))):
+        if st.name != "" and (st.name in env.list_lens or (st.type_id >= 0 and is_list_type(prog, ctx, st.type_id)) or str_starts_with(ty, "list[") or ty == "str" or sema.norm_handle_name(ty) == "ByteView"):
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+            length = value_length(prog, mut ctx, env, rhs_id)
             _ = bump_ver(mut env, st.name)
-            fv_l = fresh_var(mut ctx, f"len_{st.name}")
-            lt = smt.term_var(fv_l)
-            env.list_lens[st.name] = lt
-            c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
-            _ = add_path_cond(mut env, c_ge)
+            env.list_lens[st.name] = length
             return 0
         if st.name != "" and st.name in env.map_vars:
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
             _ = bump_ver(mut env, st.name)
             return 0
+        if st.name != "" and ty in ctx.entities:
+            entity_idx = ctx.entities[ty].idx
+            _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
+            _ = bump_ver(mut env, st.name)
+            env.entity_types[st.name] = ty
+            _ = bind_entity_param_fields(prog, mut ctx, mut env, st.name, entity_idx, False)
+            return 0
         tr = eval_int_term(prog, mut ctx, env, rhs_id, False, True, fuel - 1)
         if tr.ok:
+            lhs_name = st.name
+            if lhs_name in env.var_ranges:
+                prev = env.var_ranges[lhs_name]
+                _ = prove_range(mut ctx, env, tr.term, prev.lo, prev.hi, f"assign_range_{st.name}", st.line, st.col)
             if st.type_id >= 0:
                 ri = resolve_type_range(prog, ctx, st.type_id, 16)
                 if ri.has_range:
@@ -1404,7 +2050,7 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
 def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfAcc, body_start: int, bi: int[0..256], fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, "branch", "UNKNOWN", 0, 0, "branch traversal exhausted")
     bidx = safe_off(body_start, bi)
     if bidx >= 0 and bidx < len(prog.if_branches):
         br = prog.if_branches[bidx]
@@ -1416,6 +2062,7 @@ def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfA
         if not then_env.returned:
             acc.all_ret = False
             acc.last_live = then_env
+            acc.exits = acc.exits.append(then_env)
             if acc.live_count < 257:
                 acc.live_count = acc.live_count + 1
         if cb.ok:
@@ -1426,12 +2073,12 @@ def verify_one_if_branch(prog: ast.ProgramArena, mut ctx: SparkCtx, mut acc: IfA
 def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, st: ast.StmtNode, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, "if", "UNKNOWN", st.line, st.col, "branch traversal exhausted")
     nb = st.body_len
     if nb < 0:
         nb = 0
     if nb > 256:
-        nb = 256
+        return record_vc(mut ctx, "if", "UNKNOWN", st.line, st.col, "branch budget exhausted")
     mod_vars: map[str, bool] = {}
     bi0: int[0..256] = 0
     while bi0 < nb:
@@ -1445,7 +2092,7 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
     if st.else_len > 0:
         _ = collect_assigned(prog, st.else_start, st.else_len, mut mod_vars, fuel - 1)
 
-    acc = IfAcc(cur_env=clone_env(env), last_live=clone_env(env), all_ret=True, live_count=0)
+    acc = IfAcc(cur_env=clone_env(env), last_live=clone_env(env), exits=[], all_ret=True, live_count=0)
     bi: int[0..256] = 0
     while bi < nb:
         invariant: bi >= 0 and bi <= nb
@@ -1459,11 +2106,13 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
         if not else_env.returned:
             acc.all_ret = False
             acc.last_live = else_env
+            acc.exits = acc.exits.append(else_env)
             if acc.live_count < 257:
                 acc.live_count = acc.live_count + 1
     else:
         acc.all_ret = False
         acc.last_live = acc.cur_env
+        acc.exits = acc.exits.append(acc.cur_env)
         if acc.live_count < 257:
             acc.live_count = acc.live_count + 1
 
@@ -1486,13 +2135,80 @@ def verify_stmt_if(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, s
         env.old_lens = acc.last_live.old_lens
         env.returned = acc.last_live.returned
         return 0
+    base = len(env.path_conds)
     _ = havoc_vars(mut ctx, mut env, mod_vars)
+    if nb == 1 and st.else_len == 0 and len(acc.exits) == 2:
+        inserted = join_insert(prog, env, acc.exits[0], st.body_start, mod_vars)
+        if inserted != "":
+            env.map_keys[inserted] = True
+    joined = join_exits(mut ctx, env, acc.exits, mod_vars, base)
+    if joined >= 0:
+        _ = add_path_cond(mut env, joined)
     return 0
+
+# On the fall-through edge of `if not (k in m)` the key is present.
+# Keep it only if the other exit has the same key in its final map.
+def join_insert(prog: ast.ProgramArena, env: SymEnv, taken: SymEnv, start: int, changed: map[str, bool]) -> str:
+    if start < 0 or start >= len(prog.if_branches):
+        return ""
+    cid = prog.if_branches[start].cond
+    if cid < 0 or cid >= len(prog.exprs):
+        return ""
+    cond = prog.exprs[cid]
+    if cond.kind != "unary" or cond.op != "not" or cond.left < 0 or cond.left >= len(prog.exprs):
+        return ""
+    test = prog.exprs[cond.left]
+    if test.kind != "binary" or test.op != "in":
+        return ""
+    m = expr_ident_name(prog, test.right)
+    k = expr_key_repr(prog, env, test.left)
+    if m in env.map_vars and f"!index:{m}" in changed and k != "" and k == expr_key_repr(prog, taken, test.left):
+        if f"{ver_name(taken, m)}[{k}]" in taken.map_keys:
+            return f"{ver_name(env, m)}[{k}]"
+    return ""
+
+# A surviving path constrains the fresh value at the join, not the value
+# before the branch. Keep the common prefix outside the disjunction.
+def join_exits(mut ctx: SparkCtx, env: SymEnv, exits: list[SymEnv], changed: map[str, bool], base: int) -> int:
+    choices: list[int] = []
+    useful = False
+    for branch in exits:
+        facts: list[int] = []
+        for key in changed.keys():
+            if key in env.entity_types:
+                for field in env.int_terms.keys():
+                    if str_starts_with(field, f"{key}.") and field in env.int_terms and field in branch.int_terms:
+                        eq = smt.mk_eq(mut ctx.ar, env.int_terms[field], branch.int_terms[field])
+                        facts = facts.append(eq)
+                        useful = True
+                for field in env.list_lens.keys():
+                    if str_starts_with(field, f"{key}.") and field in env.list_lens and field in branch.list_lens:
+                        eq = smt.mk_eq(mut ctx.ar, env.list_lens[field], branch.list_lens[field])
+                        facts = facts.append(eq)
+                        useful = True
+            if key in env.int_terms and key in branch.int_terms:
+                eq = smt.mk_eq(mut ctx.ar, env.int_terms[key], branch.int_terms[key])
+                facts = facts.append(eq)
+                useful = True
+            if key in env.list_lens and key in branch.list_lens:
+                eq = smt.mk_eq(mut ctx.ar, env.list_lens[key], branch.list_lens[key])
+                facts = facts.append(eq)
+                useful = True
+        n = len(branch.path_conds)
+        if base >= 0 and base < n:
+            for i in base..n:
+                if i >= 0 and i < len(branch.path_conds):
+                    facts = facts.append(branch.path_conds[i].id)
+        path = smt.mk_and(mut ctx.ar, facts)
+        choices = choices.append(path)
+    if useful and len(choices) > 0:
+        return smt.mk_or(mut ctx.ar, choices)
+    return -1
 
 def check_while_invs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, else_start: int, ninv: int[0..64], prefix: str, line: int, col: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, prefix, "UNKNOWN", line, col, "invariant traversal exhausted")
     ii: int[0..64] = 0
     while ii < ninv:
         invariant: ii >= 0 and ii <= ninv
@@ -1503,13 +2219,15 @@ def check_while_invs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, els
             ibr = eval_bool_expr(prog, mut ctx, env, inv_eid, False, False, fuel - 1)
             if ibr.ok:
                 _ = prove_goal(mut ctx, env, ibr.expr_id, f"{prefix}_{ii}", line, col)
+            else:
+                _ = record_vc(mut ctx, prefix, "UNKNOWN", line, col, "cannot translate loop invariant")
         ii = ii + 1
     return 0
 
 def assume_while_invs(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, else_start: int, ninv: int[0..64], fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, "loop_invariant", "UNKNOWN", 0, 0, "invariant traversal exhausted")
     ii2: int[0..64] = 0
     while ii2 < ninv:
         invariant: ii2 >= 0 and ii2 <= ninv
@@ -1526,12 +2244,12 @@ def assume_while_invs(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
 def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, st: ast.StmtNode, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0:
-        return 0
+        return record_vc(mut ctx, "while", "UNKNOWN", st.line, st.col, "loop traversal exhausted")
     ninv = st.else_len
     if ninv < 0:
         ninv = 0
     if ninv > 64:
-        ninv = 64
+        return record_vc(mut ctx, "while", "UNKNOWN", st.line, st.col, "invariant budget exhausted")
     _ = check_while_invs(prog, mut ctx, env, st.else_start, ninv, "loop_inv_entry", st.line, st.col, fuel - 1)
 
     mod_vars: map[str, bool] = {}
@@ -1553,6 +2271,8 @@ def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
             dec_before = dr.term
             g_nn = smt.mk_ge(mut ctx.ar, dec_before, smt.term_const(0))
             _ = prove_goal(mut ctx, body_env, g_nn, "loop_decreases_nonneg", st.line, st.col)
+        else:
+            _ = record_vc(mut ctx, "loop_decreases_nonneg", "UNKNOWN", st.line, st.col, "cannot translate loop measure")
 
     _ = verify_stmts(prog, mut ctx, mut body_env, st.body_start, st.body_len, fuel - 1)
 
@@ -1562,6 +2282,8 @@ def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
             if dr2.ok:
                 g_lt = smt.mk_lt(mut ctx.ar, dr2.term, dec_before)
                 _ = prove_goal(mut ctx, body_env, g_lt, "loop_decreases_step", st.line, st.col)
+            else:
+                _ = record_vc(mut ctx, "loop_decreases_step", "UNKNOWN", st.line, st.col, "cannot translate loop measure")
         _ = check_while_invs(prog, mut ctx, body_env, st.else_start, ninv, "loop_inv_step", st.line, st.col, fuel - 1)
 
     if cond_b.ok:
@@ -1572,7 +2294,7 @@ def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
 def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid: int, fuel: SparkFuel) -> int:
     decreases: fuel
     if fuel == 0 or sid < 0 or sid >= len(prog.stmts):
-        return 0
+        return record_vc(mut ctx, "statement", "UNKNOWN", 0, 0, "cannot traverse statement")
     st = prog.stmts[sid]
     if st.kind == "let":
         _ = verify_stmt_let(prog, mut ctx, mut env, st, fuel - 1)
@@ -1588,22 +2310,50 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         base = expr_ident_name(prog, st.expr1)
         if base != "" and st.name != "":
             fn = f"{base}.{st.name}"
+            if fn in env.list_lens:
+                elem_key = f"!elem:{fn}"
+                if elem_key in env.var_ranges:
+                    elements = env.var_ranges[elem_key]
+                    _ = check_elements(prog, mut ctx, env, st.expr2, elements, fuel - 1)
+                length = value_length(prog, mut ctx, env, st.expr2)
+                cap_key = f"!cap:{fn}"
+                if cap_key in env.var_ranges:
+                    limit = env.var_ranges[cap_key].hi
+                    _ = prove_range(mut ctx, env, length, 0, limit, "field_cap", st.line, st.col)
+                _ = bump_ver(mut env, fn)
+                env.list_lens[fn] = length
+                return 0
             _ = bump_ver(mut env, fn)
             tr = eval_int_term(prog, mut ctx, env, st.expr2, False, False, fuel - 1)
             if tr.ok:
                 env.int_terms[fn] = tr.term
+                if fn in env.var_ranges:
+                    bounds = env.var_ranges[fn]
+                    _ = prove_range(mut ctx, env, tr.term, bounds.lo, bounds.hi, f"field_range_{st.name}", st.line, st.col)
+            elif fn in env.var_ranges:
+                _ = record_vc(mut ctx, "field_range", "UNKNOWN", st.line, st.col, "cannot translate field assignment")
         return 0
 
     if st.kind == "index_assign":
         cname = expr_ident_name(prog, st.expr1)
         if cname != "" and cname in env.list_lens:
             lterm = env.list_lens[cname]
+            elem_key = f"!elem:{cname}"
+            if elem_key in env.var_ranges:
+                elements = env.var_ranges[elem_key]
+                item = eval_int_term(prog, mut ctx, env, st.expr3, False, False, fuel - 1)
+                if item.ok:
+                    _ = prove_range(mut ctx, env, item.term, elements.lo, elements.hi, "element_range", st.line, st.col)
+                else:
+                    _ = record_vc(mut ctx, "element_range", "UNKNOWN", st.line, st.col, "cannot bound indexed write")
             ir = eval_int_term(prog, mut ctx, env, st.expr2, False, True, fuel - 1)
             if ir.ok:
                 c0 = smt.mk_ge(mut ctx.ar, ir.term, smt.term_const(0))
                 c1 = smt.mk_lt(mut ctx.ar, ir.term, lterm)
                 g_ib = smt.mk_and2(mut ctx.ar, c0, c1)
                 _ = prove_goal(mut ctx, env, g_ib, "index_bounds", st.line, st.col)
+            else:
+                _ = record_vc(mut ctx, "index_bounds", "UNKNOWN", st.line, st.col, "cannot translate write index")
             _ = check_expr_vcs(prog, mut ctx, env, st.expr3, fuel - 1)
         else:
             _ = check_expr_vcs(prog, mut ctx, env, st.expr2, fuel - 1)
@@ -1653,12 +2403,26 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 _ = prove_nonzero(mut ctx, env, rr.term, "div_zero", st.line, st.col)
                 fv = fresh_var(mut ctx, nm)
                 env.int_terms[nm] = smt.term_var(fv)
+            if nm in env.var_ranges and nm in env.int_terms:
+                prev = env.var_ranges[nm]
+                _ = prove_range(mut ctx, env, env.int_terms[nm], prev.lo, prev.hi, f"compound_range_{nm}", st.line, st.col)
         return 0
 
     if st.kind == "return":
         if st.expr1 >= 0:
+            for tag in ["Ok", "Err", "Some"]:
+                _ = check_payload(prog, mut ctx, env, st.expr1, tag, fuel - 1)
+            capacity = list_capacity(prog, ctx, ctx.cur_ret_type, 16)
+            elements = element_range(prog, ctx, ctx.cur_ret_type)
+            _ = check_elements(prog, mut ctx, env, st.expr1, elements, fuel - 1)
+            if capacity >= 0:
+                length = value_length(prog, mut ctx, env, st.expr1)
+                _ = prove_range(mut ctx, env, length, 0, capacity, "return_cap", st.line, st.col)
             tr = eval_int_term(prog, mut ctx, env, st.expr1, False, True, fuel - 1)
             ret_env = clone_env(env)
+            if is_list_type(prog, ctx, ctx.cur_ret_type) or sema.norm_handle_name(resolve_type_name(prog, ctx, ctx.cur_ret_type, 16)) == "ByteView":
+                length = value_length(prog, mut ctx, env, st.expr1)
+                ret_env.list_lens["result"] = length
             if tr.ok:
                 ret_env.int_terms["result"] = tr.term
                 if ctx.cur_ret_type >= 0:
@@ -1666,6 +2430,9 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                     if ri.has_range:
                         _ = prove_range(mut ctx, env, tr.term, ri.lo, ri.hi, "return_range", st.line, st.col)
             else:
+                ri = resolve_type_range(prog, ctx, ctx.cur_ret_type, 16)
+                if ri.has_range:
+                    _ = record_vc(mut ctx, "return_range", "UNKNOWN", st.line, st.col, "cannot translate bounded return")
                 br = eval_bool_expr(prog, mut ctx, env, st.expr1, False, True, fuel - 1)
                 if br.ok:
                     ret_env.bool_terms["result"] = BoolSlot(id=br.expr_id)
@@ -1688,7 +2455,10 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                         ebr = eval_bool_expr(prog, mut ctx, ret_env, ens_eid, False, False, fuel - 1)
                         if ebr.ok:
                             _ = prove_goal(mut ctx, ret_env, ebr.expr_id, f"ensures_{ei}", st.line, st.col)
+                        else:
+                            _ = record_vc(mut ctx, "ensures", "UNKNOWN", st.line, st.col, "cannot translate postcondition")
                     ei = ei + 1
+        _ = check_mut_exit(prog, mut ctx, env, st.line, st.col, fuel - 1)
         env.returned = True
         return 0
 
@@ -1720,6 +2490,11 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 if st.name != "":
                     fv = fresh_var(mut ctx, st.name)
                     body_env.int_terms[st.name] = smt.term_var(fv)
+                    item_type = sema.list_elem_type(expr_type(ctx, st.expr1))
+                    if item_type in ctx.entities:
+                        edi = ctx.entities[item_type].idx
+                        body_env.entity_types[st.name] = item_type
+                        _ = bind_entity_param_fields(prog, mut ctx, mut body_env, st.name, edi, False)
         _ = verify_stmts(prog, mut ctx, mut body_env, st.body_start, st.body_len, fuel - 1)
         return 0
 
@@ -1729,7 +2504,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
         if na < 0:
             na = 0
         if na > 256:
-            na = 256
+            return record_vc(mut ctx, "match", "UNKNOWN", st.line, st.col, "match arm budget exhausted")
         mod_vars: map[str, bool] = {}
         ai0: int[0..256] = 0
         while ai0 < na:
@@ -1740,6 +2515,12 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 arm0 = prog.match_arms[aidx0]
                 _ = collect_assigned(prog, arm0.body_start, arm0.body_len, mut mod_vars, fuel - 1)
             ai0 = ai0 + 1
+        exits: list[SymEnv] = []
+        has_ok = False
+        has_err = False
+        has_some = False
+        has_none = False
+        exhaustive = False
         ai: int[0..256] = 0
         while ai < na:
             invariant: ai >= 0 and ai <= na
@@ -1748,13 +2529,46 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
             if aidx >= 0 and aidx < len(prog.match_arms):
                 arm = prog.match_arms[aidx]
                 aenv = clone_env(env)
+                if arm.guard < 0 and arm.pat >= 0 and arm.pat < len(prog.pats):
+                    pat = prog.pats[arm.pat]
+                    if pat.kind == "wildcard" or pat.kind == "var":
+                        exhaustive = True
+                    if pat.kind == "variant":
+                        simple = pat.fields_len == 0
+                        if pat.fields_len == 1 and pat.fields_start >= 0 and pat.fields_start < len(prog.pat_ids):
+                            inner = prog.pat_ids[pat.fields_start]
+                            if inner >= 0 and inner < len(prog.pats):
+                                sub = prog.pats[inner]
+                                simple = sub.kind == "var" or sub.kind == "wildcard"
+                                if sub.kind == "var":
+                                    bounds = payload_of(prog, ctx, env, st.expr1, pat.name)
+                                    if bounds.has_range:
+                                        val = fresh_bounded(mut ctx, sub.name, bounds.lo, bounds.hi)
+                                        aenv.int_terms[sub.name] = val.term
+                        if simple:
+                            has_ok = has_ok or pat.name == "Ok"
+                            has_err = has_err or pat.name == "Err"
+                            has_some = has_some or pat.name == "Some"
+                            has_none = has_none or pat.name == "None"
                 if arm.guard >= 0:
                     gb = eval_bool_expr(prog, mut ctx, aenv, arm.guard, False, True, fuel - 1)
                     if gb.ok:
                         _ = add_path_cond(mut aenv, gb.expr_id)
                 _ = verify_stmts(prog, mut ctx, mut aenv, arm.body_start, arm.body_len, fuel - 1)
+                if not aenv.returned:
+                    exits = exits.append(aenv)
             ai = ai + 1
+        subject = expr_type(ctx, st.expr1)
+        if not exhaustive and not (has_ok and has_err and str_starts_with(subject, "Result[")) and not (has_some and has_none and str_starts_with(subject, "Option[")):
+            exits = exits.append(clone_env(env))
+        if len(exits) == 0:
+            env.returned = True
+            return 0
+        base = len(env.path_conds)
         _ = havoc_vars(mut ctx, mut env, mod_vars)
+        joined = join_exits(mut ctx, env, exits, mod_vars, base)
+        if joined >= 0:
+            _ = add_path_cond(mut env, joined)
         return 0
 
     if st.kind == "expr":
@@ -1769,7 +2583,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
 # Top-level function & program verification
 # ---------------------------------------------------------------------------
 
-def bind_entity_param_fields(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, pname: str, edi: int) -> int:
+def bind_entity_param_fields(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, pname: str, edi: int, entry: bool) -> int:
     if edi < 0 or edi >= len(prog.decls):
         return 0
     ed = prog.decls[edi]
@@ -1786,24 +2600,44 @@ def bind_entity_param_fields(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env:
         if fidx >= 0 and fidx < len(prog.fields):
             fn = prog.fields[fidx]
             fqn = f"{pname}.{fn.name}"
+            symbol = fqn
+            if not entry:
+                _ = bump_ver(mut env, fqn)
+                symbol = fresh_var(mut ctx, fqn)
             if is_int_type(prog, ctx, fn.type_id):
-                ft = smt.term_var(fqn)
+                ft = smt.term_var(symbol)
                 env.int_terms[fqn] = ft
-                env.old_ints[fqn] = ft
+                if entry:
+                    env.old_ints[fqn] = ft
                 fri = resolve_type_range(prog, ctx, fn.type_id, 16)
                 if fri.has_range:
                     env.var_ranges[fqn] = RangeInfo(has_range=True, lo=fri.lo, hi=fri.hi)
                     frc = mk_range_cond(mut ctx, ft, fri.lo, fri.hi)
                     _ = add_path_cond(mut env, frc)
+                else:
+                    fits = smt.mk_fits_int64(mut ctx.ar, ft)
+                    _ = add_path_cond(mut env, fits)
             elif is_list_type(prog, ctx, fn.type_id):
-                flt = smt.term_var(f"len({fqn})")
+                elements = element_range(prog, ctx, fn.type_id)
+                if elements.has_range:
+                    env.var_ranges[f"!elem:{fqn}"] = elements
+                flt = smt.term_var(f"len({symbol})")
                 env.list_lens[fqn] = flt
-                env.old_lens[fqn] = flt
-                c_ge = smt.mk_ge(mut ctx.ar, flt, smt.term_const(0))
+                if entry:
+                    env.old_lens[fqn] = flt
+                capacity = list_capacity(prog, ctx, fn.type_id, 16)
+                if capacity >= 0:
+                    env.var_ranges[f"!cap:{fqn}"] = RangeInfo(has_range=True, lo=0, hi=capacity)
+                else:
+                    capacity = 9223372036854775807
+                c_ge = mk_range_cond(mut ctx, flt, 0, capacity)
                 _ = add_path_cond(mut env, c_ge)
             elif is_map_type(prog, ctx, fn.type_id):
                 env.map_vars[fqn] = True
         fi = fi + 1
+    invs = entity_invariants(prog, mut ctx, env, pname, edi, 64)
+    for inv in invs:
+        _ = add_path_cond(mut env, inv)
     return 0
 
 def bind_one_param(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, params_start: int, pi: int[0..256]) -> int:
@@ -1826,12 +2660,20 @@ def bind_one_param(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, p
             bv = smt.mk_var(mut ctx.ar, pn.name)
             env.bool_terms[pn.name] = BoolSlot(id=bv)
             env.old_bools[pn.name] = BoolSlot(id=bv)
-        elif is_list_type(prog, ctx, pn.type_id):
+        elif is_list_type(prog, ctx, pn.type_id) or sema.norm_handle_name(resolve_type_name(prog, ctx, pn.type_id, 16)) == "ByteView":
+            elements = element_range(prog, ctx, pn.type_id)
+            if elements.has_range:
+                env.var_ranges[f"!elem:{pn.name}"] = elements
             lt = smt.term_var(f"len({pn.name})")
             env.list_lens[pn.name] = lt
             env.old_lens[pn.name] = lt
             c_ge = smt.mk_ge(mut ctx.ar, lt, smt.term_const(0))
-            c_le = smt.mk_le(mut ctx.ar, lt, smt.term_const(1_000_000_000))
+            capacity = list_capacity(prog, ctx, pn.type_id, 16)
+            if capacity >= 0:
+                env.var_ranges[f"!cap:{pn.name}"] = RangeInfo(has_range=True, lo=0, hi=capacity)
+            else:
+                capacity = 9223372036854775807
+            c_le = smt.mk_le(mut ctx.ar, lt, smt.term_const(capacity))
             _ = add_path_cond(mut env, c_ge)
             _ = add_path_cond(mut env, c_le)
         elif is_map_type(prog, ctx, pn.type_id):
@@ -1841,7 +2683,7 @@ def bind_one_param(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, p
             if tnm in ctx.entities:
                 env.entity_types[pn.name] = tnm
                 edi = ctx.entities[tnm].idx
-                _ = bind_entity_param_fields(prog, mut ctx, mut env, pn.name, edi)
+                _ = bind_entity_param_fields(prog, mut ctx, mut env, pn.name, edi, True)
     return 0
 
 def bind_func_params(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, fd: ast.DeclNode) -> int:
@@ -1862,6 +2704,8 @@ def verify_function(prog: ast.ProgramArena, mut ctx: SparkCtx, decl_idx: int) ->
     if decl_idx < 0 or decl_idx >= len(prog.decls):
         return 0
     fd = prog.decls[decl_idx]
+    ctx.ar = smt.arena_new()
+    ctx.domains = []
     ctx.cur_func = fd.name
     ctx.cur_decl_idx = decl_idx
     ctx.cur_ret_type = fd.ret_type
@@ -1887,6 +2731,8 @@ def verify_function(prog: ast.ProgramArena, mut ctx: SparkCtx, decl_idx: int) ->
             br = eval_bool_expr(prog, mut ctx, env, req_eid, False, False, 64)
             if br.ok:
                 _ = add_path_cond(mut env, br.expr_id)
+            else:
+                _ = record_vc(mut ctx, "requires", "UNKNOWN", fd.line, fd.col, "cannot translate precondition")
         ri2 = ri2 + 1
 
     if nr > 0 and len(env.path_conds) > 0:
@@ -1896,19 +2742,44 @@ def verify_function(prog: ast.ProgramArena, mut ctx: SparkCtx, decl_idx: int) ->
         vres = smt.check_sat(ctx.ar, conj)
         if vres.status == "UNSAT":
             _ = record_vc(mut ctx, "requires_vacuous", "FAILED", fd.line, fd.col, "requires preconditions are unsatisfiable (vacuous)")
+        elif vres.status != "SAT":
+            _ = record_vc(mut ctx, "requires_vacuous", "UNKNOWN", fd.line, fd.col, vres.explain)
 
     if fd.decreases_id >= 0:
         dr = eval_int_term(prog, mut ctx, env, fd.decreases_id, False, False, 64)
         if dr.ok:
             ctx.has_cur_dec = True
             ctx.cur_dec_entry = store_dec_term(dr.term)
+        else:
+            _ = record_vc(mut ctx, "decreases", "UNKNOWN", fd.line, fd.col, "cannot translate function measure")
 
     _ = verify_stmts(prog, mut ctx, mut env, fd.body_start, fd.body_len, 128)
+    if not env.returned:
+        _ = check_mut_exit(prog, mut ctx, env, fd.line, fd.col, 64)
+        if fd.ens_len > 64:
+            return record_vc(mut ctx, "ensures", "UNKNOWN", fd.line, fd.col, "postcondition traversal exhausted")
+        for i in 0..fd.ens_len:
+            idx = safe_off(fd.ens_start, i)
+            if idx >= 0 and idx < len(prog.expr_ids):
+                post = eval_bool_expr(prog, mut ctx, env, prog.expr_ids[idx], False, False, 64)
+                if post.ok:
+                    _ = prove_goal(mut ctx, env, post.expr_id, f"ensures_{i}", fd.line, fd.col)
+                else:
+                    _ = record_vc(mut ctx, "ensures", "UNKNOWN", fd.line, fd.col, "cannot translate postcondition")
     return 0
 
 def verify_program(prog: ast.ProgramArena) -> SparkReport:
+    info = sema.check_program(prog)
+    return verify_typed(prog, info.expr_types)
+
+def verify_typed(prog: ast.ProgramArena, types: list[sema.TypeSlot]) -> SparkReport:
+    names: list[ExprType] = []
+    for slot in types:
+        names = names.append(ExprType(name=slot.ty))
     ctx = SparkCtx(
         ar=smt.arena_new(),
+        expr_types=names,
+        domains=[],
         type_aliases={},
         entities={},
         funcs={},
@@ -1927,6 +2798,7 @@ def verify_program(prog: ast.ProgramArena) -> SparkReport:
     )
     nd = len(prog.decls)
     if nd > 100_000:
+        _ = record_vc(mut ctx, "declaration_budget", "UNKNOWN", 0, 0, "declaration budget exhausted")
         nd = 100_000
     i: int[0..100_000] = 0
     while i < nd:
@@ -1934,6 +2806,9 @@ def verify_program(prog: ast.ProgramArena) -> SparkReport:
         decreases: nd - i
         if i < len(prog.decls):
             d = prog.decls[i]
+            if d.kind == "entity" or d.kind == "def":
+                if d.params_len > 256 or d.fields_len > 256 or d.req_len > 64 or d.ens_len > 64:
+                    _ = record_vc(mut ctx, "declaration", "UNKNOWN", d.line, d.col, "declaration traversal exhausted")
             if d.kind == "type_alias":
                 ctx.type_aliases[d.name] = DeclIdx(idx=i)
             elif d.kind == "import":

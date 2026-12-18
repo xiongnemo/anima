@@ -622,6 +622,14 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     return "any"
 
 def method_return_type(obj_ty: str, mname: str) -> str:
+    if mname == "recv_bytes" and norm_handle_name(obj_ty) == "TcpStream":
+        return "Result[ByteView,str]"
+    if mname == "send_bytes" and norm_handle_name(obj_ty) == "TcpStream":
+        return "Result[int,str]"
+    if mname == "recv_from" and norm_handle_name(obj_ty) == "UdpSocket":
+        return "Result[Datagram,str]"
+    if mname == "send_to" and norm_handle_name(obj_ty) == "UdpSocket":
+        return "Result[int,str]"
     if mname == "read_bytes":
         return "Result[ByteView,FileError]"
     if mname == "write_bytes" or mname == "sync":
@@ -1620,6 +1628,7 @@ def check_call_expr(
             return rty
         if is_checked_stage(nm):
             ty = check_fp_stage(a, mut info, env, ex, nm, arg_tys, piped, fuel - 1)
+            _ = set_expr_type(mut info, cid, "builtin:fp")
             _ = set_expr_type(mut info, eid, ty)
             return ty
         if nm == "zip" or nm == "any" or nm == "all" or nm == "range":

@@ -385,7 +385,7 @@ def make_response_flags(req_flags: U16, aa: bool, rcode: int[0..15]) -> U16:
     base = 32768
     if aa:
         base = 33792
-    return base | opcode_bits | rd | rcode
+    return (base | opcode_bits | rd | rcode) & 0xffff
 
 ## Collect the answer RRs for (qname, qtype) from the zone.
 def lookup_answers(z: Zone, qname: str, qtype: U16) -> list[RR]:
@@ -463,7 +463,7 @@ def handle_dns_packet(z: Zone, pkt: bytes.ByteView) -> Option[bytes.ByteView]:  
     for rr in ans:
         body = body.concat(encode_rr(rr))
     if body.len() > 512:
-        tc_flags: U16 = make_response_flags(hdr.flags, True, 0) | 512
+        tc_flags: U16 = (make_response_flags(hdr.flags, True, 0) | 512) & 0xffff
         return Some(encode_header(hdr.id, tc_flags, 1, 0, 0, 0).concat(q_wire))
     return Some(body)
 

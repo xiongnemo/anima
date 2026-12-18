@@ -150,6 +150,14 @@ def run_smt_suite() -> int:
     f13 = smt.mk_and2(mut ar13, c13a, c13b)
     _ = run_smt_case("max_int64_negate_unsat", ar13, f13)
 
+    ar14 = smt.arena_new()
+    x14 = smt.term_var("x")
+    fits = smt.mk_fits_int64(mut ar14, x14)
+    above_min = smt.mk_ge(mut ar14, x14, smt.term_const(-9223372036854775807))
+    at_min = smt.mk_not(mut ar14, above_min)
+    f14 = smt.mk_and2(mut ar14, fits, at_min)
+    _ = run_smt_case("min_int64_sat", ar14, f14)
+
     return 0
 
 def run_spark_file(path: str) -> int:

@@ -205,7 +205,7 @@ def next_sig_pipe_indent(src: bytes.ByteView, lines: list[LineInfo], from_idx: i
         invariant: idx >= 0 and idx <= total
         decreases: total - idx
         li = lines[idx]
-        if li.end <= src.len():
+        if li.start <= li.end and li.end <= src.len():
             if not is_blank_or_comment(src, li.start, li.end):
                 pos = li.start
                 ind: int[0..1_000_000] = 0
@@ -443,7 +443,7 @@ def lex_multiline_string(
         li = lines[l_idx]
         lo = li.start
         hi = li.end
-        if hi > src.len():
+        if lo > hi or hi > src.len():
             return Err(f"{start_line_no}:{start_token_col}: invalid line bounds")
         i = lo
         if l_idx == start_line_idx:
@@ -764,7 +764,11 @@ def lex_line_tokens(
     # Bound total line jumps + character advances across multiline strings.
     budget = src.len() + 1
     while i < cur_hi and budget > 0:
-        invariant: cur_lo >= 0 and cur_lo <= i and i <= cur_hi and cur_hi <= src.len() and cur_hi <= 10_000_000 and cur_line_no >= 1 and cur_line_no <= 1_000_000 and bracket_depth >= 0 and bracket_depth <= 10_000 and cur_line_idx >= start_line_idx and budget >= 0
+        invariant: cur_lo >= 0 and cur_lo <= i
+        invariant: i <= cur_hi and cur_hi <= src.len() and cur_hi <= 10_000_000
+        invariant: cur_line_no >= 1 and cur_line_no <= 1_000_000
+        invariant: bracket_depth >= 0 and bracket_depth <= 10_000
+        invariant: cur_line_idx >= start_line_idx and budget >= 0
         decreases: budget
         budget = budget - 1
         ch = src.read_u8(i)
@@ -814,6 +818,8 @@ def lex_line_tokens(
                     i = ms.next_i
                     handled_ml = True
             if not handled_ml:
+                if i >= cur_hi:
+                    return Err("lexer progress error")
                 res = lex_one_token(src, cur_lo, cur_hi, i, cur_line_no, col)?
                 if res.bracket_delta == 1:
                     if bracket_depth >= 9_999:
@@ -862,7 +868,7 @@ def lex_source(src_text: str) -> Result[list[Token], str]:
         line_no = li.line_no
         lo = li.start
         hi = li.end
-        if hi <= src.len():
+        if lo <= hi and hi <= src.len():
             if not is_blank_or_comment(src, lo, hi):
                 isc = scan_indent(src, lo, hi)?
                 if isc.mixed:

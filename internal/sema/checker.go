@@ -32,6 +32,7 @@ func Check(prog *ast.Program) (*ProgramInfo, error) {
 			ExprTypes:         map[ast.Expr]Type{},
 			LiteralTargets:    map[ast.Expr]Type{},
 			LetRanges:         map[*ast.LetAssignStmt]*IntType{},
+			LetCaps:           map[*ast.LetAssignStmt]int64{},
 			TimeoutArgs:       map[*ast.CallExpr]ast.Expr{},
 			ArgRanges:         map[*ast.CallExpr][]ArgRange{},
 			SyntheticLenCalls: map[*ast.CallExpr]bool{},
@@ -688,6 +689,9 @@ func (c *checker) checkProgram() error {
 				et.Invariants = node.Invariants
 			}
 		case *ast.FuncDecl:
+			if len(node.TypeParams) != 0 {
+				return fmt.Errorf("%s: generic functions are not supported", node.Span)
+			}
 			var params []FuncParamInfo
 			for _, p := range node.Params {
 				pt, err := c.resolveTypeExpr(p.Type)
@@ -1315,6 +1319,9 @@ func (c *checker) checkStmt(stmt ast.Stmt, sc *scope) error {
 					c.info.LetRanges[s] = rng
 				}
 			}
+		}
+		if list, ok := valTy.(*ListType); ok && list.HasCap {
+			c.info.LetCaps[s] = list.Cap
 		}
 		// `_` is where a future is left to its pool: it takes one of any
 		// type, so what its future gives has none. Nothing is written

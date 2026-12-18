@@ -279,6 +279,7 @@ def main() -&gt; int:
         <h2>Functions and contracts</h2>
         <p>A signature defines the interface. Contracts state what callers must establish and what the implementation must deliver.</p>
         <h3 id="declarations">Functions and procedures</h3>
+        <p>Function declarations do not yet accept type parameters. Both compilers reject <code>def identity[T](x: T) -&gt; T:</code>. Parameters and results can still use concrete types such as <code>list[int]</code> and <code>Result[int, str]</code>.</p>
         <pre data-no-code-actions><code>function = "def" name "(" [ parameters ] ")" [ "-&gt;" type ] ":" block
 parameters = parameter { "," parameter } [ "," ]
 parameter = [ "mut" | "own" ] name ":" type</code></pre>

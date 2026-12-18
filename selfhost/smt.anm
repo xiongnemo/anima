@@ -492,56 +492,30 @@ def atom_can_flip_pos(a: LinearAtom) -> bool:
     return map_get_int(a.coeffs, ks[0]) > 0
 
 def atom_eval(a: LinearAtom, model: map[str, int]) -> bool:
-    sum_v = 0
-    has_half = False
-    half_c = 0
+    # Accumulate bound - lhs in base 2^62. In particular an overflowing
+    # partial sum cannot decide the sign before the remaining terms.
+    unit = 4611686018427387904
+    high = a.bound / unit
+    low = a.bound % unit
     for k in a.coeffs.keys():
         c = map_get_int(a.coeffs, k)
         if c != 0:
+            mv = map_get_int(model, k)
             if k == "#int64_half":
-                has_half = True
-                half_c = c
-            else:
-                mv = map_get_int(model, k)
-                p = mul_checked(c, mv)
-                if not p.ok:
-                    return False
-                s = add_checked(sum_v, p.val)
-                if not s.ok:
-                    return p.val < 0
-                sum_v = s.val
-    if has_half:
-        hv = -4611686018427387904
-        if "#int64_half" in model:
-            hv = map_get_int(model, "#int64_half")
-        if half_c == 2:
-            s1 = add_checked(sum_v, hv)
-            if not s1.ok:
-                return hv < 0
-            s2 = add_checked(s1.val, hv)
-            if not s2.ok:
-                return hv < 0
-            sum_v = s2.val
-        elif half_c == -2:
-            if hv < -9223372036854775807:
+                mv = -4611686018427387904
+            ph = mul_checked(c, mv / unit)
+            pl = mul_checked(c, mv % unit)
+            if not ph.ok or not pl.ok:
                 return False
-            nhv = 0 - hv
-            s1 = add_checked(sum_v, nhv)
-            if not s1.ok:
-                return nhv < 0
-            s2 = add_checked(s1.val, nhv)
-            if not s2.ok:
-                return nhv < 0
-            sum_v = s2.val
-        else:
-            p = mul_checked(half_c, hv)
-            if not p.ok:
+            h = sub_checked(high, ph.val)
+            h2 = sub_checked(h.val, pl.val / unit)
+            l = sub_checked(low, pl.val % unit)
+            carried = add_checked(h2.val, l.val / unit)
+            if not (h.ok and h2.ok and l.ok and carried.ok):
                 return False
-            s = add_checked(sum_v, p.val)
-            if not s.ok:
-                return p.val < 0
-            sum_v = s.val
-    return sum_v <= a.bound
+            high = carried.val
+            low = l.val % unit
+    return high > 0 or (high == 0 and low >= 0)
 
 def store_atom(a: LinearAtom) -> StoredAtom:
     ps: list[CoeffPair] = []
@@ -636,6 +610,9 @@ def mk_unknown_atom(mut ar: ExprArena) -> int:
 
 def mk_atom(mut ar: ExprArena, a: LinearAtom) -> int:
     na = atom_normalized(a)
+    for key in na.coeffs.keys():
+        if map_get_int(na.coeffs, key) < -9223372036854775807:
+            return mk_unknown_atom(mut ar)
     if len(na.coeffs) == 0:
         return mk_const(mut ar, na.bound >= 0)
     sa = store_atom(na)
@@ -723,6 +700,12 @@ def mk_less(mut ar: ExprArena, a: LinearTerm, b: LinearTerm, strict: bool) -> in
         return mk_unknown_atom(mut ar)
     bound = bd.val
     if strict:
+        if bound == -9223372036854775807 and not ("#int64_half" in diff.coeffs):
+            exact: map[str, int] = {}
+            for k in diff.coeffs.keys():
+                exact[k] = map_get_int(diff.coeffs, k)
+            exact["#int64_half"] = -2
+            return mk_atom(mut ar, LinearAtom(coeffs=exact, bound=0))
         bd2 = sub_checked(bound, 1)
         if not bd2.ok:
             return mk_unknown_atom(mut ar)
@@ -785,13 +768,8 @@ def mk_fits_int64(mut ar: ExprArena, t: LinearTerm) -> int:
             return mk_const(mut ar, False)
         pos_c["#int64_half"] = 2
         hi_id = mk_atom(mut ar, LinearAtom(coeffs=pos_c, bound=-1 - c))
-    if c < 0:
-        if c < -9223372036854775807:
-            return mk_const(mut ar, False)
-        lo_id = mk_atom(mut ar, LinearAtom(coeffs=neg_c, bound=(c + 1) + mx))
-    else:
-        neg_c["#int64_half"] = 2
-        lo_id = mk_atom(mut ar, LinearAtom(coeffs=neg_c, bound=c))
+    neg_c["#int64_half"] = 2
+    lo_id = mk_atom(mut ar, LinearAtom(coeffs=neg_c, bound=c))
     return mk_and2(mut ar, hi_id, lo_id)
 
 def eval_expr(ar: ExprArena, eid: int, int_model: map[str, int], bool_model: map[str, bool], fuel: SmtFuel) -> bool:
@@ -1020,6 +998,7 @@ entity WatchList:
     cids: list[int]
 
 entity CdclSolver:
+    exhausted: bool
     num_vars: VarCount
     clauses: list[Clause]
     assigns: list[AssignVal]
@@ -1061,7 +1040,7 @@ def cdcl_new(num_vars: VarCount) -> CdclSolver:
         watches = watches.append(WatchList(cids=[]))
         watches = watches.append(WatchList(cids=[]))
         i = i + 1
-    return CdclSolver(num_vars=num_vars, clauses=[], assigns=assigns, level=level, reason=reason, trail=[], trail_lim=[], qhead=0, watches=watches, activity=activity, var_inc=1)
+    return CdclSolver(exhausted=False, num_vars=num_vars, clauses=[], assigns=assigns, level=level, reason=reason, trail=[], trail_lim=[], qhead=0, watches=watches, activity=activity, var_inc=1)
 
 def cdcl_add_watch(mut s: CdclSolver, lit: int, cid: int) -> int:
     wi = cdcl_lit_idx(lit)
@@ -1106,6 +1085,8 @@ def cdcl_val_lit(s: CdclSolver, lit: int) -> AssignVal:
     if v < 0 or v >= len(s.assigns):
         return 0
     a = s.assigns[v]
+    if a < -1 or a > 1:
+        return 0
     if lit < 0:
         return 0 - a
     return a
@@ -1195,6 +1176,7 @@ def cdcl_propagate(mut s: CdclSolver) -> int:
         steps = steps - 1
         qh = s.qhead
         if qh < 0 or qh >= len(s.trail):
+            s.exhausted = True
             return -1
         p = s.trail[qh]
         s.qhead = qh + 1
@@ -1252,6 +1234,8 @@ def cdcl_propagate(mut s: CdclSolver) -> int:
                 s.watches[wi].cids = kept
             if confl != -1:
                 return confl
+    if s.qhead < len(s.trail):
+        s.exhausted = True
     return -1
 
 entity CdclAnalyzeRes:
@@ -1296,7 +1280,7 @@ def cdcl_analyze(s: CdclSolver, confl_in: int) -> CdclAnalyzeRes:
                         found = True
                 idx = idx - 1
         if not found:
-            done_ana = True
+            return CdclAnalyzeRes(learnt=[], bt_level=0)
         else:
             pv = cdcl_lit_var(p)
             if pv >= 0 and pv < len(s.reason):
@@ -1307,7 +1291,9 @@ def cdcl_analyze(s: CdclSolver, confl_in: int) -> CdclAnalyzeRes:
                 path_c = path_c - 1
             if path_c <= 0:
                 done_ana = True
-    if p != 0 and p >= -50_000 and p <= 50_000 and len(learnt) >= 1:
+    if not done_ana or p == 0 or p < -50_000 or p > 50_000:
+        return CdclAnalyzeRes(learnt=[], bt_level=0)
+    if len(learnt) >= 1:
         learnt[0] = 0 - p
     bt_level = 0
     nl = len(learnt)
@@ -1344,6 +1330,8 @@ def cdcl_solve(mut s: CdclSolver) -> bool:
         decreases: steps
         steps = steps - 1
         confl = cdcl_propagate(mut s)
+        if s.exhausted:
+            return False
         if confl != -1:
             if len(s.trail_lim) == 0:
                 return False
@@ -1366,6 +1354,7 @@ def cdcl_solve(mut s: CdclSolver) -> bool:
                 _w1 = cdcl_add_watch(mut s, u1, cid)
                 _e = cdcl_enqueue(mut s, u0, cid)
             else:
+                s.exhausted = True
                 return False
         else:
             next_v = 0
@@ -1388,6 +1377,7 @@ def cdcl_solve(mut s: CdclSolver) -> bool:
                 return True
             s.trail_lim = s.trail_lim.append(len(s.trail))
             _e = cdcl_enqueue(mut s, next_v, -1)
+    s.exhausted = True
     return False
 
 # ---------------------------------------------------------------------------
@@ -1501,7 +1491,7 @@ def solve_simplex_model(tagged: list[TaggedAtom]) -> SimplexModelRes:
                         r = rat_int(ub)
                         if r.ovf:
                             return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="unary bound overflow"), q_model=empty_q)
-                        if not has_u[vi] or rat_cmp(r, hi[vi]) < 0:
+                        if not has_u[vi] or r.num < hi[vi].num:
                             has_u[vi] = True
                             hi[vi] = r
                             reason_u[vi] = ta.lit_id
@@ -1510,7 +1500,7 @@ def solve_simplex_model(tagged: list[TaggedAtom]) -> SimplexModelRes:
                         if neg_ub < -9223372036854775807:
                             return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="unary bound overflow"), q_model=empty_q)
                         r = rat_int(0 - neg_ub)
-                        if not has_l[vi] or rat_cmp(r, lo[vi]) > 0:
+                        if not has_l[vi] or r.num > lo[vi].num:
                             has_l[vi] = True
                             lo[vi] = r
                             reason_l[vi] = ta.lit_id
@@ -1520,7 +1510,7 @@ def solve_simplex_model(tagged: list[TaggedAtom]) -> SimplexModelRes:
     while ui < num_prob:
         invariant: ui >= 0 and ui <= num_prob and len(has_l) == total_vars and len(has_u) == total_vars and len(lo) == total_vars and len(hi) == total_vars and len(val) == total_vars and len(reason_l) == total_vars and len(reason_u) == total_vars
         decreases: num_prob - ui
-        if has_l[ui] and has_u[ui] and rat_cmp(lo[ui], hi[ui]) > 0:
+        if has_l[ui] and has_u[ui] and lo[ui].num > hi[ui].num:
             c1: list[int] = [reason_l[ui]]
             c2: list[int] = [reason_u[ui]]
             return SimplexModelRes(res=LIAResult(status="UNSAT", model=empty_m, core=merge_core(c1, c2), explain="unary contradiction"), q_model=empty_q)
@@ -1645,23 +1635,28 @@ def solve_simplex_model(tagged: list[TaggedAtom]) -> SimplexModelRes:
         pivot_col = -1
         col: int[0..400] = 0
         while col < total_vars and pivot_col == -1:
-            invariant: col >= 0 and col <= total_vars and pivot_col >= -1 and pivot_col < total_vars
+            invariant: col >= 0 and col <= total_vars
+            invariant: pivot_col >= -1 and pivot_col < total_vars
             decreases: total_vars - col
             if not is_basic[col]:
                 cidx = mat_idx(pr, tv_b, col)
                 if cidx >= 0 and cidx < len(tab):
                     aij = tab[cidx]
                     if aij.num != 0:
-                        if need_inc:
-                            if aij.num > 0 and (not has_u[col] or rat_cmp(val[col], hi[col]) < 0):
-                                pivot_col = col
-                            elif aij.num < 0 and (not has_l[col] or rat_cmp(val[col], lo[col]) > 0):
-                                pivot_col = col
-                        else:
-                            if aij.num > 0 and (not has_l[col] or rat_cmp(val[col], lo[col]) > 0):
-                                pivot_col = col
-                            elif aij.num < 0 and (not has_u[col] or rat_cmp(val[col], hi[col]) < 0):
-                                pivot_col = col
+                        upward = (aij.num > 0) == need_inc
+                        movable = True
+                        if upward and has_u[col]:
+                            cmp = rat_cmp(val[col], hi[col])
+                            if cmp == 2:
+                                return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="pivot comparison overflow"), q_model=empty_q)
+                            movable = cmp < 0
+                        if not upward and has_l[col]:
+                            cmp = rat_cmp(val[col], lo[col])
+                            if cmp == 2:
+                                return SimplexModelRes(res=LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="pivot comparison overflow"), q_model=empty_q)
+                            movable = cmp > 0
+                        if movable:
+                            pivot_col = col
             col = col + 1
 
         if pivot_col < 0 or pivot_col >= total_vars:
@@ -1919,12 +1914,25 @@ def scale_1e12(v: int[-9_223_372..9_223_372]) -> int:
 def scaled_sat_fallback(comp: list[TaggedAtom]) -> LIAResult:
     empty_m: map[str, int] = {}
     has_big = False
+    endpoints: map[str, int] = {}
     for ta in comp:
         b = ta.atom.bound
         if b > 1_000_000_000_000 or b < -1_000_000_000_000:
             has_big = True
+        if b < -9223372036854775807 and len(ta.atom.coeffs) == 1:
+            for name in ta.atom.coeffs.keys():
+                if map_get_int(ta.atom.coeffs, name) == 1:
+                    endpoints[name] = b
     if not has_big:
         return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="no big bounds")
+    if len(endpoints) > 0:
+        endpoints["#int64_half"] = -4611686018427387904
+        valid_endpoint = True
+        for ta in comp:
+            if not atom_eval(ta.atom, endpoints):
+                valid_endpoint = False
+        if valid_endpoint:
+            return LIAResult(status="SAT", model=endpoints, core=[], explain="endpoint model verified")
     scaled: list[TaggedAtom] = []
     for ta in comp:
         b = ta.atom.bound
@@ -1942,6 +1950,15 @@ def scaled_sat_fallback(comp: list[TaggedAtom]) -> LIAResult:
     if sres.status != "SAT":
         return LIAResult(status="UNKNOWN", model=empty_m, core=[], explain="scaled solve did not find SAT")
     cand: map[str, int] = {}
+    for k in sres.model.keys():
+        cand[k] = map_get_int(sres.model, k)
+    cand["#int64_half"] = -4611686018427387904
+    valid = True
+    for ta in comp:
+        if not atom_eval(ta.atom, cand):
+            valid = False
+    if valid:
+        return LIAResult(status="SAT", model=cand, core=[], explain="small model verified")
     for k in sres.model.keys():
         if k == "#int64_half":
             cand[k] = -4611686018427387904
@@ -2161,6 +2178,7 @@ entity AtomEntry:
     pos_atom: LinearAtom
 
 entity TseitinEnc:
+    incomplete: bool
     next_var: VarCount
     clauses: list[RawClause]
     bool_vars: map[str, int]
@@ -2171,6 +2189,8 @@ entity TseitinEnc:
 def ts_fresh(mut enc: TseitinEnc) -> VarCount:
     if enc.next_var < 50_000:
         enc.next_var = enc.next_var + 1
+    else:
+        enc.incomplete = True
     return enc.next_var
 
 def ts_get_bool(mut enc: TseitinEnc, name: str) -> int[-50_000..50_000]:
@@ -2223,9 +2243,8 @@ def rc2(a: int, b: int) -> RawClause:
 
 def ts_encode(ar: ExprArena, mut enc: TseitinEnc, eid: int, fuel: SmtFuel) -> int[-50_000..50_000]:
     if fuel <= 0 or eid < 0 or eid >= len(ar.nodes):
-        v = ts_fresh(mut enc)
-        enc.clauses = enc.clauses.append(rc1(v))
-        return v
+        enc.incomplete = True
+        return 0
     nd = ar.nodes[eid]
     if nd.kind == "const":
         v = ts_fresh(mut enc)
@@ -2279,9 +2298,8 @@ def ts_encode(ar: ExprArena, mut enc: TseitinEnc, eid: int, fuel: SmtFuel) -> in
             big = big.append(RawLit(lit=sl))
         enc.clauses = enc.clauses.append(RawClause(lits=big))
         return g
-    v = ts_fresh(mut enc)
-    enc.clauses = enc.clauses.append(rc1(v))
-    return v
+    enc.incomplete = True
+    return 0
 
 def flatten_and_top(ar: ExprArena, eid: int, mut acc: IdAcc, fuel: SmtFuel) -> int:
     if fuel <= 0 or eid < 0 or eid >= len(ar.nodes):
@@ -2294,12 +2312,257 @@ def flatten_and_top(ar: ExprArena, eid: int, mut acc: IdAcc, fuel: SmtFuel) -> i
     acc.items = acc.items.append(eid)
     return 0
 
+# A row represents sum(coeff*x) <= high*2^62 + low. Keeping the
+# carry separate lets us negate and combine both int64 endpoints.
+entity WideRow:
+    lhs: LinearTerm
+    high: int
+    low: int
+
+def wide_row(a: StoredAtom, negated: bool) -> WideRow:
+    c: map[str, int] = {}
+    high = a.bound / 4611686018427387904
+    low = a.bound % 4611686018427387904
+    ok = True
+    for p in a.pairs:
+        if p.name == "#int64_half":
+            h = add_checked(high, p.coef)
+            high = h.val
+            ok = ok and h.ok
+        else:
+            c[p.name] = p.coef
+    t = LinearTerm(coeffs=c, k=0, overflow=not ok)
+    if negated:
+        nh = sub_checked(0, high)
+        nl = sub_checked(-1, low)
+        if not nh.ok or not nl.ok:
+            t.overflow = True
+        return WideRow(lhs=term_neg(t), high=nh.val, low=nl.val)
+    return WideRow(lhs=t, high=high, low=low)
+
+def combine_rows(a: WideRow, b: WideRow, scale: int) -> WideRow:
+    if scale > 2:
+        return combine_by_bits(a, b, scale, 63)
+    return combine_direct(a, b, scale)
+
+def combine_by_bits(a: WideRow, b: WideRow, scale: int, fuel: SmtFuel) -> WideRow:
+    decreases: fuel
+    if scale <= 1 or fuel == 0:
+        return combine_direct(a, b, scale)
+    doubled = combine_direct(a, a, 1)
+    tail = b
+    if scale % 2 != 0:
+        tail = combine_direct(a, b, 1)
+    return combine_by_bits(doubled, tail, scale / 2, fuel - 1)
+
+def combine_direct(a: WideRow, b: WideRow, scale: int) -> WideRow:
+    left = a.lhs
+    if scale != 1:
+        left = term_scale(left, scale)
+    t = term_add(left, b.lhs)
+    ah = mul_checked(a.high, scale)
+    al = mul_checked(a.low, scale)
+    h = add_checked(ah.val, b.high)
+    s = add_checked(al.val, b.low)
+    carry = s.val / 4611686018427387904
+    high = add_checked(h.val, carry)
+    if not (ah.ok and al.ok and h.ok and s.ok and high.ok):
+        return WideRow(lhs=LinearTerm(coeffs={}, k=0, overflow=True), high=0, low=0)
+    return WideRow(lhs=t, high=high.val, low=s.val % 4611686018427387904)
+
+# Search for a nonnegative linear combination with zero coefficients
+# and a strictly negative RHS. A missed combination is never a verdict.
+entity ProjectionBudget:
+    left: int[0..16384]
+
+def refute_row(row: WideRow, facts: list[WideRow], eliminated: list[str], mut budget: ProjectionBudget, fuel: SmtFuel) -> bool:
+    decreases: fuel
+    if row.lhs.overflow:
+        return False
+    if len(row.lhs.coeffs) == 0:
+        return row.high < 0 or (row.high == 0 and row.low < 0)
+    if fuel == 0 or budget.left <= 0:
+        return False
+    budget.left = budget.left - 1
+    pivot = ""
+    for name in row.lhs.coeffs.keys():
+        if pivot == "" or (len(name) > 0 and name[0] == "#"):
+            pivot = name
+    x = map_get_int(row.lhs.coeffs, pivot)
+    used = eliminated.append(pivot)
+    for f in facts:
+        y = map_get_int(f.lhs.coeffs, pivot)
+        skip = y == 0 or f.lhs.overflow
+        if not skip:
+            for old in eliminated:
+                if old in f.lhs.coeffs:
+                    skip = True
+        if not skip and x >= -9223372036854775807 and y == 0 - x:
+            next_row = combine_direct(f, row, 1)
+            if refute_row(next_row, facts, used, mut budget, fuel - 1):
+                return True
+        elif not skip and ((y == 1 and x < 0 and x >= -9223372036854775807) or (y == -1 and x > 0)):
+            scale = x
+            if x < 0 and x >= -9223372036854775807:
+                scale = 0 - x
+            next_row = combine_rows(f, row, scale)
+            if refute_row(next_row, facts, used, mut budget, fuel - 1):
+                return True
+        elif not skip and ((x == 1 and y < 0 and y >= -9223372036854775807) or (x == -1 and y > 0)):
+            scale = y
+            if y < 0 and y >= -9223372036854775807:
+                scale = 0 - y
+            next_row = combine_rows(row, f, scale)
+            if refute_row(next_row, facts, used, mut budget, fuel - 1):
+                return True
+    return False
+
+entity SignedNode:
+    id: int
+    negated: bool
+
+entity Conjunction:
+    rows: list[WideRow]
+    literals: map[str, bool]
+    choices: list[SignedNode]
+    conflict: bool
+
+def collect_facts(ar: ExprArena, mut c: Conjunction, id: int, negated: bool, fuel: SmtFuel) -> int:
+    decreases: fuel
+    if fuel == 0 or id < 0 or id >= len(ar.nodes):
+        return 0
+    nd = ar.nodes[id]
+    if nd.kind == "atom":
+        r = wide_row(nd.atom, negated)
+        if not r.lhs.overflow:
+            c.rows = c.rows.append(r)
+    elif nd.kind == "not":
+        return collect_facts(ar, mut c, nd.inner, not negated, fuel - 1)
+    elif nd.kind == "var":
+        name = nd.name
+        if name in c.literals and c.literals[name] != negated:
+            c.conflict = True
+        c.literals[name] = negated
+    elif nd.kind == "const":
+        if nd.bval == negated:
+            c.conflict = True
+    elif (nd.kind == "and" and not negated) or (nd.kind == "or" and negated):
+        for arg in nd.args:
+            _ = collect_facts(ar, mut c, arg.id, negated, fuel - 1)
+    elif nd.kind == "and" or nd.kind == "or":
+        c.choices = c.choices.append(SignedNode(id=id, negated=negated))
+    return 0
+
+def touches(ar: ExprArena, id: int, names: map[str, bool], fuel: SmtFuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or id < 0 or id >= len(ar.nodes):
+        return False
+    node = ar.nodes[id]
+    if node.kind == "atom":
+        for p in node.atom.pairs:
+            if p.name in names:
+                return True
+    elif node.kind == "not":
+        return touches(ar, node.inner, names, fuel - 1)
+    else:
+        for child in node.args:
+            if touches(ar, child.id, names, fuel - 1):
+                return True
+    return False
+
+# Prefer disjunctions that constrain the goal directly, then those
+# connected by a linear equality or inequality. This is only a search
+# heuristic: absence of a useful split falls through to CDCL.
+def choose_split(ar: ExprArena, c: Conjunction, targets: list[WideRow]) -> int:
+    if len(targets) == 0:
+        return 0
+    names: map[str, bool] = {}
+    for target in targets:
+        for k in target.lhs.coeffs.keys():
+            names[k] = True
+    for i in 0..len(c.choices):
+        if i >= 0 and i < len(c.choices) and touches(ar, c.choices[i].id, names, 32):
+            return i
+    for depth in 0..8:
+        size = len(names)
+        for row in c.rows:
+            related = False
+            for k in row.lhs.coeffs.keys():
+                if k in names:
+                    related = True
+            if related:
+                for k in row.lhs.coeffs.keys():
+                    names[k] = True
+        if len(names) == size:
+            return -1
+        for i in 0..len(c.choices):
+            if i >= 0 and i < len(c.choices) and touches(ar, c.choices[i].id, names, 32):
+                return i
+    return -1
+
+def refute_cases(ar: ExprArena, c: Conjunction, targets: list[WideRow], mut budget: ProjectionBudget, fuel: SmtFuel) -> bool:
+    decreases: fuel
+    if fuel == 0 or budget.left <= 0:
+        return False
+    budget.left = budget.left - 1
+    if c.conflict:
+        return True
+    for target in targets:
+        if refute_row(target, c.rows, [], mut budget, 14):
+            return True
+    split = choose_split(ar, c, targets)
+    if split < 0 or split >= len(c.choices):
+        return False
+    choice = c.choices[split]
+    if choice.id < 0 or choice.id >= len(ar.nodes):
+        return False
+    for arg in ar.nodes[choice.id].args:
+        lits: map[str, bool] = {}
+        for k in c.literals.keys():
+            if k in c.literals:
+                lits[k] = c.literals[k]
+        delta = Conjunction(rows=[], literals=lits, choices=[], conflict=False)
+        _ = collect_facts(ar, mut delta, arg.id, choice.negated, 128)
+        rows = c.rows
+        for row in delta.rows:
+            rows = rows.append(row)
+        choices = delta.choices
+        for i in 0..len(c.choices):
+            if i >= 0 and i != split and i < len(c.choices):
+                choices = choices.append(c.choices[i])
+        branch = Conjunction(rows=rows, literals=delta.literals, choices=choices, conflict=delta.conflict)
+        next_targets = targets
+        if len(targets) == 0:
+            next_targets = delta.rows
+        closed = delta.conflict
+        if len(targets) > 0:
+            for row in delta.rows:
+                if not closed and refute_row(row, rows, [], mut budget, 2):
+                    closed = True
+        if not closed and not refute_cases(ar, branch, next_targets, mut budget, fuel - 1):
+            return False
+    return True
+
 def check_sat(ar: ExprArena, root_id: int) -> SolveResult:
     empty_im: map[str, int] = {}
     empty_bm: map[str, bool] = {}
+    if ar.ovf_seq > 0:
+        return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="linear atom overflow", theory_hits=0)
 
     acc = IdAcc(items=[])
     _fl = flatten_and_top(ar, root_id, mut acc, 256)
+    facts = Conjunction(rows=[], literals={}, choices=[], conflict=False)
+    targets: list[WideRow] = []
+    first = True
+    for cid in acc.items:
+        _ = collect_facts(ar, mut facts, cid, False, 128)
+        if first:
+            for row in facts.rows:
+                targets = targets.append(row)
+        first = False
+    budget = ProjectionBudget(left=16384)
+    if refute_cases(ar, facts, targets, mut budget, 32):
+        return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain="linear combination refutation", theory_hits=0)
     top_atoms: list[LinearAtom] = []
     for cid in acc.items:
         if cid >= 0 and cid < len(ar.nodes):
@@ -2313,8 +2576,10 @@ def check_sat(ar: ExprArena, root_id: int) -> SolveResult:
         if oct.unsat:
             return SolveResult(status="UNSAT", int_model=empty_im, bool_model=empty_bm, explain=oct.explain, theory_hits=0)
 
-    enc = TseitinEnc(next_var=0, clauses=[], bool_vars={}, atom_var={}, atom_flip={}, atom_list=[])
+    enc = TseitinEnc(incomplete=False, next_var=0, clauses=[], bool_vars={}, atom_var={}, atom_flip={}, atom_list=[])
     root_lit = ts_encode(ar, mut enc, root_id, 512)
+    if enc.incomplete:
+        return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="invalid or oversized formula", theory_hits=0)
     enc.clauses = enc.clauses.append(rc1(root_lit))
 
     solver = cdcl_new(enc.next_var)
@@ -2340,6 +2605,8 @@ def check_sat(ar: ExprArena, root_id: int) -> SolveResult:
         invariant: loop >= 0 and loop <= 500 and undecided >= 0 and undecided <= 5
         decreases: 500 - loop
         sat = cdcl_solve(mut solver)
+        if solver.exhausted:
+            return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="CDCL search incomplete", theory_hits=loop)
         if not sat:
             if undecided > 0:
                 return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain=undecided_expl, theory_hits=loop)
@@ -2364,6 +2631,9 @@ def check_sat(ar: ExprArena, root_id: int) -> SolveResult:
 
         lres = check_lia(tagged)
         if lres.status == "SAT":
+            for ta in tagged:
+                if not atom_eval(ta.atom, lres.model):
+                    return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="unverified theory model", theory_hits=loop + 1)
             if eval_expr(ar, root_id, lres.model, bm, 512):
                 return SolveResult(status="SAT", int_model=lres.model, bool_model=bm, explain="model found by CDCL(LIA)", theory_hits=loop + 1)
             return SolveResult(status="UNKNOWN", int_model=empty_im, bool_model=empty_bm, explain="model validation mismatch", theory_hits=loop + 1)

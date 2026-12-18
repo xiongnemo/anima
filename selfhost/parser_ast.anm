@@ -2120,12 +2120,7 @@ def parse_def_decl(mut a: ast.ProgramArena, toks: list[lex.Token], pos: TokPos, 
     if p < n:
         p = p + 1
     if tok_kind(toks, p, n) == "[":
-        while p < n and tok_kind(toks, p, n) != "]" and tok_kind(toks, p, n) != "EOF":
-            invariant: p >= pos and p <= n
-            decreases: n - p
-            p = p + 1
-        if p < n and toks[p].kind == "]":
-            p = p + 1
+        return Err(f"line {ln}: generic functions are not supported")
     pr = parse_params(mut a, toks, p, n, fuel - 1)?
     if pr.next_pos <= p or pr.next_pos > n:
         return Err("def params progress error")

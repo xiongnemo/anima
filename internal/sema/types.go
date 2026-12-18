@@ -373,6 +373,7 @@ type ProgramInfo struct {
 	// LetRanges: the range of the variable an assignment writes, when it
 	// has one. The kernel proves the value assigned in it.
 	LetRanges map[*ast.LetAssignStmt]*IntType
+	LetCaps   map[*ast.LetAssignStmt]int64
 	// TimeoutArgs: the timeout_ms argument of a call that blocks on the
 	// network, which the kernel proves in 1..300_000.
 	TimeoutArgs map[*ast.CallExpr]ast.Expr

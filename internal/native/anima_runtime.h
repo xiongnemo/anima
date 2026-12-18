@@ -408,6 +408,10 @@ struct AnimaList {
     size_t len;
     size_t cap;
     AnimaVal *items;
+    bool shared_prefix;
+#ifndef _WIN32
+    int tail_taken;
+#endif
 };
 
 typedef struct {
@@ -606,8 +610,23 @@ static AnimaVal v_list_new(size_t n, AnimaVal *items) {
     AnimaVal v = {0}; v.kind = VAL_LIST; v.u.list = l; return v;
 }
 
+// Appending is functional. Only one successor can extend a given backing
+// array; siblings copy, and indexed writes detach before changing a prefix.
+static void v_list_detach(AnimaList *l) {
+#ifndef _WIN32
+    if (l->shared_prefix || __atomic_load_n(&l->tail_taken, __ATOMIC_ACQUIRE)) {
+        AnimaVal *items = calloc(l->cap, sizeof(AnimaVal));
+        memcpy(items, l->items, l->len * sizeof(AnimaVal));
+        l->items = items;
+        l->shared_prefix = false;
+        __atomic_store_n(&l->tail_taken, 0, __ATOMIC_RELEASE);
+    }
+#endif
+}
+
 static void v_list_push(AnimaVal listv, AnimaVal item) {
     AnimaList *l = listv.u.list;
+    v_list_detach(l);
     if (l->len >= l->cap) {
         l->cap = l->cap == 0 ? 4 : l->cap * 2;
         l->items = realloc(l->items, l->cap * sizeof(AnimaVal));
@@ -619,7 +638,20 @@ static AnimaVal v_list_append(AnimaVal lv, AnimaVal item) {
     size_t n = (lv.kind == VAL_LIST && lv.u.list) ? lv.u.list->len : 0;
     AnimaList *l = calloc(1, sizeof(AnimaList));
     l->len = n + 1;
+#ifndef _WIN32
+    if (n >= 16 && n < lv.u.list->cap &&
+        !__atomic_exchange_n(&lv.u.list->tail_taken, 1, __ATOMIC_ACQ_REL)) {
+        l->items = lv.u.list->items;
+        l->cap = lv.u.list->cap;
+        l->shared_prefix = true;
+        l->items[n] = item;
+        AnimaVal v = {0}; v.kind = VAL_LIST; v.u.list = l; return v;
+    }
+#endif
     l->cap = l->len > 4 ? l->len : 4;
+#ifndef _WIN32
+    if (n >= 16 && n == lv.u.list->cap && n <= SIZE_MAX / 2) l->cap = n * 2;
+#endif
     l->items = calloc(l->cap, sizeof(AnimaVal));
     for (size_t i = 0; i < n; i++) l->items[i] = lv.u.list->items[i];
     l->items[n] = item;
@@ -720,7 +752,7 @@ static AnimaVal v_index_get(AnimaVal c, AnimaVal i) {
 }
 
 static void v_index_set(AnimaVal c, AnimaVal i, AnimaVal val) {
-    if (c.kind == VAL_LIST && c.u.list && i.u.i >= 0 && (size_t)i.u.i < c.u.list->len) { c.u.list->items[i.u.i] = val; return; }
+    if (c.kind == VAL_LIST && c.u.list && i.u.i >= 0 && (size_t)i.u.i < c.u.list->len) { v_list_detach(c.u.list); c.u.list->items[i.u.i] = val; return; }
     if (c.kind == VAL_MAP) { char *k = v_to_cstr(i); c.u.map->key_kind = i.kind; v_map_set(c, k, val); free(k); }
 }
 

@@ -727,6 +727,9 @@ func (v *verifier) verifyFunc(fn *ast.FuncDecl) {
 func (v *verifier) checkFunctionExitContracts(env *symEnv, scope string, span ast.Span, retVal ast.Expr) {
 	// 1. Return refinement range
 	if retVal != nil && v.curRetType != nil {
+		if list, ok := v.curRetType.(*sema.ListType); ok && list.HasCap {
+			v.checkListCap(retVal, list.Cap, env, scope, scope+".return_cap")
+		}
 		if it, ok := v.curRetType.(*sema.IntType); ok && it.IsBounded {
 			rt := v.evalInt(retVal, env, scope, true)
 			v.checkIntRange(rt, retVal, env, it, scope+".return_range", scope, span)
@@ -954,6 +957,9 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 	switch s := stmt.(type) {
 	case *ast.LetAssignStmt:
 		v.checkArith(s.Value, env, scope)
+		if capacity, ok := v.info.LetCaps[s]; ok {
+			v.checkListCap(s.Value, capacity, env, scope, scope+".let_"+s.Name+"_cap")
+		}
 		// A variable with a range is taken to be in it wherever it is
 		// read, so every value it is given is proved in it. A quotient
 		// is proved from its operands, as they are before the assignment.
@@ -1065,6 +1071,9 @@ func (v *verifier) execStmt(stmt ast.Stmt, env *symEnv, scope string) bool {
 		if objTy, ok := v.info.ExprTypes[s.Object]; ok {
 			if et, ok := objTy.(*sema.EntityType); ok {
 				if ft, ok := et.FieldMap[s.Field]; ok {
+					if list, ok := ft.(*sema.ListType); ok && list.HasCap {
+						v.checkListCap(s.Value, list.Cap, env, scope, scope+".field_"+path+"_cap")
+					}
 					if it, ok := ft.(*sema.IntType); ok && it.IsBounded {
 						v.checkIntRange(rhsTerm, s.Value, env, it, scope+".field_"+path+"_bounds", scope, s.Span)
 					}
@@ -1502,7 +1511,10 @@ func (v *verifier) paramBinds(params []sema.FuncParamInfo, args []ast.CallArg, a
 			argID, _ := a.Value.(*ast.Ident)
 			lt, known := v.lenOfValue(a.Value, env)
 			if !known {
-				lt = smt.Var(env.freshVar("arglen"))
+				lt = env.freshLen("arglen")
+			}
+			if pt.HasCap {
+				v.prove(rangeVC(p.Name)+"_cap", scope, a.Span, env, smt.Le(lt, smt.Const(pt.Cap)))
 			}
 			binds = append(binds, func(c *symEnv) { c.listLens[p.Name] = lt })
 			if argID != nil {
@@ -1595,8 +1607,11 @@ func (v *verifier) propagatePipeMeta(targetVar string, pe *ast.PipeExpr, env *sy
 		}
 		fname := v.stageName(ce)
 		switch fname {
-		case "filter", "take", "drop":
+		case "filter", "filter_ok", "take", "drop":
 			// Some of the elements it is given.
+			if fname == "filter_ok" {
+				curElem = smt.Interval{}
+			}
 			fv := smt.Var(env.freshVar("flen"))
 			env.assume(smt.Ge(fv, smt.Const(0)))
 			env.assume(smt.Le(fv, curLen))

@@ -171,7 +171,7 @@ def c_escape_str(s: str) -> str:
     return out + "\""
 
 def c_int64(v: int) -> str:
-    if v == -9223372036854775807 - 1:
+    if v < -9223372036854775807:
         return "INT64_MIN"
     return f"{v}LL"
 

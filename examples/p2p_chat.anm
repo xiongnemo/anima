@@ -204,6 +204,7 @@ def sha1_bytes(data: bytes.ByteView) -> bytes.ByteView:
     zi = 0
     while zi < zeros:
         invariant: zi >= 0 and zi <= zeros
+        invariant: pad_bv.len() == orig_len + 1 + zi
         decreases: zeros - zi
         pad_bv = pad_bv.concat(bytes.u8(0))
         zi += 1
@@ -217,7 +218,7 @@ def sha1_bytes(data: bytes.ByteView) -> bytes.ByteView:
 
     total_len = pad_bv.len()
     off = 0
-    while off + 64 <= total_len:
+    while total_len - off >= 64:
         invariant: off >= 0 and off <= total_len
         decreases: total_len - off
 
@@ -561,10 +562,10 @@ def find_subseq(bv: bytes.ByteView, start: int, needle: bytes.ByteView) -> int:
     ensures: result >= -1 and result <= bv.len()
     n = bv.len()
     m = needle.len()
-    if n < m or start + m > n:
+    if n < m or n - start < m:
         return -1
     i = start
-    while i + m <= n:
+    while n - i >= m:
         invariant: i >= start and i <= n
         decreases: n - i
         j = 0
