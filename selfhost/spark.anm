@@ -93,6 +93,7 @@ entity SparkCtx:
     domains: list[Domain]
     type_aliases: map[str, DeclIdx]
     variants: map[str, DeclIdx]
+    payloads: map[str, ExprType]
     entities: map[str, DeclIdx]
     funcs: map[str, DeclIdx]
     imports: map[str, DeclIdx]
@@ -2417,37 +2418,109 @@ def verify_stmt_while(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv
         _ = add_path_cond(mut env, ncond)
     return 0
 
-def covers_payload(prog: ast.ProgramArena, pat: ast.PatNode) -> bool:
-    if pat.fields_len < 0 or pat.fields_len > 256:
-        return False
-    count: int[0..256] = pat.fields_len
-    for i in 0..count:
-        idx = safe_off(pat.fields_start, i)
-        if idx < 0 or idx >= len(prog.pat_ids):
-            return False
-        pid = prog.pat_ids[idx]
-        if pid < 0 or pid >= len(prog.pats):
-            return False
-        kind = prog.pats[pid].kind
-        if kind != "var" and kind != "wildcard":
-            return False
-    return True
-
-def covers_variants(prog: ast.ProgramArena, ctx: SparkCtx, subject: str, covered: map[str, bool]) -> bool:
+def match_tags(prog: ast.ProgramArena, ctx: SparkCtx, subject: str) -> list[str]:
+    if subject == "bool":
+        return ["True", "False"]
     if str_starts_with(subject, "Result["):
-        return "Ok:1" in covered and "Err:1" in covered
+        return ["Ok:1", "Err:1"]
     if str_starts_with(subject, "Option["):
-        return "Some:1" in covered and "None:0" in covered
+        return ["Some:1", "None:0"]
     if subject in ctx.variants:
         idx = ctx.variants[subject].idx
-        if idx < 0 or idx >= len(prog.decls) or prog.decls[idx].extra == "":
+        if idx >= 0 and idx < len(prog.decls) and prog.decls[idx].extra != "":
+            return sema.split_csv(prog.decls[idx].extra)
+    return []
+
+def match_tag(pat: ast.PatNode) -> str:
+    if pat.kind == "variant":
+        return f"{pat.name}:{pat.fields_len}"
+    if pat.kind == "bool":
+        if pat.bool_val:
+            return "True"
+        return "False"
+    return ""
+
+def match_field_type(ctx: SparkCtx, subject: str, tag: str, i: int) -> str:
+    if tag == "Some" or tag == "Ok":
+        return sema.result_ok_type(subject)
+    if tag == "Err" and str_starts_with(subject, "Result["):
+        parts = sema.split_top_comma(sema.strip_generic_inner(subject, 7))
+        if len(parts) == 2:
+            return parts[1]
+    key = f"{tag}#{i}"
+    if key in ctx.payloads:
+        return ctx.payloads[key].name
+    return ""
+
+# Specialize whole rows, not individual fields: (A,A) and (B,B) leave
+# (A,B) uncovered. A synthetic -1 stands for a wildcard in a payload.
+def covers_patterns(prog: ast.ProgramArena, ctx: SparkCtx, types: list[str], rows: list[list[int]], fuel: SparkFuel, budget: int) -> bool:
+    decreases: fuel
+    if len(rows) == 0 or fuel == 0 or budget <= 0:
+        return False
+    if len(types) == 0:
+        return True
+    subject = types[0]
+    tags: list[str] = []
+    for row in rows:
+        if len(row) == 0:
             return False
-        tags = sema.split_csv(prog.decls[idx].extra)
-        for tag in tags:
-            if not (tag in covered):
+        pid = row[0]
+        if len(tags) == 0 and pid >= 0 and pid < len(prog.pats) and match_tag(prog.pats[pid]) != "":
+            tags = match_tags(prog, ctx, subject)
+    if len(tags) == 0:
+        tags = ["*"]
+    if len(tags) == 0 or len(tags) > budget:
+        return False
+    share = budget / len(tags)
+    for tag in tags:
+        fields: list[str] = []
+        for row in rows:
+            if len(fields) == 0 and len(row) > 0:
+                pid = row[0]
+                if pid >= 0 and pid < len(prog.pats) and match_tag(prog.pats[pid]) == tag:
+                    pat = prog.pats[pid]
+                    if pat.fields_len < 0 or pat.fields_len > 64:
+                        return False
+                    for i in 0..pat.fields_len:
+                        fields = fields.append(match_field_type(ctx, subject, pat.name, i))
+        sub: list[list[int]] = []
+        for row in rows:
+            if len(row) == 0:
                 return False
-        return len(tags) > 0
-    return False
+            pid = row[0]
+            ids: list[int] = []
+            wild = pid == -1
+            accepts = wild
+            if pid >= 0 and pid < len(prog.pats):
+                pat = prog.pats[pid]
+                wild = pat.kind == "var" or pat.kind == "wildcard"
+                accepts = wild or match_tag(pat) == tag
+                if not wild and accepts:
+                    if pat.fields_len < 0 or pat.fields_len > 64:
+                        return False
+                    for i in 0..pat.fields_len:
+                        idx = safe_off(pat.fields_start, i)
+                        if idx < 0 or idx >= len(prog.pat_ids) or prog.pat_ids[idx] < 0:
+                            return False
+                        ids = ids.append(prog.pat_ids[idx])
+            elif not wild:
+                return False
+            if wild:
+                for field in fields:
+                    ids = ids.append(-1)
+            if accepts:
+                for j in 1..len(row):
+                    ids = ids.append(row[j])
+                sub = sub.append(ids)
+        rest: list[str] = []
+        for field in fields:
+            rest = rest.append(field)
+        for j in 1..len(types):
+            rest = rest.append(types[j])
+        if not covers_patterns(prog, ctx, rest, sub, fuel - 1, share):
+            return False
+    return True
 
 def simple_int_guard(prog: ast.ProgramArena, guard: int, name: str) -> bool:
     if guard < 0 or guard >= len(prog.exprs):
@@ -2693,7 +2766,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
             ai0 = ai0 + 1
         exits: list[SymEnv] = []
         subject = expr_type(ctx, st.expr1)
-        covered: map[str, bool] = {}
+        rows: list[list[int]] = []
         hits: list[int] = []
         number = TermResult(ok=False, term=smt.term_const(0))
         if subject == "int":
@@ -2712,15 +2785,18 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                     pat = prog.pats[arm.pat]
                     if arm.guard < 0 and (pat.kind == "wildcard" or pat.kind == "var"):
                         exhaustive = True
+                    if arm.guard < 0 and (pat.kind == "variant" or pat.kind == "bool"):
+                        rows = rows.append([arm.pat])
                     if number.ok and pat.kind == "var":
                         aenv.int_terms[pat.name] = number.term
                         count_guard = simple_int_guard(prog, arm.guard, pat.name)
                     if number.ok and pat.kind == "int" and arm.guard < 0:
                         hit = smt.mk_eq(mut ctx.ar, number.term, smt.term_const(pat.int_lo))
                         hits = hits.append(hit)
+                    if number.ok and pat.kind == "range" and arm.guard < 0:
+                        hit = mk_range_cond(mut ctx, number.term, pat.int_lo, pat.int_hi)
+                        hits = hits.append(hit)
                     if pat.kind == "variant":
-                        if arm.guard < 0 and covers_payload(prog, pat):
-                            covered[f"{pat.name}:{pat.fields_len}"] = True
                         if pat.fields_len == 1 and pat.fields_start >= 0 and pat.fields_start < len(prog.pat_ids):
                             inner = prog.pat_ids[pat.fields_start]
                             if inner >= 0 and inner < len(prog.pats):
@@ -2740,7 +2816,7 @@ def verify_stmt(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, sid:
                 if not aenv.returned:
                     exits = exits.append(aenv)
             ai = ai + 1
-        if not exhaustive and not covers_variants(prog, ctx, subject, covered):
+        if not exhaustive and not covers_patterns(prog, ctx, [subject], rows, 128, 4096):
             if len(exits) == 0 and len(hits) > 0:
                 matched = smt.mk_or(mut ctx.ar, hits)
                 missed = smt.mk_not(mut ctx.ar, matched)
@@ -2958,18 +3034,23 @@ def verify_function(prog: ast.ProgramArena, mut ctx: SparkCtx, decl_idx: int) ->
 
 def verify_program(prog: ast.ProgramArena) -> SparkReport:
     info = sema.check_program(prog)
-    return verify_typed(prog, info.expr_types)
+    return verify_typed(prog, info)
 
-def verify_typed(prog: ast.ProgramArena, types: list[sema.TypeSlot]) -> SparkReport:
+def verify_typed(prog: ast.ProgramArena, info: sema.SemaInfo) -> SparkReport:
     names: list[ExprType] = []
-    for slot in types:
+    for slot in info.expr_types:
         names = names.append(ExprType(name=slot.ty))
+    payloads: map[str, ExprType] = {}
+    for key in info.variant_payloads.keys():
+        if key in info.variant_payloads:
+            payloads[key] = ExprType(name=info.variant_payloads[key])
     ctx = SparkCtx(
         ar=smt.arena_new(),
         expr_types=names,
         domains=[],
         type_aliases={},
         variants={},
+        payloads=payloads,
         entities={},
         funcs={},
         imports={},

@@ -241,6 +241,59 @@ def pick(x: Outer) -> int:
 `,
 		},
 		{
+			name:     "pos_exhaustive_patterns",
+			wantPass: true,
+			src: `type Choice = A | B
+type Outer = Wrapped(v: Choice, flag: bool) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(A, _) -> return 0
+        Wrapped(B, True) -> return 1
+        Wrapped(B, False) -> return 2
+        Other -> return 3
+def boolean(x: bool) -> int:
+    match x:
+        True -> return 1
+        False -> return 0
+def ranged(x: int[0..10]) -> int:
+    match x:
+        0..5 -> return 0
+        6..10 -> return 1
+def nested(x: Option[Choice]) -> int:
+    match x:
+        Some(A) -> return 1
+        Some(B) -> return 2
+        None -> return 0
+`,
+		},
+		{
+			name: "neg_correlated_patterns",
+			src: `type Choice = A | B
+type Outer = Wrapped(x: Choice, y: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(A, A) -> return 0
+        Wrapped(B, B) -> return 1
+        Other -> return 2
+`,
+		},
+		{
+			name: "neg_guarded_bool",
+			src: `def pick(x: bool, y: bool) -> int:
+    match x:
+        True if y -> return 0
+        False -> return 1
+`,
+		},
+		{
+			name: "neg_range_gap",
+			src: `def pick(x: int[0..10]) -> int:
+    match x:
+        0..4 -> return 0
+        6..10 -> return 1
+`,
+		},
+		{
 			name: "neg_partial_variant_return",
 			src: `type Choice = Pair(a: int, b: int) | Empty
 def pick(x: Choice) -> int:

@@ -31,7 +31,7 @@ def cmd_check(path: str) -> Result[int, str]:
     return Ok(0)
 
 def verify_loaded(path: str, loaded: loader.Loaded, info: sema.SemaInfo) -> Result[int, str]:
-    sr = spark.verify_typed(loaded.prog, info.expr_types)
+    sr = spark.verify_typed(loaded.prog, info)
     lts_ok = True
     lts_sys = 0
     petri_ok = True
