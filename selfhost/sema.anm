@@ -1010,14 +1010,14 @@ def check_expr(
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
                     vt = stored_type(a, mut info, arm_env, arm.val, fuel - 1)
-                    if i > 0 and (str_starts_with(res_ty, "fn->[") or str_starts_with(vt, "fn->[")):
-                        joined = join_callbacks(res_ty, vt)
+                    if i == 0:
+                        res_ty = vt
+                    elif vt != res_ty:
+                        joined = join_callback_parts(res_ty, vt, 128)
                         if joined == "":
-                            _ = add_err(mut info, ex.line, "incompatible match callbacks")
+                            _ = add_err(mut info, ex.line, f"incompatible match arm types: {res_ty} and {vt}")
                         else:
                             res_ty = joined
-                    elif res_ty == "any" and vt != "any":
-                        res_ty = vt
                 i = i + 1
         _s = set_expr_type(mut info, eid, res_ty)
         return res_ty

@@ -210,6 +210,11 @@ def use() -> Option[int]:
     return f()
 `},
 		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"match_complementary_results", `def choose(x: bool) -> Result[int, str]:
+    return match x:
+        True -> Ok(1)
+        False -> Err("bad")
+`},
 		{"match_default_callback", `import std.fp as fp
 def use(f: fn() -> int) -> int:
     g = match Some(1):
@@ -319,6 +324,14 @@ def main() -> int:
 def use(f: fn() -> int, h: fn() -> str) -> int:
     g = fp.unwrap_or(Some(f), h)
     return g()
+`},
+		{"mixed_match_values", `def choose(x: bool) -> int:
+    y = match x:
+        True -> True
+        False -> 42
+    match y:
+        True -> return 1
+        False -> return 0
 `},
 		{"mixed_match_callback", `def main() -> int:
     f = match Some(1):

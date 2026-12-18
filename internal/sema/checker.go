@@ -2037,6 +2037,7 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 			return nil, err
 		}
 		values := make([]ast.Expr, len(e.Arms))
+		var armType Type
 		for i, arm := range e.Arms {
 			armSc := newScope(sc)
 			if err := patternNames(arm.Pattern, newOnce("bindings", "a pattern")); err != nil {
@@ -2050,8 +2051,15 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 					return nil, err
 				}
 			}
-			if _, err := c.checkExpr(arm.Value, armSc); err != nil {
+			ty, err := c.checkExpr(arm.Value, armSc)
+			if err != nil {
 				return nil, err
+			}
+			if knownType(ty) {
+				if !sameSort(armType, ty) {
+					return nil, fmt.Errorf("%s: incompatible match arm types: %s and %s", arm.Value.GetSpan(), armType, ty)
+				}
+				armType = ty
 			}
 			values[i] = arm.Value
 		}
