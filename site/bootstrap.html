@@ -99,16 +99,16 @@ wc -c "$out/stage2.c" "$out/stage3.c"
 sha256sum "$out/stage2.c" "$out/stage3.c"
 cmp "$out/stage2.c" "$out/stage3.c"</code></pre>
         <p>Both byte counts and both SHA-256 digests should match. The decisive check is <code>cmp</code>: no output and exit 0. CI compares the bytes directly. There is no need to link a Stage 3 executable. Sizes and hashes can change between revisions.</p>
-        <p>Linux output excerpts from <a href="https://github.com/xiongnemo/anima/tree/6ba19c808aebfedb4ed000102294c7626f3fe865">revision 6ba19c8</a>, with directory prefixes omitted. Before each emission, self-verification must report a positive proof count, zero failures and zero unknowns. The exact count can change.</p>
-<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: 12135 proved, 0 failed, 0 unknown
+        <p>Linux output excerpts from <a href="https://github.com/xiongnemo/anima/tree/5e89721937ce26770a9b5d9c0457be57555f628f">revision 5e89721</a>, with directory prefixes omitted. Before each emission, self-verification must report a positive proof count, zero failures and zero unknowns. The exact count can change.</p>
+<pre data-no-code-actions><code>[1/5] SPARK + AnimaSMT: 12160 proved, 0 failed, 0 unknown
 [3/5] Petri/WF-Net: 1 workflow(s), ok=True
 [RESULT] ALL 5 SELF-HOSTED FORMAL VERIFICATION KERNELS PASSED
 
- 5094547 stage2.c
- 5094547 stage3.c
-10189094 total
-f03fc4ae339ffdd8a778d0f64bd98ffff296f931a1b394393784d690e1a6df14  stage2.c
-f03fc4ae339ffdd8a778d0f64bd98ffff296f931a1b394393784d690e1a6df14  stage3.c</code></pre>
+ 5122582 stage2.c
+ 5122582 stage3.c
+10245164 total
+4700faf150244491012dd78e83b7bfab856b98312b51171e9ec66700ad774d58  stage2.c
+4700faf150244491012dd78e83b7bfab856b98312b51171e9ec66700ad774d58  stage3.c</code></pre>
         <p>The fixed point only means that recompiling this input reproduced the same C. It does not establish binary reproducibility or translation correctness. Stage 2 checks the compiler’s source obligations separately before emission. To repeat just this check run <code>"$out/animac-stage2" verify "$src"</code>.</p>
       </section>
 
