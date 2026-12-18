@@ -624,6 +624,8 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     return "any"
 
 def method_return_type(obj_ty: str, mname: str) -> str:
+    if mname == "await" and str_starts_with(obj_ty, "Future["):
+        return strip_generic_inner(obj_ty, 7)
     if mname == "recv" and norm_handle_name(obj_ty) == "Channel":
         return "Option[any]"
     if mname == "send_text" and norm_handle_name(obj_ty) == "TcpStream":
@@ -784,6 +786,8 @@ def check_expr(
             return ty
         if nm in info.variants:
             ty = info.variants[nm]
+            if nm in info.variant_arity and info.variant_arity[nm] > 0:
+                _ = add_err(mut info, ex.line, f"variant {nm} requires a payload")
             _s = set_expr_type(mut info, eid, ty)
             return ty
         if nm in info.ports or nm in info.machines:
@@ -872,6 +876,16 @@ def check_expr(
             _e = add_err(mut info, ex.line, f"entity \"{ot}\" has no field \"{ex.op}\"")
             _s = set_expr_type(mut info, eid, "any")
             return "any"
+        if ot == "Datagram":
+            field_ty = "any"
+            if ex.op == "port":
+                field_ty = "int"
+            elif ex.op == "ip" or ex.op == "data":
+                field_ty = "ByteView"
+            elif ex.op == "host":
+                field_ty = "str"
+            _ = set_expr_type(mut info, eid, field_ty)
+            return field_ty
         _s = set_expr_type(mut info, eid, "any")
         return "any"
 
@@ -1237,7 +1251,7 @@ def check_pipe_expr(
             return rty
         if re.kind == "call" and re.left >= 0 and re.left < len(a.exprs):
             ce = a.exprs[re.left]
-            if ce.kind == "ident" and (ce.op in env or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
+            if ce.kind == "ident" and (ce.op in env or ce.op in info.variants or (is_checked_stage(ce.op) and not (ce.op in info.funcs))):
                 result_ty = check_call_expr(a, mut info, env, rid, ex.left, fuel - 1)
                 _ = set_expr_type(mut info, eid, result_ty)
                 return result_ty
@@ -1534,6 +1548,24 @@ def check_fp_stage(a: ast.ProgramArena, mut info: SemaInfo, env: map[str, EnvSlo
         return items
     return f"list[{result}]"
 
+def check_variant_args(mut info: SemaInfo, tag: str, actual: list[str], line: int) -> int:
+    count = len(actual)
+    if not (tag in info.variant_arity):
+        return add_err(mut info, line, f"unknown variant arity for {tag}")
+    expected = info.variant_arity[tag]
+    if count != expected or count > 1000:
+        return add_err(mut info, line, f"variant \"{tag}\" expects {expected} arguments, got {count}")
+    for i in 0..count:
+        key = f"{tag}#{i}"
+        if not (key in info.variant_payloads):
+            return add_err(mut info, line, f"unknown payload type for {tag}")
+        ty = info.variant_payloads[key]
+        if i >= 0 and i < len(actual):
+            got = actual[i]
+            if got == "any" or ty == "any" or not types_compatible(ty, got):
+                return add_err(mut info, line, f"variant {tag} expects {ty}, got {got}")
+    return 0
+
 def check_call_expr(
     a: ast.ProgramArena,
     mut info: SemaInfo,
@@ -1553,7 +1585,7 @@ def check_call_expr(
         _s = set_expr_type(mut info, eid, "any")
         return "any"
     ce = a.exprs[cid]
-    stores_value = ce.op == "Some" or ce.op == "Ok" or ce.op == "Err" or ce.op == "unwrap_or"
+    stores_value = ce.op == "Some" or ce.op == "Ok" or ce.op == "Err" or ce.op == "unwrap_or" or (ce.kind == "field" and ce.op == "submit")
     arg_tys: list[str] = []
     if piped >= 0 and piped < len(info.expr_types):
         arg_tys = arg_tys.append(info.expr_types[piped].ty)
@@ -1590,6 +1622,8 @@ def check_call_expr(
         if nm == "print" or nm == "assert" or nm == "panic":
             _s = set_expr_type(mut info, eid, "void")
             return "void"
+        if (nm == "Ok" or nm == "Err" or nm == "Some") and len(arg_tys) != 1:
+            _ = add_err(mut info, ex.line, f"{nm} expects one argument")
         if nm == "Ok":
             ok_ty = "any"
             if len(arg_tys) >= 1:
@@ -1617,10 +1651,7 @@ def check_call_expr(
             return nm
         if nm in info.variants:
             vty = info.variants[nm]
-            if nm in info.variant_arity:
-                want_va = info.variant_arity[nm]
-                if ln != want_va:
-                    _e = add_err(mut info, ex.line, f"variant \"{nm}\" expects {want_va} arguments, got {ln}")
+            _ = check_variant_args(mut info, nm, arg_tys, ex.line)
             _s = set_expr_type(mut info, eid, vty)
             return vty
         if nm in env:
@@ -1668,6 +1699,9 @@ def check_call_expr(
             return "any"
         ot = check_expr(a, mut info, env, ce.left, fuel - 1)
         mty = method_return_type(ot, ce.op)
+        if ce.op == "submit" and norm_handle_name(ot) == "ThreadPool" and len(arg_tys) == 1 and str_starts_with(arg_tys[0], "fn->["):
+            result = callback_result(mut info, arg_tys[0], [], ex.line)
+            mty = f"Future[{result}]"
         if ot == "list[<empty>]" and len(arg_tys) == 1:
             if ce.op == "append":
                 mty = f"list[{arg_tys[0]}]"
@@ -1929,6 +1963,7 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                     for variant in ["FileEnd", "FileMissing", "FileDenied", "FileLimit", "FileIO"]:
                         info.variants[variant] = "FileError"
                         info.variant_arity[variant] = 1
+                        info.variant_payloads[f"{variant}#0"] = "str"
             else:
                 _e = add_err(mut info, d.line, f"unknown import \"{d.name}\"")
         elif d.kind == "type_alias":

@@ -1752,6 +1752,9 @@ func (c *checker) checkExprInner(expr ast.Expr, sc *scope) (Type, error) {
 			return nil, fmt.Errorf("%s: function %s is not a value: call it, or write a lambda such as `(v) => %s(v)`", e.Span, e.Name, e.Name)
 		}
 		if adt, ok := c.info.Variants[e.Name]; ok {
+			if len(adt.VariantMap[e.Name].Fields) != 0 {
+				return nil, fmt.Errorf("%s: variant %s requires a payload", e.Span, e.Name)
+			}
 			return adt, nil
 		}
 		return nil, fmt.Errorf("%s: undefined identifier %q", e.Span, e.Name)

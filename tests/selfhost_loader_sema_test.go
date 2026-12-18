@@ -172,6 +172,7 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		name string
 		src  string
 	}{
+		{"variant_fields", "type Choice = A | B\ntype Outer = Wrapped(v: Choice, msg: Result[Option[int], str]) | Other\ndef make() -> Outer:\n    return Wrapped(A, Ok(Some(1)))\n"},
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
 		{"flat_find", "def main() -> int:\n    return [1] |> flat_map(x => [x]) |> find(y => True) |> unwrap_or(0)\n"},
@@ -294,6 +295,10 @@ def main() -> int:
 		name string
 		src  string
 	}{
+		{"imported_payload", "import \"./adt_mod.anm\" as m\ndef bad() -> int:\n    c = m.Rgb(\"red\")\n    return 0\n"},
+		{"variant_field_type", "type Choice = A | B\ntype Outer = Wrapped(v: Choice) | Other\ndef bad() -> Outer:\n    return Wrapped(42)\n"},
+		{"variant_second_field", "type Pair = Both(x: int, y: bool) | Empty\ndef bad() -> Pair:\n    return Both(0, 1)\n"},
+		{"variant_bare", "type Choice = Single(n: int) | Empty\ndef bad() -> Choice:\n    return Single\n"},
 		{"undefined_ident", "def f() -> int:\n    return ghost\n"},
 		{"typed_pipe_arity", "def use(f: fn(int, int) -> int) -> int:\n    return 1 |> f\n"},
 		{"then_mixed_errors", "def use(r: Result[int, str]) -> int:\n    return r |> and_then(x => Err(1)) |> unwrap_or(0)\n"},

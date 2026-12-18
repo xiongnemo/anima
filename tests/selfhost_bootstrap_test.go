@@ -147,7 +147,23 @@ def main() -> int:
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	wrongPayload := filepath.Join(tmpDir, "wrong_payload.anm")
+	if err := os.WriteFile(wrongPayload, []byte(`type Choice = A | B
+type Outer = Wrapped(v: Choice) | Other
+def pick(x: Outer) -> int:
+    match x:
+        Wrapped(v) ->
+            match v:
+                A -> return 0
+                B -> return 1
+        Other -> return 2
+def main() -> int:
+    return pick(Wrapped(42))
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ path, diagnostic string }{
+		{wrongPayload, "variant Wrapped expects Choice, got int"},
 		{fallthroughFactory, "factory.missing_return"},
 		{"bugs/spark_int64_overflow.anm", "SPARK FAILED"},
 		{"bugs/lts_safety_violation.anm", "LTS ["},
