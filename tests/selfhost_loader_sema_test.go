@@ -172,6 +172,13 @@ func TestSelfhostLoaderAndSemaVerificationAndParity(t *testing.T) {
 		name string
 		src  string
 	}{
+		{"socket_port_payload", `import std.socket as sock
+type PortValue = Wrapped(n: int) | Empty
+def udp(s: sock.UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+def tcp(s: sock.TcpListener) -> PortValue:
+    return Wrapped(s.port())
+`},
 		{"variant_fields", "type Choice = A | B\ntype Outer = Wrapped(v: Choice, msg: Result[Option[int], str]) | Other\ndef make() -> Outer:\n    return Wrapped(A, Ok(Some(1)))\n"},
 		{"named_args_reordered", "def f(a: int, b: str) -> int:\n    return a\ndef main() -> int:\n    return f(b=\"ok\", a=42)\n"},
 		{"named_map_sum", "def main() -> int:\n    identity = x => x\n    return [1, 2] |> map(identity) |> sum()\n"},
@@ -300,6 +307,11 @@ def main() -> int:
 		name string
 		src  string
 	}{
+		{"socket_port_wrong_payload", `import std.socket as sock
+type PortValue = Wrapped(n: bool) | Empty
+def udp(s: sock.UdpSocket) -> PortValue:
+    return Wrapped(s.port())
+`},
 		{"imported_payload", "import \"./adt_mod.anm\" as m\ndef bad() -> int:\n    c = m.Rgb(\"red\")\n    return 0\n"},
 		{"variant_field_type", "type Choice = A | B\ntype Outer = Wrapped(v: Choice) | Other\ndef bad() -> Outer:\n    return Wrapped(42)\n"},
 		{"variant_second_field", "type Pair = Both(x: int, y: bool) | Empty\ndef bad() -> Pair:\n    return Both(0, 1)\n"},

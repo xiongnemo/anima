@@ -624,6 +624,10 @@ def std_call_return_type(mod_path: str, fn_name: str, targs_str: str) -> str:
     return "any"
 
 def method_return_type(obj_ty: str, mname: str) -> str:
+    if mname == "port":
+        receiver = norm_handle_name(obj_ty)
+        if receiver == "UdpSocket" or receiver == "TcpListener":
+            return "int"
     if mname == "await" and str_starts_with(obj_ty, "Future["):
         return strip_generic_inner(obj_ty, 7)
     if mname == "recv" and norm_handle_name(obj_ty) == "Channel":
@@ -1699,6 +1703,8 @@ def check_call_expr(
             return "any"
         ot = check_expr(a, mut info, env, ce.left, fuel - 1)
         mty = method_return_type(ot, ce.op)
+        if ce.op == "port" and mty == "int" and len(arg_tys) != 0:
+            _ = add_err(mut info, ex.line, "port() expects no arguments")
         if ce.op == "submit" and norm_handle_name(ot) == "ThreadPool" and len(arg_tys) == 1 and str_starts_with(arg_tys[0], "fn->["):
             result = callback_result(mut info, arg_tys[0], [], ex.line)
             mty = f"Future[{result}]"
