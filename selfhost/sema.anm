@@ -1017,6 +1017,7 @@ def check_expr(
                     if arm.guard >= 0:
                         _t = check_expr(a, mut info, arm_env, arm.guard, fuel - 1)
                     vt = stored_type(a, mut info, arm_env, arm.val, fuel - 1)
+                    vt = fresh_type(a, arm.val, vt)
                     if i == 0:
                         res_ty = vt
                     elif vt != res_ty:
@@ -1974,7 +1975,17 @@ def check_program(a: ast.ProgramArena) -> SemaInfo:
                 if d.name == "std.socket":
                     info.type_aliases[d.extra + ".UdpSocket"] = "handle:sock.UdpSocket"
                     info.type_aliases[d.extra + ".TcpListener"] = "handle:sock.TcpListener"
+                    info.type_aliases[d.extra + ".TcpStream"] = "handle:sock.TcpStream"
+                if d.name == "std.bytes":
+                    info.type_aliases[d.extra + ".ByteView"] = "ByteView"
+                if canonical_std(d.name) == "std.requests":
+                    info.type_aliases[d.extra + ".Session"] = "handle:requests.Session"
+                    info.type_aliases[d.extra + ".Response"] = "Response"
+                if d.name == "std.concurrent":
+                    info.type_aliases[d.extra + ".ThreadPool"] = "handle:conc.ThreadPool"
+                    info.type_aliases[d.extra + ".Semaphore"] = "handle:conc.Semaphore"
                 if d.name == "std.fs":
+                    info.type_aliases[d.extra + ".File"] = "handle:fs.File"
                     info.type_aliases["FileError"] = "FileError"
                     info.type_aliases[d.extra + ".FileError"] = "FileError"
                     for variant in ["FileEnd", "FileMissing", "FileDenied", "FileLimit", "FileIO"]:

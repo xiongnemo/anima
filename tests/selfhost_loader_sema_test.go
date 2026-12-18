@@ -217,6 +217,21 @@ def use() -> Option[int]:
     return f()
 `},
 		{"stored_results", "def main() -> int:\n    fs = [() => Ok(1), () => Err(\"bad\")]\n    f = fs[0]\n    print(f())\n    return 0\n"},
+		{"match_fresh_containers", `def values(flag: bool) -> list[int]:
+    return match flag:
+        True -> []
+        False -> [1]
+def table(flag: bool) -> map[str, int]:
+    return match flag:
+        True -> {"x": 1}
+        False -> {}
+`},
+		{"match_qualified_view", `import std.bytes as b
+def choose(x: b.ByteView, flag: bool) -> b.ByteView:
+    return match flag:
+        True -> x
+        False -> b.from_str("abc")
+`},
 		{"match_complementary_results", `def choose(x: bool) -> Result[int, str]:
     return match x:
         True -> Ok(1)
