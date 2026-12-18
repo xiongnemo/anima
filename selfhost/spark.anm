@@ -637,7 +637,9 @@ def measured_length(mut ctx: SparkCtx, env: SymEnv, name: str, use_old: bool) ->
     return fresh_bounded(mut ctx, "len", 0, 9223372036854775807)
 
 def extrema(mut ctx: SparkCtx, a: smt.LinearTerm, b: smt.LinearTerm, minimum: bool) -> TermResult:
-    result = fresh_int(mut ctx, "extreme")
+    # This definition must have a solution even outside the path where
+    # the operands were proved to fit. Use a mathematical integer here.
+    result = TermResult(ok=True, term=smt.term_var(fresh_var(mut ctx, "extreme")))
     x = smt.mk_eq(mut ctx.ar, result.term, a)
     y = smt.mk_eq(mut ctx.ar, result.term, b)
     either = smt.mk_or(mut ctx.ar, [x, y])

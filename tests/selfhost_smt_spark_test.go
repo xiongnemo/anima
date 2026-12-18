@@ -210,6 +210,14 @@ func TestSelfhostSMTAndSPARKVerificationAndParity(t *testing.T) {
 		src      string
 	}{
 		{
+			name: "neg_extrema_other_branch",
+			src: `def test(x: int) -> int:
+    if x < 9223372036854775807:
+        return max(x + 1, 0)
+    return 1 / (x - 9223372036854775807)
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n
