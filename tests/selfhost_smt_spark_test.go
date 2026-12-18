@@ -241,6 +241,20 @@ def test(mut b: Box) -> int:
 `,
 		},
 		{
+			name: "neg_early_return_entity_invariant",
+			src: `entity Box:
+    d: int
+    invariant: d > 0
+def fail() -> Result[int, str]:
+    return Err("bad")
+def test(mut b: Box) -> Result[int, str]:
+    b.d = 0
+    x = fail()?
+    b.d = 1
+    return Ok(x)
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n

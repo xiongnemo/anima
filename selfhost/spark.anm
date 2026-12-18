@@ -1416,6 +1416,7 @@ def check_expr_vcs(prog: ast.ProgramArena, mut ctx: SparkCtx, env: SymEnv, eid: 
         return 0
     if e.kind == "try":
         _ = check_payload(prog, mut ctx, env, e.left, "Err", fuel - 1)
+        _ = check_mut_exit(prog, mut ctx, env, e.line, e.col, fuel - 1)
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
     if e.kind == "field":
         return check_expr_vcs(prog, mut ctx, env, e.left, fuel - 1)
