@@ -133,7 +133,22 @@ def main() -> int:
 	if err := os.WriteFile(budget, bytes.Replace(protocol, []byte("bound: 6"), []byte("max_states: 1\n    bound: 6"), 1), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	fallthroughFactory := filepath.Join(tmpDir, "missing_return.anm")
+	if err := os.WriteFile(fallthroughFactory, []byte(`entity Box:
+    n: int
+    invariant: n > 0
+def factory(flag: bool) -> Box:
+    if flag:
+        return Box(n=1)
+def use(b: Box) -> int:
+    return 1 / b.n
+def main() -> int:
+    return use(factory(False))
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct{ path, diagnostic string }{
+		{fallthroughFactory, "factory.missing_return"},
 		{"bugs/spark_int64_overflow.anm", "SPARK FAILED"},
 		{"bugs/lts_safety_violation.anm", "LTS ["},
 		{"bugs/petri_choice_join_deadlock.anm", "PETRI ["},

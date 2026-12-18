@@ -2885,6 +2885,9 @@ def verify_function(prog: ast.ProgramArena, mut ctx: SparkCtx, decl_idx: int) ->
 
     _ = verify_stmts(prog, mut ctx, mut env, fd.body_start, fd.body_len, 128)
     if not env.returned:
+        if fd.ret_type >= 0 and resolve_type_name(prog, ctx, fd.ret_type, 16) != "void":
+            unreachable = smt.mk_const(mut ctx.ar, False)
+            _ = prove_goal(mut ctx, env, unreachable, "missing_return", fd.line, fd.col)
         _ = check_mut_exit(prog, mut ctx, env, fd.line, fd.col, 64)
         if fd.ens_len > 64:
             return record_vc(mut ctx, "ensures", "UNKNOWN", fd.line, fd.col, "postcondition traversal exhausted")
