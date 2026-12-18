@@ -2088,7 +2088,8 @@ def verify_stmt_let(prog: ast.ProgramArena, mut ctx: SparkCtx, mut env: SymEnv, 
         if st.name != "" and ty in ctx.entities:
             entity_idx = ctx.entities[ty].idx
             _ = check_expr_vcs(prog, mut ctx, env, rhs_id, fuel - 1)
-            _ = check_entity_value(prog, mut ctx, env, rhs_id, ty, fuel - 1)
+            if rname != "":
+                _ = check_entity_value(prog, mut ctx, env, rhs_id, ty, fuel - 1)
             _ = bump_ver(mut env, st.name)
             env.entity_types[st.name] = ty
             _ = bind_entity_param_fields(prog, mut ctx, mut env, st.name, entity_idx, False)
