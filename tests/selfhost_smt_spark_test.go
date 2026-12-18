@@ -227,6 +227,20 @@ def test() -> int:
 `,
 		},
 		{
+			name: "neg_invalid_entity_argument",
+			src: `entity Box:
+    d: int
+    invariant: d > 0
+def use(b: Box) -> int:
+    return 1 / b.d
+def test(mut b: Box) -> int:
+    b.d = 0
+    x = use(b)
+    b.d = 1
+    return x
+`,
+		},
+		{
 			name: "neg_shift_count",
 			src: `def sample(n: int) -> int:
     return 1 >> n
